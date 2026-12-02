@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 
@@ -17,12 +18,31 @@ import (
 // injects it so tests can substitute in-memory transports.
 type connectFunc func(ctx context.Context, spec ServerSpec) (*mcp.ClientSession, error)
 
+type headerRoundTripper struct {
+	base    http.RoundTripper
+	headers map[string]string
+}
+
+func (h headerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	clone := req.Clone(req.Context())
+	for k, v := range h.headers {
+		clone.Header.Set(k, v)
+	}
+	return h.base.RoundTrip(clone)
+}
+
 func defaultConnect(ctx context.Context, spec ServerSpec) (*mcp.ClientSession, error) {
 	if spec.URL != "" {
 		client := mcp.NewClient(&mcp.Implementation{Name: "cc-context-codeexec", Version: version.String()}, nil)
-		return client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: spec.URL}, nil)
+		transport := &mcp.StreamableClientTransport{Endpoint: spec.URL}
+		if len(spec.Headers) > 0 {
+			transport.HTTPClient = &http.Client{
+				Transport: headerRoundTripper{base: http.DefaultTransport, headers: spec.Headers},
+			}
+		}
+		return client.Connect(ctx, transport, nil)
 	}
-	return mcpclient.Connect(ctx, "cc-context-codeexec", spec.Command, spec.Argv...)
+	return mcpclient.ConnectWithEnv(ctx, "cc-context-codeexec", spec.Command, spec.Argv, spec.Env)
 }
 
 // lazyConn guards one server's resident session. Its own mutex serializes that

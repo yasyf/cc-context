@@ -4,6 +4,7 @@ package mcpclient
 
 import (
 	"context"
+	"os"
 	"os/exec"
 	"strings"
 
@@ -15,8 +16,21 @@ import (
 // Connect spawns bin as a stdio MCP server child process and returns its
 // session, identifying the client as clientName.
 func Connect(ctx context.Context, clientName, bin string, argv ...string) (*mcp.ClientSession, error) {
+	return ConnectWithEnv(ctx, clientName, bin, argv, nil)
+}
+
+// ConnectWithEnv spawns bin as a stdio MCP server child process with extra
+// environment variables merged over the current process environment.
+func ConnectWithEnv(ctx context.Context, clientName, bin string, argv []string, env map[string]string) (*mcp.ClientSession, error) {
 	client := mcp.NewClient(&mcp.Implementation{Name: clientName, Version: version.String()}, nil)
-	return client.Connect(ctx, &mcp.CommandTransport{Command: exec.Command(bin, argv...)}, nil) //nolint:gosec // bin/argv come from trusted resolution (the fixed semble MCP launch spec and reflected MCP-server specs), not user free-text
+	cmd := exec.Command(bin, argv...) //nolint:gosec // bin/argv come from trusted resolution (the fixed semble MCP launch spec and reflected MCP-server specs), not user free-text
+	if len(env) > 0 {
+		cmd.Env = os.Environ()
+		for k, v := range env {
+			cmd.Env = append(cmd.Env, k+"="+v)
+		}
+	}
+	return client.Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
 }
 
 // TextOf concatenates the text content blocks of a tool result.

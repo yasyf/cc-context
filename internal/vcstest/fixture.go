@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/yasyf/cc-context/internal/harness"
 	"github.com/yasyf/cc-context/internal/lookpath"
 	"github.com/yasyf/cc-context/internal/render"
 	"github.com/yasyf/cc-context/internal/workspace"
@@ -395,7 +396,7 @@ func fixtureEnv(t *testing.T, base, home string, tools []resolvedTool) []string 
 	mkdir(t, pluginData)
 	interp := filepath.Join(base, "interp")
 	linkInterpreters(t, interp, tools)
-	return []string{
+	return append([]string{
 		"HOME=" + home,
 		"XDG_CONFIG_HOME=" + filepath.Join(home, "xdg-config"),
 		"XDG_DATA_HOME=" + filepath.Join(home, xdgDataHome),
@@ -404,8 +405,6 @@ func fixtureEnv(t *testing.T, base, home string, tools []resolvedTool) []string 
 		"GIT_CONFIG_NOSYSTEM=1",
 		"JJ_CONFIG=" + jjCfg,
 		"CLAUDE_PLUGIN_DATA=" + pluginData,
-		"CLAUDE_CODE_SESSION_ID=",
-		"CODEX_THREAD_ID=",
 		"CCI_DRIVE=",
 		"CCI_LANE=",
 		"CCI_AGENT_ID=",
@@ -413,7 +412,7 @@ func fixtureEnv(t *testing.T, base, home string, tools []resolvedTool) []string 
 		"GRAPHITE_AUTH_TOKEN=",
 		"CCX_STACK_NEW=",
 		"PATH=" + toolPATH(interp),
-	}
+	}, harness.ClearEnv()...)
 }
 
 // buildGitConflict leaves an unresolved merge of two edits to f.txt.

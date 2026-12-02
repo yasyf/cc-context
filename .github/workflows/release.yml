@@ -76,6 +76,8 @@ jobs:
           chmod +x plugin/bin/ccx.binrun
           jq --arg v "$version" '.version = $v' plugin/.claude-plugin/plugin.json > plugin/.claude-plugin/plugin.json.tmp
           mv plugin/.claude-plugin/plugin.json.tmp plugin/.claude-plugin/plugin.json
+          jq --arg v "$version" '.version = $v' .cursor-plugin/plugin.json > .cursor-plugin/plugin.json.tmp
+          mv .cursor-plugin/plugin.json.tmp .cursor-plugin/plugin.json
       - name: Validate descriptor
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -89,10 +91,10 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if git diff --quiet -- plugin/bin/ccx.binrun plugin/.claude-plugin/plugin.json; then
+          if git diff --quiet -- plugin/bin/ccx.binrun plugin/.claude-plugin/plugin.json .cursor-plugin/plugin.json; then
             echo "descriptor and manifest already current for ${GITHUB_REF_NAME}"
           else
-            git add plugin/bin/ccx.binrun plugin/.claude-plugin/plugin.json
+            git add plugin/bin/ccx.binrun plugin/.claude-plugin/plugin.json .cursor-plugin/plugin.json
             git commit -m "chore(release): sync ccx.binrun + manifest to ${GITHUB_REF_NAME}"
             git pull --rebase origin main
             git push origin HEAD:main
@@ -116,9 +118,11 @@ jobs:
       - name: Plugin manifest version equals the pinned binrun descriptor
         run: |
           manifest="$(jq -r .version plugin/.claude-plugin/plugin.json)"
+          cursor_manifest="$(jq -r .version .cursor-plugin/plugin.json)"
           pinned="$(tail -n +2 plugin/bin/ccx.binrun | jq -r .version.static)"
-          echo "manifest=$manifest pinned=$pinned"
+          echo "manifest=$manifest cursor_manifest=$cursor_manifest pinned=$pinned"
           test "$manifest" = "$pinned"
+          test "$cursor_manifest" = "$pinned"
 
   post-release-guides:
     needs: descriptor

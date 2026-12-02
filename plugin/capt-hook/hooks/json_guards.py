@@ -26,6 +26,7 @@ from captain_hook import (
 )
 
 from .common import (
+    SHELL_TOOLS,
     app_read,
     ccx_bin,
     command_shape,
@@ -130,7 +131,7 @@ def bash_stdout(resp: object) -> str:
 
 @on(
     Event.PostToolUse,
-    only_if=[Tool("Bash")],
+    only_if=[Tool(*SHELL_TOOLS)],
     tests={
         Input(tool="Bash", command="some-tool"): Allow(),
         Input(tool="Bash", command="terraform output", output='{"a": 1}'): Allow(),
@@ -157,7 +158,7 @@ class SeenEmittingJson(CustomCommandLineCondition):
 nudge(
     "This command was seen emitting JSON before — wrap it to save tokens: `ccx format -- <cmd>` "
     "re-encodes JSON stdout to its leanest shape.",
-    only_if=[Tool("Bash"), SeenEmittingJson()],
+    only_if=[Tool(*SHELL_TOOLS), SeenEmittingJson()],
     events=Event.PreToolUse,
     max_fires=None,
     tests={

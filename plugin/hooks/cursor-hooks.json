@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [
+      {
+        "command": "\"${CURSOR_PLUGIN_ROOT}/plugin/bin/ccx\" --version >/dev/null 2>&1"
+      }
+    ]
+  }
+}

@@ -6,18 +6,20 @@ import (
 	"io"
 	"strconv"
 
+	"github.com/yasyf/cc-context/internal/harness"
 	"github.com/yasyf/cc-context/internal/render"
 	"github.com/yasyf/cc-context/internal/vcs"
 )
 
-const envCodexThreadKey = "CODEX_THREAD_ID"
+const envCodexThreadKey = harness.EnvCodexThreadID
 
 func inAgentSession(ctx context.Context) bool {
-	return render.Getenv(ctx, envClaudeSessionKey) != "" || render.Getenv(ctx, envCodexThreadKey) != ""
+	return harness.Detect(ctx).IsAgentSession()
 }
 
 func cciClaimable(ctx context.Context) bool {
-	return inAgentSession(ctx) && render.LookPath(ctx, "cci") != ""
+	kind := harness.Detect(ctx)
+	return (kind == harness.KindClaudeCode || kind == harness.KindCodex) && render.LookPath(ctx, "cci") != ""
 }
 
 type cciOpened struct {

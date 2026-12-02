@@ -19,6 +19,7 @@ import (
 
 const (
 	regenFile       = ".claude/ccx.toml"
+	cursorRegenFile = ".cursor/ccx.toml"
 	legacyRegenFile = ".ccx.toml"
 	regenTailLines  = 20
 )
@@ -47,7 +48,7 @@ func (g regenGenerator) owns(path string) bool {
 }
 
 func regenLoad(ctx context.Context, dir render.Dir, rev string) ([]regenGenerator, error) {
-	for _, path := range []string{regenFile, legacyRegenFile} {
+	for _, path := range append(repoConfigPaths(ctx), legacyRegenFile) {
 		listed, err := render.RunCLI(ctx, dir, "git", []string{"ls-tree", "--full-tree", "--name-only", rev, "--", path})
 		if err != nil {
 			return nil, fmt.Errorf("stack rebase: look for %s at %.12s: %w", path, rev, err)
@@ -65,7 +66,7 @@ func regenLoad(ctx context.Context, dir render.Dir, rev string) ([]regenGenerato
 }
 
 func regenStaged(ctx context.Context, dir render.Dir) ([]regenGenerator, error) {
-	for _, path := range []string{regenFile, legacyRegenFile} {
+	for _, path := range append(repoConfigPaths(ctx), legacyRegenFile) {
 		staged, err := render.RunCLI(ctx, dir, "git", []string{"--literal-pathspecs", "ls-files", "-s", "--", path})
 		if err != nil {
 			return nil, fmt.Errorf("stack rebase: look for %s in the index: %w", path, err)

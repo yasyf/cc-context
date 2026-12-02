@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "cc-context": {
+      "command": "${CURSOR_PLUGIN_ROOT}/plugin/scripts/mcp.sh"
+    }
+  }
+}

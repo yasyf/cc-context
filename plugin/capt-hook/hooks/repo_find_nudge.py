@@ -18,7 +18,7 @@ from captain_hook import (
     nudge,
 )
 
-from .common import CCX_SERVERS
+from .common import CCX_SERVERS, SHELL_TOOLS
 
 REPO_FIND = CommandSchema(
     "ccx",
@@ -32,7 +32,9 @@ BROAD_SEGMENT = re.compile(r"^(?:\[[^\]]*\]|\{[^}]*\}|[*?])+$")
 
 
 def mcp_repo_find(tool: str) -> bool:
-    """Whether ``tool`` is the cc-context ``ccx_repo_find`` MCP tool, server-pinned by exact name."""
+    """Whether ``tool`` is the cc-context ``ccx_repo_find`` MCP tool (Claude server-pinned or Cursor ``MCP:``)."""
+    if tool == "MCP:ccx_repo_find":
+        return True
     match tool.split("__", 2):
         case ["mcp", server, "ccx_repo_find"] if server in CCX_SERVERS:
             return True
@@ -95,7 +97,7 @@ class BroadRepoFind(CustomCondition):
 nudge(
     "This `ccx repo find` selects the whole tree and lists files in path order. "
     "Run `ccx repo overview` to orient, or anchor the first glob on a literal directory such as `internal/**`.",
-    only_if=[Tool("Bash", "ccx_repo_find"), BroadRepoFind()],
+    only_if=[Tool(*SHELL_TOOLS, "ccx_repo_find", "MCP:ccx_repo_find"), BroadRepoFind()],
     events=Event.PreToolUse,
     max_fires=1,
     tests={

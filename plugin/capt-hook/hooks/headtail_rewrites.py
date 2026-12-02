@@ -20,7 +20,7 @@ from captain_hook import (
     rewrite_command_occurrences,
 )
 
-from .common import carries_expansion, ccx_bin, command_expands, output_reaches_terminal, rewrote_note
+from .common import carries_expansion, ccx_bin, command_cwd, command_expands, output_reaches_terminal, rewrote_note
 
 if TYPE_CHECKING:
     from cc_transcript.command import Occurrence
@@ -65,9 +65,9 @@ def headtail_to(evt: BaseHookEvent, occ: Occurrence) -> str | None:
         return None
     path = Path(files[0])
     if not path.is_absolute():
-        if evt.cwd is None:
+        if (cwd := command_cwd(evt)) is None:
             return None
-        path = evt.cwd / path
+        path = cwd / path
     if not os.path.isfile(path) or (ccx := ccx_bin()) is None:
         return None
     n = count if count is not None else 10

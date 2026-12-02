@@ -15,7 +15,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yasyf/cc-context/internal/harness"
 	"github.com/yasyf/cc-context/internal/render"
+	"github.com/yasyf/cc-context/internal/workspace"
 )
 
 // ServerSpec identifies one discovered MCP server and how to reach it: a stdio
@@ -27,6 +29,8 @@ type ServerSpec struct {
 	Argv    []string
 	URL     string
 	Prefix  string
+	Env     map[string]string `json:"Env,omitempty"`
+	Headers map[string]string `json:"Headers,omitempty"`
 }
 
 // Inventory is one discovery probe's surviving servers, the hash that keys the
@@ -68,11 +72,43 @@ func probeTimeout(ctx context.Context) (time.Duration, error) {
 // non-greedy command group at the first " - ".
 var serverLine = regexp.MustCompile(`^(.+?): (.+?) - (.+)$`)
 
-// Discover shells out to `claude mcp list` and returns the connected servers
-// that survive the deterministic pre-filters. A probe failure — missing binary,
-// timeout, or non-zero exit — returns an error, so the engine can tell it apart
-// from a probe that succeeded with zero servers.
+// Discover finds the active harness's MCP servers that survive the
+// deterministic pre-filters. On Cursor/Grok harnesses it reads config files
+// directly via internal/harness without shelling out to `claude mcp list`; on
+// Claude Code and interactive shells it probes `claude mcp list`. A probe
+// failure — missing binary, timeout, or non-zero exit — returns an error, so
+// the engine can tell it apart from a probe that succeeded with zero servers.
 func Discover(ctx context.Context) (Inventory, error) {
+	if harness.Detect(ctx).UsesCursorMCPConfig() {
+		return discoverFromHarness(ctx)
+	}
+	return discoverFromClaude(ctx)
+}
+
+func discoverFromHarness(ctx context.Context) (Inventory, error) {
+	if _, err := probeTimeout(ctx); err != nil {
+		return Inventory{}, err
+	}
+	root, _ := workspace.RootFrom(ctx)
+	discovered, err := harness.DiscoverMCPServers(ctx, root)
+	if err != nil {
+		return Inventory{}, err
+	}
+	specs := make([]ServerSpec, len(discovered))
+	for i, s := range discovered {
+		specs[i] = ServerSpec{
+			Name:    s.Name,
+			Command: s.Command,
+			Argv:    s.Argv,
+			URL:     s.URL,
+			Env:     s.Env,
+			Headers: s.Headers,
+		}
+	}
+	return buildInventory(ctx, specs), nil
+}
+
+func discoverFromClaude(ctx context.Context) (Inventory, error) {
 	claude := render.LookPath(ctx, "claude")
 	if claude == "" {
 		return Inventory{}, errors.New("claude not on PATH")
@@ -103,9 +139,7 @@ func Discover(ctx context.Context) (Inventory, error) {
 // command), CCX_EXEC_MCP_DENY, and the session-channel heuristic.
 // CCX_EXEC_MCP_ALLOW overrides every skip except the built-in denies.
 func inventoryOf(ctx context.Context, out string) Inventory {
-	var inv Inventory
-	allow := csvSet(render.Getenv(ctx, "CCX_EXEC_MCP_ALLOW"))
-	deny := csvSet(render.Getenv(ctx, "CCX_EXEC_MCP_DENY"))
+	var raw []ServerSpec
 	for _, line := range strings.Split(out, "\n") {
 		m := serverLine.FindStringSubmatch(strings.TrimSpace(line))
 		if m == nil {
@@ -115,7 +149,16 @@ func inventoryOf(ctx context.Context, out string) Inventory {
 		if !strings.Contains(status, "Connected") {
 			continue
 		}
-		spec := specOf(name, cmdline)
+		raw = append(raw, specOf(name, cmdline))
+	}
+	return buildInventory(ctx, raw)
+}
+
+func buildInventory(ctx context.Context, raw []ServerSpec) Inventory {
+	var inv Inventory
+	allow := csvSet(render.Getenv(ctx, "CCX_EXEC_MCP_ALLOW"))
+	deny := csvSet(render.Getenv(ctx, "CCX_EXEC_MCP_DENY"))
+	for _, spec := range raw {
 		if note := skipNote(spec, allow, deny); note != "" {
 			inv.Notes = append(inv.Notes, note)
 			continue
@@ -209,10 +252,32 @@ func inventoryHash(servers []ServerSpec) string {
 }
 
 func (s ServerSpec) commandLine() string {
+	var base string
 	if s.URL != "" {
-		return s.URL
+		base = s.URL
+		if len(s.Headers) > 0 {
+			base += "\theaders=" + sortedMapString(s.Headers)
+		}
+		return base
 	}
-	return strings.Join(append([]string{s.Command}, s.Argv...), " ")
+	base = strings.Join(append([]string{s.Command}, s.Argv...), " ")
+	if len(s.Env) > 0 {
+		base += "\tenv=" + sortedMapString(s.Env)
+	}
+	return base
+}
+
+func sortedMapString(m map[string]string) string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, len(keys))
+	for i, k := range keys {
+		parts[i] = k + "=" + m[k]
+	}
+	return strings.Join(parts, ",")
 }
 
 func csvSet(csv string) map[string]bool {

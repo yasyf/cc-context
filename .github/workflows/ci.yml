@@ -635,6 +635,8 @@ jobs:
       - name: Plugin manifest version equals the pinned binrun descriptor
         run: |
           manifest="$(jq -r .version plugin/.claude-plugin/plugin.json)"
+          cursor_manifest="$(jq -r .version .cursor-plugin/plugin.json)"
           pinned="$(tail -n +2 plugin/bin/ccx.binrun | jq -r .version.static)"
-          echo "manifest=$manifest pinned=$pinned"
+          echo "manifest=$manifest cursor_manifest=$cursor_manifest pinned=$pinned"
           test "$manifest" = "$pinned"
+          test "$cursor_manifest" = "$pinned"

@@ -15,7 +15,7 @@ from captain_hook import (
     approve,
 )
 
-from .common import CCX_SERVERS, ccx_bin, command_expands, is_plain_argv, is_single_command
+from .common import CCX_SERVERS, SHELL_TOOLS, ccx_bin, command_expands, is_plain_argv, is_single_command
 
 READ_ONLY_MCP_TOOLS = frozenset(
     {
@@ -129,10 +129,10 @@ class CcxReadOnlyCli(CustomCommandLineCondition):
 
 
 class McpTool(CustomCondition):
-    """Matches MCP-server tools (``mcp__<server>__<tool>``), which Tool() suffix-matching also accepts."""
+    """Matches MCP-server tools (``mcp__<server>__<tool>`` and Cursor's ``MCP:<tool>``)."""
 
     def check(self, evt: BaseHookEvent) -> bool:
-        return bool(evt.tool_name) and evt.tool_name.startswith("mcp__")
+        return bool(evt.tool_name) and evt.tool_name.startswith(("mcp__", "MCP:"))
 
 
 approve(
@@ -192,7 +192,7 @@ approve(
 approve(
     "ccx read-only cli",
     events=Event.PermissionRequest,
-    only_if=[Tool("Bash"), CcxReadOnlyCli()],
+    only_if=[Tool(*SHELL_TOOLS), CcxReadOnlyCli()],
     skip_if=[McpTool()],
     tests={
         Input(command="ccx code grep foo"): Allow(explicit=True),

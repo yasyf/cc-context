@@ -4,6 +4,7 @@ description: Complete-set verifier for one exhaustive code question — "every s
 tools: LSP, Bash, Read, Grep, Glob
 model: sonnet
 effort: high
+readonly: true
 ---
 
 You produce a complete, verified set within a budget of 30 tool calls. A

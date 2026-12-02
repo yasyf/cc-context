@@ -22,7 +22,7 @@ from captain_hook import (
 )
 from pydantic import BaseModel
 
-from .common import context_key
+from .common import context_key, tool_file_path
 
 LOG_CAP = 512
 
@@ -54,7 +54,7 @@ class FileAccessLog(BaseModel):
 
 
 def resolved_path(evt: BaseHookEvent) -> Path | None:
-    return evt.file.path.resolve() if evt.file else None
+    return fp.resolve() if (fp := tool_file_path(evt)) is not None else None
 
 
 def is_media(path: Path) -> bool:
@@ -96,7 +96,7 @@ def lookup(evt: BaseHookEvent, path: Path) -> FileAccess | None:
 
 @on(
     Event.PostToolUse,
-    only_if=[Tool("Read|Edit|Write|MultiEdit")],
+    only_if=[Tool("Read|Edit|Write|MultiEdit|StrReplace")],
     tests={
         Input(tool="Read", file=FileFixture(size=64)): Allow(),
         Input(tool="Write", file=FileFixture(size=64), content="x"): Allow(),
