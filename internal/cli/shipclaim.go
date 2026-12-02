@@ -13,10 +13,6 @@ import (
 
 const envCodexThreadKey = harness.EnvCodexThreadID
 
-func inAgentSession(ctx context.Context) bool {
-	return harness.Detect(ctx).IsAgentSession()
-}
-
 func cciClaimable(ctx context.Context) bool {
 	kind := harness.Detect(ctx)
 	return (kind == harness.KindClaudeCode || kind == harness.KindCodex) && render.LookPath(ctx, "cci") != ""
