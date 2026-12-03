@@ -704,3 +704,123 @@ func TestHumanLookupDiscardsInstallationRecordAtOriginalCachePath(t *testing.T) 
 		t.Fatalf("cached installation leaked to human context: %+v", repo)
 	}
 }
+
+func TestFetchRepoDegradesOnUserIdentity403(t *testing.T) {
+	const (
+		privateOrgRepo = `{"full_name":"Forge-AI/monorepo","owner":{"login":"Forge-AI","type":"Organization"},"private":true,"default_branch":"dev","permissions":{"admin":false,"maintain":false,"push":false,"triage":false,"pull":false}}`
+		publicUserRepo = `{"full_name":"yasyf/cc-context","owner":{"login":"yasyf","type":"User"},"private":false,"default_branch":"main","permissions":{"admin":false,"maintain":false,"push":false,"triage":false,"pull":false}}`
+		publicOrgRepo  = `{"full_name":"cli/cli","owner":{"login":"cli","type":"Organization"},"private":false,"default_branch":"trunk","permissions":{"admin":false,"maintain":false,"push":false,"triage":false,"pull":false}}`
+		foreignRead    = `{"full_name":"cli/cli","owner":{"login":"cli","type":"User"},"private":false,"default_branch":"trunk","permissions":{"admin":false,"maintain":false,"push":false,"triage":false,"pull":true}}`
+	)
+
+	tests := []struct {
+		name             string
+		repoJSON         string
+		identityVerb     string
+		identityStderr   string
+		wantErr          bool
+		wantInstallation bool
+		wantMine         bool
+		wantPermission   string
+	}{
+		{
+			name:             "installation 403 on api user for private org repo",
+			repoJSON:         privateOrgRepo,
+			identityVerb:     "api user",
+			identityStderr:   "gh: Resource not accessible by integration (HTTP 403)\n",
+			wantInstallation: true,
+			wantMine:         true,
+		},
+		{
+			name:             "installation 403 on api user for public user repo",
+			repoJSON:         publicUserRepo,
+			identityVerb:     "api user",
+			identityStderr:   "gh: Resource not accessible by integration (HTTP 403)\n",
+			wantInstallation: true,
+			wantMine:         true,
+		},
+		{
+			name:             "installation 403 on graphql viewer for public org repo",
+			repoJSON:         publicOrgRepo,
+			identityVerb:     "api graphql",
+			identityStderr:   "gh: Resource not accessible by integration (HTTP 403)\n",
+			wantInstallation: true,
+			wantMine:         true,
+		},
+		{
+			name:           "restricted non-integration 403 on api user omits viewer without marking installation",
+			repoJSON:       foreignRead,
+			identityVerb:   "api user",
+			identityStderr: "gh: Resource not accessible by personal access token (HTTP 403)\n",
+			wantPermission: "READ",
+		},
+		{
+			name:           "rate limit 403 on api user still fails",
+			repoJSON:       privateOrgRepo,
+			identityVerb:   "api user",
+			identityStderr: "gh: API rate limit exceeded (HTTP 403)\n",
+			wantErr:        true,
+		},
+		{
+			name:           "secondary rate limit 403 on api user still fails",
+			repoJSON:       privateOrgRepo,
+			identityVerb:   "api user",
+			identityStderr: "gh: You have exceeded a secondary rate limit. Please wait a few minutes before you try again. (HTTP 403)\n",
+			wantErr:        true,
+		},
+		{
+			name:           "401 on api user still fails",
+			repoJSON:       privateOrgRepo,
+			identityVerb:   "api user",
+			identityStderr: "gh: Bad Credentials (HTTP 401)\n",
+			wantErr:        true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := vcstest.Repo(t)
+			f.Setenv("GH_TOKEN", "")
+			f.Setenv("GITHUB_TOKEN", "")
+			binDir := filepath.Join(t.TempDir(), "bin")
+			mustMkdir(t, binDir)
+			script := "#!/bin/sh\n" +
+				`case "$1 $2" in` + "\n" +
+				`  "` + ghRepoVerb + `") printf '%s' ` + shQuote(tt.repoJSON) + ` ;;` + "\n" +
+				`  ` + shQuote(tt.identityVerb) + `) printf '%s' ` + shQuote(tt.identityStderr) + ` >&2; exit 1 ;;` + "\n" +
+				`  *) printf 'unexpected gh invocation: %s\n' "$*" >&2; exit 2 ;;` + "\n" +
+				"esac\n"
+			execstub.Write(t, filepath.Join(binDir, "gh"), script)
+			f.PrependPATH(binDir)
+
+			repo, err := fetchRepo(f.Context(), render.Dir(f.Dir))
+			if tt.wantErr {
+				if !errors.Is(err, ErrNoGitHub) {
+					t.Fatalf("fetchRepo() = (%+v, %v), want error wrapping ErrNoGitHub", repo, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("fetchRepo() error = %v, want nil", err)
+			}
+			if repo.Installation != tt.wantInstallation {
+				t.Errorf("Installation = %v, want %v", repo.Installation, tt.wantInstallation)
+			}
+			if repo.ViewerLogin != "" {
+				t.Errorf("ViewerLogin = %q, want empty", repo.ViewerLogin)
+			}
+			if repo.Affiliated {
+				t.Errorf("Affiliated = true, want false")
+			}
+			if repo.ViewerPermission != tt.wantPermission {
+				t.Errorf("ViewerPermission = %q, want %q", repo.ViewerPermission, tt.wantPermission)
+			}
+			if repo.Mine() != tt.wantMine {
+				t.Errorf("Mine() = %v, want %v", repo.Mine(), tt.wantMine)
+			}
+			if repo.Personal() {
+				t.Errorf("Personal() = true, want false")
+			}
+		})
+	}
+}
