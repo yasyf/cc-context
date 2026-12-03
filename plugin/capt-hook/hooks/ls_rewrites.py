@@ -25,7 +25,7 @@ from captain_hook import (
 )
 from captain_hook.util.shell import normalize_executable
 
-from .common import carries_expansion, ccx_bin, rewrote_note
+from .common import SHELL_TOOLS, carries_expansion, ccx_bin, rewrote_note
 
 if TYPE_CHECKING:
     from cc_transcript.command import Occurrence
@@ -118,7 +118,7 @@ def is_scan_root(path: str) -> bool:
 
 @on(
     Event.PreToolUse,
-    only_if=[Tool("Bash"), LsWorkspaceRoot()],
+    only_if=[Tool(*SHELL_TOOLS), LsWorkspaceRoot()],
     skip_if=[Annotated("raw")],
     max_fires=1,
     tests={

@@ -18,6 +18,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/yasyf/cc-context/internal/harness"
 	"github.com/yasyf/cc-context/internal/prstate"
 	"github.com/yasyf/cc-context/internal/render"
 	"github.com/yasyf/cc-context/internal/vcs"
@@ -458,6 +459,11 @@ func runShip(cmd *cobra.Command, o shipOpts) (err error) {
 		defer trunkFetch.stop()
 	}
 	prRun := shipPRRequested(cmd, l, o)
+	prSkippedCloud := false
+	if prRun && harness.SkipPRCreation(ctx) {
+		prRun = false
+		prSkippedCloud = true
+	}
 	meta, err := resolvePRMeta(cmd, o, plan.name)
 	if err != nil {
 		return err
@@ -758,6 +764,10 @@ func runShip(cmd *cobra.Command, o shipOpts) (err error) {
 		if seg != "" {
 			segments = append(segments, seg)
 		}
+	} else if prSkippedCloud {
+		if hint := harness.PRPolicyHint(ctx); hint != "" {
+			segments = append(segments, hint)
+		}
 	} else if !gtLane && !o.noPR {
 		cciClaimPushed(ctx, cmd.ErrOrStderr(), l, branch, plan.trunk)
 	}
@@ -776,6 +786,9 @@ func runShip(cmd *cobra.Command, o shipOpts) (err error) {
 	}
 
 	if o.noWatch {
+		if hint := harness.CIWatchHint(ctx); hint != "" {
+			segments = append(segments, hint)
+		}
 		cmd.Println(strings.Join(segments, shipSep))
 		if o.reviews {
 			return shipReviewsWatch(ctx, cmd.OutOrStdout(), reviewBranches)
@@ -944,56 +957,18 @@ func shipNoWatch(ctx context.Context, named, noWatch bool) bool {
 	if named {
 		return noWatch
 	}
-	return render.Getenv(ctx, envShipNoWatch) == "1" || inAgentSession(ctx)
+	return !harness.ShouldWatchCI(ctx)
 }
 
 func withSessionTrailer(ctx context.Context, root, message string) (string, error) {
-	id := render.Getenv(ctx, envClaudeSessionKey)
-	if id == "" || message == "" {
-		return message, nil
+	if message == "" {
+		return "", nil
 	}
-	off, err := claudeCommitAttributionOff(ctx, root)
-	if err != nil || off {
+	trailer, err := harness.SessionTrailer(ctx, root)
+	if err != nil || trailer == "" {
 		return message, err
 	}
-	return message + "\n\nClaude-Session-Id: " + id, nil
-}
-
-func claudeCommitAttributionOff(ctx context.Context, root string) (bool, error) {
-	userDir := render.Getenv(ctx, envClaudeConfigDir)
-	if userDir == "" {
-		home, err := render.Home(ctx)
-		if err != nil {
-			return false, fmt.Errorf("ship: resolve the Claude settings directory: %w", err)
-		}
-		userDir = filepath.Join(home, ".claude")
-	}
-	settingsByPrecedence := []string{
-		filepath.Join(root, ".claude", "settings.local.json"),
-		filepath.Join(root, ".claude", "settings.json"),
-		filepath.Join(userDir, "settings.json"),
-	}
-	for _, path := range settingsByPrecedence {
-		data, err := os.ReadFile(path) //nolint:gosec // the path is one of Claude Code's settings files under the repo root or its config dir, not untrusted input
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return false, fmt.Errorf("ship: read %s: %w", path, err)
-		}
-		var settings struct {
-			Attribution struct {
-				Commit *string `json:"commit"`
-			} `json:"attribution"`
-		}
-		if err := json.Unmarshal(data, &settings); err != nil {
-			return false, fmt.Errorf("ship: parse %s: %w", path, err)
-		}
-		if commit := settings.Attribution.Commit; commit != nil {
-			return *commit == "", nil
-		}
-	}
-	return false, nil
+	return message + "\n\n" + trailer, nil
 }
 
 // shipCommitLocal commits on the lanes ship drives itself — jj and plain git —

@@ -22,6 +22,7 @@ import (
 
 	"github.com/yasyf/cc-context/internal/gtapi"
 	"github.com/yasyf/cc-context/internal/gtmeta"
+	"github.com/yasyf/cc-context/internal/harness"
 	"github.com/yasyf/cc-context/internal/prstate"
 	"github.com/yasyf/cc-context/internal/render"
 	"github.com/yasyf/cc-context/internal/vcs"
@@ -8323,16 +8324,41 @@ func TestShipNoWatchDefaultsFromTheEnvironmentUnlessTheFlagIsNamed(t *testing.T)
 		{"other env value watches", []string{envShipNoWatch + "=0"}, false, false, false},
 		{"a Claude Code session skips the watch", []string{envClaudeSessionKey + "=s1"}, false, false, true},
 		{"a Codex session skips the watch", []string{envCodexThreadKey + "=t1"}, false, false, true},
+		{"a Cursor IDE session skips the watch", []string{harness.EnvCursorVersion + "=1.0"}, false, false, true},
+		{"a Cursor Cloud Agent skips the watch", []string{harness.EnvCursorAgentSocket + "=/tmp/s"}, false, false, true},
+		{"a Grok session skips the watch", []string{harness.EnvGrokSessionID + "=g1"}, false, false, true},
 		{"named --no-watch=false watches in an agent session", []string{envClaudeSessionKey + "=s1", envShipNoWatch + "=1"}, true, false, false},
 		{"named --no-watch skips in a person's shell", nil, true, true, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			env := append([]string{envShipNoWatch + "=", envClaudeSessionKey + "=", envCodexThreadKey + "="}, tt.env...)
+			env := append(append([]string{envShipNoWatch + "="}, harness.ClearEnv()...), tt.env...)
 			ctx := render.WithEnv(t.Context(), env...)
 			if got := shipNoWatch(ctx, tt.named, tt.noWatch); got != tt.want {
 				t.Errorf("shipNoWatch() = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestShipOnCursorCloudSkipsPRAndAddsSubscriptionHint(t *testing.T) {
+	f := shipRepo(t, vcstest.Remote())
+	mustRun(t, f.Env(), f.Dir, "git", "switch", "-qc", "feat/cloud-ship")
+	writeShipFile(t, f.Dir, "cloud.txt", "hello\n")
+	f.Setenv(harness.EnvCursorAgentSocket, "/tmp/cursor-agent.sock")
+
+	out, err := runShipCmd(f.Context(), t, "-m", "feat: cloud change", "--pr-title", "feat: cloud change")
+	if err != nil {
+		t.Fatalf("ship on cursor cloud: %v (out=%q)", err, out)
+	}
+	if !strings.Contains(out, "PR skipped (use ManagePullRequest)") {
+		t.Errorf("output = %q, want ManagePullRequest hint", out)
+	}
+	if !strings.Contains(out, "watch skipped (use cursor-subscriptions)") {
+		t.Errorf("output = %q, want cursor-subscriptions hint", out)
+	}
+	body := gitAt(t, f.Env(), f.Dir, "log", "-1", "--format=%B")
+	if strings.Contains(body, "Claude-Session-Id:") {
+		t.Errorf("commit message unexpectedly carried Claude-Session-Id: %q", body)
 	}
 }

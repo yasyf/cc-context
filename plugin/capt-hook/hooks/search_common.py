@@ -26,7 +26,7 @@ from captain_hook import (
 from captain_hook.util.scratch import is_scratch_path
 from captain_hook.util.vcs import in_vcs_repo
 
-from .common import IDENT_ALT, ccx_bin, ccx_supports, rewrote_text
+from .common import IDENT_ALT, SHELL_TOOLS, ccx_bin, ccx_supports, rewrote_text
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -83,7 +83,7 @@ class RgIdentAlternation(CustomCommandLineCondition):
 
 nudge(
     "Searching for several identifiers? Run `ccx code symbol <name>` to get each definition with its callers.",
-    only_if=[Tool("Bash"), RgIdentAlternation()],
+    only_if=[Tool(*SHELL_TOOLS), RgIdentAlternation()],
     events=Event.PreToolUse,
     tests={
         Input(command="rg 'fooBar|bazQux' src/"): Warn(pattern="ccx code symbol"),
@@ -114,7 +114,7 @@ class NaturalLanguagePhrase(CustomCommandLineCondition):
 
 nudge(
     'Searching for a concept, not a literal string? Run `ccx code search "<question>"`.',
-    only_if=[Tool("Bash"), NaturalLanguagePhrase()],
+    only_if=[Tool(*SHELL_TOOLS), NaturalLanguagePhrase()],
     events=Event.PreToolUse,
     tests={
         Input(command='rg "parse the config file"'): Warn(pattern="ccx code search"),
@@ -258,13 +258,20 @@ class SearchTargets(CustomCommandLineCondition):
 
 
 def is_transcript_path(p: str) -> bool:
-    """Whether a path is a session transcript under the projects store, or a directory or glob reaching one.
+    """Whether a path is a session transcript under the Claude or Cursor projects store, or a dir/glob reaching one.
 
-    The store, a project, a session, and its ``subagents`` dir hold transcripts; a ``jsonl`` file sits
-    at the session or agent level. A session's ``tool-results`` and a project's ``memory`` hold none.
+    The store, a project, a session, and its ``subagents`` (or Cursor ``agent-transcripts``) dir hold
+    transcripts; a ``jsonl`` file sits at the session or agent level. A session's ``tool-results`` and
+    a project's ``memory`` hold none.
     """
     segs = [seg for seg in p.split("/") if seg]
-    pairs = zip(segs, segs[1:])
+    pairs = list(zip(segs, segs[1:]))
+    if (start := next((i + 2 for i, pair in enumerate(pairs) if pair == (".cursor", "projects")), None)) is not None:
+        match segs[start:]:
+            case [_, "agent-transcripts", *_]:
+                return True
+            case _:
+                return False
     if (start := next((i + 2 for i, pair in enumerate(pairs) if pair == (".claude", "projects")), None)) is None:
         return False
     match segs[start:]:

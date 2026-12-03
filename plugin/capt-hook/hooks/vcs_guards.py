@@ -29,7 +29,7 @@ from captain_hook import (
     on,
 )
 
-from .common import GIT_DIFF_SUMMARY_FLAGS, is_single_command, output_reaches_terminal
+from .common import GIT_DIFF_SUMMARY_FLAGS, SHELL_TOOLS, is_single_command, output_reaches_terminal
 
 if TYPE_CHECKING:
     from captain_hook.cmd import Call
@@ -155,7 +155,7 @@ class GitWorktreeRemove(CustomCommandLineCondition):
 
 hook(
     Event.PreToolUse,
-    only_if=[Tool("Bash"), GitWorktreeRemove()],
+    only_if=[Tool(*SHELL_TOOLS), GitWorktreeRemove()],
     skip_if=[Annotated("raw")],
     message=WORKTREE_RM_BLOCK,
     block=True,
@@ -234,7 +234,7 @@ def dumps_patch(occ: Occurrence) -> bool:
 
 @on(
     Event.PreToolUse,
-    only_if=[Tool("Bash"), PatchDump()],
+    only_if=[Tool(*SHELL_TOOLS), PatchDump()],
     skip_if=[Annotated("raw")],
     max_fires=1,
     tests={
@@ -283,7 +283,7 @@ class GhRunWatchSingle(CustomCommandLineCondition):
 
 nudge(
     GH_RUN_WATCH_NUDGE,
-    only_if=[Tool("Bash"), GhRunWatchSingle()],
+    only_if=[Tool(*SHELL_TOOLS), GhRunWatchSingle()],
     skip_if=[Annotated("raw")],
     events=Event.PreToolUse,
     max_fires=1,

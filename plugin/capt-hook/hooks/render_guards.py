@@ -20,16 +20,18 @@ from captain_hook import (
     on,
 )
 
+from .common import EDIT_TOOLS, tool_file_path
+
 CI_RENDER = re.compile(r"yasyf/cc-guides/\.github/workflows/guides\.yml@|cc-guides pr-check")
 CI_RENDERED_FIXTURE = Path(__file__).parent / "fixtures" / "ci-rendered"
 
 
 class CiRendered(CustomCondition):
     def check(self, evt: BaseHookEvent) -> bool:
-        if (f := evt.file) is None:
+        if (fp := tool_file_path(evt)) is None:
             return False
         repo = next(
-            (p.parent.parent for p in f.path.resolve().parents if p.parts[-2:] == (".claude", "fragments")),
+            (p.parent.parent for p in fp.resolve().parents if p.parts[-2:] == (".claude", "fragments")),
             evt.ctx.repo_root,
         )
         if repo is None or not (workflow := repo / ".github" / "workflows" / "guides.yml").is_file():
@@ -39,10 +41,10 @@ class CiRendered(CustomCondition):
 
 class RenderedArtifact(CustomCondition):
     def check(self, evt: BaseHookEvent) -> bool:
-        f = evt.file
-        if f is None or not f.is_file() or (root := evt.ctx.repo_root) is None:
+        fp = tool_file_path(evt)
+        if fp is None or not fp.is_file() or (root := evt.ctx.repo_root) is None:
             return False
-        path = f.path.resolve()
+        path = fp.resolve()
         if not path.is_relative_to(root.resolve()):
             return False
         rel = path.relative_to(root.resolve())
@@ -50,14 +52,14 @@ class RenderedArtifact(CustomCondition):
             return False
         if not (root / ".claude" / "fragments" / rel / "layout.toml").is_file():
             return False
-        with f.path.open(encoding="utf-8", errors="replace") as fh:
+        with fp.open(encoding="utf-8", errors="replace") as fh:
             head = fh.readline() + fh.readline()
         return bool(re.search(r"cc-guides \S+ src=\S+( fragments=\S+)? \| GENERATED", head))
 
 
 @on(
     Event.PreToolUse,
-    only_if=[Tool("Edit", "Write", "MultiEdit", "NotebookEdit"), RenderedArtifact()],
+    only_if=[Tool(*EDIT_TOOLS), RenderedArtifact()],
     max_fires=1,
     tests={
         Input(tool="Edit", file="/nope/internal/cli/root.go", content="x"): Allow(),
@@ -78,22 +80,22 @@ def steer_rendered_artifact_edit(evt: PreToolUseEvent) -> HookResult:
 
 class RenderSource(CustomCondition):
     def check(self, evt: BaseHookEvent) -> bool:
-        f = evt.file
-        if f is None:
+        if (fp := tool_file_path(evt)) is None:
             return False
-        if f.under(".claude/fragments"):
+        parts = fp.parts
+        if any(parts[i : i + 2] == (".claude", "fragments") for i in range(len(parts) - 1)):
             return True
         root = evt.ctx.repo_root
         if root is None or root.name != "cc-skills":
             return False
-        path = f.path.resolve()
+        path = fp.resolve()
         return path.is_relative_to(root.resolve()) and path.relative_to(root.resolve()).parts[:1] == ("guides",)
 
 
 nudge(
     "This is a cc-guides render source, so the rendered artifact stays stale until re-rendered. "
     "Run `cc-guides render`, then commit the fragments and the artifact together.",
-    only_if=[Tool("Edit", "Write", "MultiEdit", "NotebookEdit"), RenderSource()],
+    only_if=[Tool(*EDIT_TOOLS), RenderSource()],
     skip_if=[CiRendered()],
     events=Event.PreToolUse,
     max_fires=1,
@@ -111,7 +113,7 @@ nudge(
 nudge(
     "This is a cc-guides render source, and `.github/workflows/guides.yml` renders the artifacts and lock in CI. "
     "Commit only the source edits; never commit `cc-guides render` output.",
-    only_if=[Tool("Edit", "Write", "MultiEdit", "NotebookEdit"), RenderSource(), CiRendered()],
+    only_if=[Tool(*EDIT_TOOLS), RenderSource(), CiRendered()],
     events=Event.PreToolUse,
     max_fires=1,
     tests={

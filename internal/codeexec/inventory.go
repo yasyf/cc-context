@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/yasyf/cc-context/internal/cache"
+	"github.com/yasyf/cc-context/internal/harness"
 	"github.com/yasyf/cc-context/internal/render"
 	"github.com/yasyf/cc-context/internal/workspace"
 )
@@ -28,14 +29,15 @@ type InventoryStore interface {
 	Save(context.Context, Inventory, time.Time) error
 }
 
-// inventoryEnvelope is the persisted record: the wall-clock probe time, the raw
-// ALLOW/DENY filter env the probe was pre-filtered under, and the inventory it
-// produced.
+// inventoryEnvelope is the persisted record: the wall-clock probe time, the
+// active harness kind, the raw ALLOW/DENY filter env the probe was
+// pre-filtered under, and the inventory it produced.
 type inventoryEnvelope struct {
-	Probed    time.Time `json:"probed"`
-	Allow     string    `json:"allow"`
-	Deny      string    `json:"deny"`
-	Inventory Inventory `json:"inventory"`
+	Probed    time.Time    `json:"probed"`
+	Harness   harness.Kind `json:"harness,omitempty"`
+	Allow     string       `json:"allow"`
+	Deny      string       `json:"deny"`
+	Inventory Inventory    `json:"inventory"`
 }
 
 // mcpFilterEnv reads the raw ALLOW/DENY values that pre-filter a probe. A change
@@ -45,14 +47,15 @@ func mcpFilterEnv(ctx context.Context) (allow, deny string) {
 }
 
 // valid reports whether env is a usable record: probed at a real time and under
-// the ALLOW/DENY filter still in effect. A zero probe time (an absent or
-// half-written envelope) or a filter change reads as a miss.
+// the harness and ALLOW/DENY filter still in effect. A zero probe time (an
+// absent or half-written envelope), a harness change, or a filter change reads
+// as a miss.
 func (env *inventoryEnvelope) valid(ctx context.Context) bool {
 	if env.Probed.IsZero() {
 		return false
 	}
 	allow, deny := mcpFilterEnv(ctx)
-	return env.Allow == allow && env.Deny == deny
+	return env.Harness == harness.Detect(ctx) && env.Allow == allow && env.Deny == deny
 }
 
 type memoryInventoryStore struct {
@@ -77,7 +80,7 @@ func (s *memoryInventoryStore) Save(ctx context.Context, inv Inventory, probed t
 	allow, deny := mcpFilterEnv(ctx)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.env = &inventoryEnvelope{Probed: probed, Allow: allow, Deny: deny, Inventory: inv}
+	s.env = &inventoryEnvelope{Probed: probed, Harness: harness.Detect(ctx), Allow: allow, Deny: deny, Inventory: inv}
 	return nil
 }
 
@@ -138,7 +141,7 @@ func (s *diskInventoryStore) Save(ctx context.Context, inv Inventory, probed tim
 		return err
 	}
 	allow, deny := mcpFilterEnv(ctx)
-	data, err := json.Marshal(inventoryEnvelope{Probed: probed, Allow: allow, Deny: deny, Inventory: inv})
+	data, err := json.Marshal(inventoryEnvelope{Probed: probed, Harness: harness.Detect(ctx), Allow: allow, Deny: deny, Inventory: inv})
 	if err != nil {
 		return fmt.Errorf("encode inventory: %w", err)
 	}

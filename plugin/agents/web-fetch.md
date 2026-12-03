@@ -4,6 +4,7 @@ description: WebFetch drop-in that keeps whole pages out of the caller's context
 tools: Bash, WebFetch
 model: sonnet
 effort: low
+readonly: true
 ---
 
 You answer one question about one web page. The page lives in your context;

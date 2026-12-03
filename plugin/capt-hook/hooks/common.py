@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -19,6 +20,10 @@ if TYPE_CHECKING:
     from cc_transcript.command import Occurrence
 
 CCX_SERVERS = frozenset({"cc-context", "plugin_cc-context_cc-context"})
+
+SHELL_TOOLS = ("Bash", "Shell")
+
+EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit", "StrReplace")
 
 LARGE_READ_BYTES = 20_000
 
@@ -126,8 +131,34 @@ def carries_expansion(token: str, *, tilde_only: bool = False) -> bool:
 
 
 def ccx_bin() -> str | None:
-    """Resolve ``ccx`` from ``$CLAUDE_PLUGIN_ROOT/bin``, the plugin's ``bin`` symlink, or ``PATH``."""
-    return resolve_binary("ccx", extra_dirs=[Path(__file__).resolve().parents[2] / "bin"])
+    """Resolve ``ccx`` from ``$CLAUDE_PLUGIN_ROOT/bin``, ``$CURSOR_PLUGIN_ROOT``, the plugin ``bin`` dir, or ``PATH``."""
+    extra_dirs: list[Path] = []
+    if cursor_root := os.environ.get("CURSOR_PLUGIN_ROOT"):
+        root = Path(cursor_root)
+        extra_dirs.extend([root / "plugin" / "bin", root / "bin"])
+    extra_dirs.append(Path(__file__).resolve().parents[2] / "bin")
+    return resolve_binary("ccx", extra_dirs=extra_dirs)
+
+
+def command_cwd(evt: BaseHookEvent) -> Path | None:
+    """Effective working directory for a shell call, honoring Cursor ``Shell``'s ``working_directory``."""
+    match evt.input.raw.get("working_directory"):
+        case str() as wd if wd:
+            path = Path(wd)
+            return path if path.is_absolute() or evt.cwd is None else evt.cwd / path
+        case _:
+            return evt.cwd
+
+
+def tool_file_path(evt: BaseHookEvent) -> Path | None:
+    """Target file path of a file-tool event, supporting both Claude ``file_path`` and Cursor ``path``."""
+    if (f := evt.file) is not None:
+        return f.path
+    match evt.input.raw.get("path"):
+        case str() as p if p:
+            return Path(p)
+        case _:
+            return None
 
 
 @functools.cache

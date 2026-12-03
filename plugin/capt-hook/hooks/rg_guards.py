@@ -23,7 +23,7 @@ from captain_hook import (
     rewrite_command_occurrences,
 )
 
-from .common import LITERAL_SAFE, ccx_supports, first_sight
+from .common import LITERAL_SAFE, SHELL_TOOLS, ccx_supports, first_sight
 from .search_common import (
     CONTEXT_OPTIONS,
     DEP_STEER,
@@ -187,7 +187,7 @@ def rg_visit(evt: PreToolUseEvent, occ: Occurrence, ctx: WalkContext) -> Rewritt
 
 @on(
     Event.PreToolUse,
-    only_if=[Tool("Bash"), SearchTargets(RG, rg_operands, targets_transcript)],
+    only_if=[Tool(*SHELL_TOOLS), SearchTargets(RG, rg_operands, targets_transcript)],
     skip_if=[Annotated("raw")],
     max_fires=1,
     tests={
@@ -219,7 +219,7 @@ def steer_rg_transcript(evt: PreToolUseEvent) -> HookResult:
 
 @on(
     Event.PreToolUse,
-    only_if=[Tool("Bash"), SearchTargets(RG, rg_operands, targets_dependency)],
+    only_if=[Tool(*SHELL_TOOLS), SearchTargets(RG, rg_operands, targets_dependency)],
     skip_if=[Annotated("raw")],
     max_fires=1,
     tests={

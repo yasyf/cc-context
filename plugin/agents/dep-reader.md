@@ -4,6 +4,7 @@ description: Installed-dependency source reader. Pass a question like "how does 
 tools: Bash, Read, Grep, Glob
 model: sonnet
 effort: medium
+readonly: true
 ---
 
 You answer one question about an installed dependency's source. The package's

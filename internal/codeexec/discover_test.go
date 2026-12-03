@@ -10,8 +10,9 @@ import (
 	"testing"
 
 	"github.com/yasyf/cc-context/internal/execstub"
-
+	"github.com/yasyf/cc-context/internal/harness"
 	"github.com/yasyf/cc-context/internal/render"
+	"github.com/yasyf/cc-context/internal/workspace"
 )
 
 // realList pins the live `claude mcp list` output observed 2026-07: names may
@@ -152,7 +153,7 @@ func TestPrefixes(t *testing.T) {
 
 func TestDiscoverClaudeMissing(t *testing.T) {
 	t.Parallel()
-	ctx := render.WithEnv(t.Context(), "PATH="+t.TempDir())
+	ctx := render.WithEnv(t.Context(), append(harness.ClearEnv(), "PATH="+t.TempDir())...)
 	_, err := Discover(ctx)
 	if err == nil {
 		t.Fatal("Discover with no claude = nil, want error")
@@ -172,7 +173,7 @@ func fakeClaudeCtx(ctx context.Context, t *testing.T, script string) context.Con
 	dir := t.TempDir()
 	path := filepath.Join(dir, "claude")
 	execstub.Write(t, path, script)
-	return render.WithEnv(ctx, "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return render.WithEnv(ctx, append(harness.ClearEnv(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))...)
 }
 
 func TestDiscoverParsesOutput(t *testing.T) {
@@ -224,6 +225,51 @@ func TestDiscoverBogusTimeout(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "CCX_EXEC_MCP_TIMEOUT") {
 		t.Errorf("error = %q, want a CCX_EXEC_MCP_TIMEOUT parse error", err)
+	}
+}
+
+func TestDiscoverCursorReadsConfigWithoutClaude(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".cursor"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, ".cursor"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	userCfg := `{"mcpServers":{"cc-context":{"command":"ccx","args":["mcp"]},"linear":{"url":"https://mcp.linear.app/mcp","headers":{"Authorization":"Bearer ${env:LIN}"}}}}`
+	projCfg := `{"mcpServers":{"docs":{"command":"uvx","args":["docs-mcp","--root","${workspaceFolder}"],"env":{"MODE":"test"}}}}`
+	if err := os.WriteFile(filepath.Join(home, ".cursor", "mcp.json"), []byte(userCfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".cursor", "mcp.json"), []byte(projCfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Empty PATH guarantees claude cannot be invoked.
+	env := append(harness.ClearEnv(),
+		"PATH="+t.TempDir(),
+		"HOME="+home,
+		harness.EnvCursorAgentSocket+"=/tmp/cursor.sock",
+		"LIN=tok-1",
+		"CCX_EXEC_MCP_ALLOW=",
+		"CCX_EXEC_MCP_DENY=",
+		"CCX_EXEC_MCP_TIMEOUT=",
+	)
+	ctx := workspace.WithRoot(render.WithEnv(t.Context(), env...), root)
+	inv, err := Discover(ctx)
+	if err != nil {
+		t.Fatalf("Discover on cursor: %v", err)
+	}
+	want := []ServerSpec{
+		{Name: "docs", Command: "uvx", Argv: []string{"docs-mcp", "--root", root}, Prefix: "docs", Env: map[string]string{"MODE": "test"}},
+		{Name: "linear", URL: "https://mcp.linear.app/mcp", Prefix: "linear", Headers: map[string]string{"Authorization": "Bearer tok-1"}},
+	}
+	if !reflect.DeepEqual(inv.Servers, want) {
+		t.Errorf("Servers = %+v, want %+v", inv.Servers, want)
+	}
+	if !containsSub(inv.Notes, "skipped cc-context: built-in deny") {
+		t.Errorf("Notes = %q, want built-in self-recursion deny for cc-context", inv.Notes)
 	}
 }
 

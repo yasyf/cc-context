@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yasyf/cc-context/internal/harness"
 	"github.com/yasyf/cc-context/internal/render"
 	"github.com/yasyf/cc-context/internal/workspace"
 )
@@ -190,5 +191,25 @@ func TestDiskInventoryStoreFollowsRootChange(t *testing.T) {
 	}
 	if _, _, ok := store.Load(a); !ok {
 		t.Error("Load after switching back = miss, want hit")
+	}
+}
+
+func TestInventoryStoreHarnessFingerprint(t *testing.T) {
+	t.Parallel()
+	base := render.WithEnv(t.Context(), append(harness.ClearEnv(), "CLAUDE_PLUGIN_DATA="+t.TempDir())...)
+	claudeCtx := render.WithEnv(base, harness.EnvClaudeSessionID+"=c1")
+	cursorCtx := render.WithEnv(base, harness.EnvCursorAgentSocket+"=/tmp/s")
+	store, err := NewDiskInventoryStore(base)
+	if err != nil {
+		t.Fatalf("NewDiskInventoryStore: %v", err)
+	}
+	if err := store.Save(claudeCtx, sampleInventory(), time.Now()); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if _, _, ok := store.Load(claudeCtx); !ok {
+		t.Fatal("Load under claude = miss, want hit")
+	}
+	if _, _, ok := store.Load(cursorCtx); ok {
+		t.Error("Load under cursor = hit, want miss (harness switch must invalidate)")
 	}
 }

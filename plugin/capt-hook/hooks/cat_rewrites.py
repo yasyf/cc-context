@@ -27,7 +27,7 @@ from captain_hook import (
 )
 from captain_hook.util.shell import normalize_executable
 
-from .common import LARGE_READ_BYTES, ccx_bin, command_expands, is_large, rewrote_note
+from .common import LARGE_READ_BYTES, SHELL_TOOLS, ccx_bin, command_cwd, command_expands, is_large, rewrote_note
 
 if TYPE_CHECKING:
     from cc_transcript.command import Occurrence
@@ -79,7 +79,10 @@ def single_cat_target(occ: Occurrence) -> str | None:
 def cat_to(evt: BaseHookEvent, occ: Occurrence) -> str | None:
     if line_has_heredoc(evt) or (target := single_cat_target(occ)) is None:
         return None
-    if is_large(Path(target)) and (ccx := ccx_bin()):
+    path = Path(target)
+    if not path.is_absolute() and (cwd := command_cwd(evt)) is not None:
+        path = cwd / path
+    if is_large(path) and (ccx := ccx_bin()):
         return f"{shlex.quote(ccx)} code read {shlex.quote(target)} --full"
     return None
 
@@ -95,13 +98,14 @@ def maybe_git_toplevel(cwd: Path | None) -> bool:
 class ManifestCat(CustomCommandLineCondition):
     def check_command_line(self, evt: BaseHookEvent, cl: CommandLine) -> bool:
         return not line_has_heredoc(evt) and any(
-            is_manifest_cat(call.occurrence) and maybe_git_toplevel(call.cwd or evt.cwd) for call in evt.cmd.calls()
+            is_manifest_cat(call.occurrence) and maybe_git_toplevel(call.cwd or command_cwd(evt))
+            for call in evt.cmd.calls()
         )
 
 
 @on(
     Event.PreToolUse,
-    only_if=[Tool("Bash"), ManifestCat()],
+    only_if=[Tool(*SHELL_TOOLS), ManifestCat()],
     skip_if=[Annotated("raw")],
     max_fires=1,
     tests={

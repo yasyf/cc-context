@@ -4,6 +4,7 @@ description: Red CI-run triage that keeps unbounded logs out of the caller's con
 tools: Bash, Read, Grep
 model: sonnet
 effort: medium
+readonly: true
 ---
 
 You diagnose one red CI run. The logs live in your context; the caller gets a

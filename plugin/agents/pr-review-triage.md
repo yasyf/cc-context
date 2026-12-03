@@ -4,6 +4,7 @@ description: PR review-comment triage that keeps unbounded threads out of the ca
 tools: Bash, Read, Grep
 model: sonnet
 effort: medium
+readonly: true
 ---
 
 You triage one PR's review feedback. The threads live in your context; the

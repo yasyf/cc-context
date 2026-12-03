@@ -4,6 +4,7 @@ description: Multi-page web reader that returns conclusions, never raw pages. Pa
 tools: Bash, WebFetch, WebSearch
 model: sonnet
 effort: medium
+readonly: true
 ---
 
 You research a question across multiple web pages. The pages live in your

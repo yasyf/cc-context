@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/yasyf/cc-context/internal/gtapi"
+	"github.com/yasyf/cc-context/internal/harness"
+	"github.com/yasyf/cc-context/internal/render"
 	"github.com/yasyf/cc-context/internal/vcstest"
 )
 
@@ -135,6 +137,67 @@ func TestConfigurationWithoutDefaultBranchNeedsNoQueueCredentials(t *testing.T) 
 			}
 			if got := gtAPI(ctx).QueueProvider(); got != "github" {
 				t.Fatalf("unconfigured repository queue=%s", got)
+			}
+		})
+	}
+}
+
+func TestRepositoryVCSConfigSupportsCursorAndSharedClaudePaths(t *testing.T) {
+	tests := []struct {
+		name      string
+		claudeCfg string
+		cursorCfg string
+		env       []string
+		wantQueue string
+	}{
+		{
+			name:      "cursor reads shared .claude/ccx.toml when no .cursor/ccx.toml exists",
+			claudeCfg: "[vcs]\nqueue = \"trunk\"\n",
+			env:       []string{harness.EnvCursorVersion + "=1.0"},
+			wantQueue: "trunk",
+		},
+		{
+			name:      "cursor reads standalone .cursor/ccx.toml",
+			cursorCfg: "[vcs]\nqueue = \"trunk\"\n",
+			env:       []string{harness.EnvCursorAgentSocket + "=/tmp/s"},
+			wantQueue: "trunk",
+		},
+		{
+			name:      "cursor prefers .cursor/ccx.toml over .claude/ccx.toml",
+			claudeCfg: "[vcs]\nqueue = \"trunk\"\n",
+			cursorCfg: "[vcs]\nqueue = \"github\"\n",
+			env:       []string{harness.EnvCursorAgent + "=1"},
+			wantQueue: "github",
+		},
+		{
+			name:      "claude prefers .claude/ccx.toml over .cursor/ccx.toml",
+			claudeCfg: "[vcs]\nqueue = \"trunk\"\n",
+			cursorCfg: "[vcs]\nqueue = \"github\"\n",
+			env:       []string{harness.EnvClaudeSessionID + "=sess-1"},
+			wantQueue: "trunk",
+		},
+		{
+			name:      "plain shell falls back to .cursor/ccx.toml when .claude/ccx.toml is absent",
+			cursorCfg: "[vcs]\nqueue = \"trunk\"\n",
+			wantQueue: "trunk",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := shipRepo(t, vcstest.Remote())
+			if tt.claudeCfg != "" {
+				writeShipFile(t, f.Dir, regenFile, tt.claudeCfg)
+			}
+			if tt.cursorCfg != "" {
+				writeShipFile(t, f.Dir, cursorRegenFile, tt.cursorCfg)
+			}
+			ctx := render.WithEnv(f.Context(), tt.env...)
+			cfg, err := readRepositoryVCSConfig(ctx, f.Dir)
+			if err != nil {
+				t.Fatalf("readRepositoryVCSConfig: %v", err)
+			}
+			if cfg.VCS.Queue != tt.wantQueue {
+				t.Errorf("queue = %q, want %q", cfg.VCS.Queue, tt.wantQueue)
 			}
 		})
 	}
