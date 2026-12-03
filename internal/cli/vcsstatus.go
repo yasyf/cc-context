@@ -259,6 +259,10 @@ func statusRepo(ctx context.Context, l lane, o vcsStatusOpts, st *vcsStatus) err
 		st.Repo = l.repo.NameWithOwner
 		return nil
 	}
+	if l.repoErr != nil {
+		st.PRError = l.repoErr.Error()
+		return nil
+	}
 	repo, err := vcs.LookupRepo(ctx, l.dir(), o.refresh)
 	switch {
 	case err == nil:

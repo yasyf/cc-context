@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/yasyf/cc-context/internal/execstub"
 	"github.com/yasyf/cc-context/internal/render"
+	"github.com/yasyf/cc-context/internal/vcs"
 	"github.com/yasyf/cc-context/internal/vcstest"
 )
 
@@ -955,5 +957,82 @@ func TestInfoDownstackGHFromContext(t *testing.T) {
 	}
 	if _, err := os.Stat(ran); err != nil {
 		t.Errorf("gh on the context PATH never ran: %v", err)
+	}
+}
+
+func TestVcsInfoInstallationToken403(t *testing.T) {
+	f := vcstest.Repo(t, vcstest.Remote())
+	f.Isolate(t)
+	f.Setenv("GH_TOKEN", "")
+	f.Setenv("GITHUB_TOKEN", "")
+	runTool(t, f, "git", "config", "ccx.stack", "github")
+	clearLaneRecords(f.Context(), t, f.Dir)
+
+	const repoPayload = `{"full_name":"Forge-AI/monorepo","owner":{"login":"Forge-AI","type":"Organization"},"private":true,"default_branch":"dev","permissions":{"admin":false,"maintain":false,"push":false,"triage":false,"pull":false}}`
+	script := "#!/bin/sh\n" + vcstest.RecordArgv("gh") +
+		`case "$1 $2" in` + "\n" +
+		`  "api repos/{owner}/{repo}") printf '%s' ` + shQuote(repoPayload) + ` ;;` + "\n" +
+		`  "api user") printf 'gh: Resource not accessible by integration (HTTP 403)\n' >&2; exit 1 ;;` + "\n" +
+		`  *) printf 'unexpected gh invocation: %s\n' "$*" >&2; exit 2 ;;` + "\n" +
+		"esac\n"
+	writeExecutable(t, filepath.Join(f.ShimBin, "gh"), script)
+
+	got := runVcsInfoJSON(t, f)
+	if got.Lane != "github-stack" {
+		t.Errorf("lane = %q, want github-stack", got.Lane)
+	}
+	if got.GitHubError != "" {
+		t.Errorf("github_error = %q, want empty", got.GitHubError)
+	}
+	if got.GitHub == nil {
+		t.Fatalf("github = nil, want populated repo metadata")
+	}
+	if got.GitHub.NameWithOwner != "Forge-AI/monorepo" || !got.GitHub.Installation || got.GitHub.ViewerLogin != "" {
+		t.Errorf("github = %+v, want Forge-AI/monorepo with installation=true and empty viewer_login", got.GitHub)
+	}
+
+	human, err := runVcsInfoCmd(t, f)
+	if err != nil {
+		t.Fatalf("info error = %v", err)
+	}
+	if line := infoLine(t, human, "lane"); line != "github-stack" {
+		t.Errorf("lane = %q, want github-stack", line)
+	}
+	if line := infoLine(t, human, "repo"); line != "Forge-AI/monorepo" {
+		t.Errorf("repo = %q, want Forge-AI/monorepo", line)
+	}
+	if line := infoLine(t, human, "visibility"); line != "private" {
+		t.Errorf("visibility = %q, want private", line)
+	}
+	for _, absent := range []string{"viewer", "permission"} {
+		if strings.Contains(human, absent) {
+			t.Errorf("report includes unavailable %q line:\n%s", absent, human)
+		}
+	}
+}
+
+func TestVcsInfoNativeStackFailsSoftOnNoGitHub(t *testing.T) {
+	f := vcstest.Repo(t, vcstest.Remote())
+	f.Isolate(t)
+	runTool(t, f, "git", "config", "ccx.stack", "github")
+	clearLaneRecords(f.Context(), t, f.Dir)
+
+	script := "#!/bin/sh\n" + vcstest.RecordArgv("gh") +
+		"printf 'gh: Bad Gateway (HTTP 502)\\n' >&2\nexit 1\n"
+	writeExecutable(t, filepath.Join(f.ShimBin, "gh"), script)
+
+	got := runVcsInfoJSON(t, f)
+	if got.GitHub != nil {
+		t.Errorf("github = %+v, want nil when GitHub is unreachable", got.GitHub)
+	}
+	if !strings.Contains(got.GitHubError, "HTTP 502") {
+		t.Errorf("github_error = %q, want HTTP 502 diagnostic", got.GitHubError)
+	}
+	if got.Branch != "main" {
+		t.Errorf("branch = %q, want main", got.Branch)
+	}
+
+	if _, err := resolveLane(f.Context(), "ship", f.Dir, false); !errors.Is(err, vcs.ErrNoGitHub) {
+		t.Errorf("resolveLane(ship) error = %v, want error wrapping vcs.ErrNoGitHub", err)
 	}
 }

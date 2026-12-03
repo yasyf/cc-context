@@ -268,11 +268,35 @@ func fetchRepo(ctx context.Context, root render.Dir) (Repo, error) {
 		v.Login, err = fetchLogin(ctx)
 	}
 	if err != nil {
-		return Repo{}, err
+		switch {
+		case isIntegrationForbidden(err):
+			repo.Installation = true
+			return repo, nil
+		case isUserScopeForbidden(err):
+			return repo, nil
+		default:
+			return Repo{}, err
+		}
 	}
 	repo.ViewerLogin = v.Login
 	repo.Affiliated = affiliated(repo.Owner, v)
 	return repo, nil
+}
+
+func isIntegrationForbidden(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	return !strings.Contains(lower, "rate limit") && strings.Contains(lower, "not accessible by integration")
+}
+
+func isUserScopeForbidden(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	return !strings.Contains(lower, "rate limit") && strings.Contains(lower, "http 403")
 }
 
 // restPermissions is the viewer's access as the REST repository payload

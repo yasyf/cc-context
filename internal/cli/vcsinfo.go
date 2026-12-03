@@ -512,6 +512,10 @@ func infoGitHub(ctx context.Context, l lane, o vcsInfoOpts, info *vcsInfo) error
 		info.GitHub = l.repo
 		return nil
 	}
+	if l.repoErr != nil {
+		info.GitHubError = l.repoErr.Error()
+		return nil
+	}
 	repo, err := vcs.LookupRepo(ctx, l.dir(), o.refresh)
 	switch {
 	case err == nil:
@@ -593,8 +597,12 @@ func renderVcsInfo(info vcsInfo) string {
 	case info.GitHub != nil:
 		line("repo", info.GitHub.NameWithOwner)
 		line("visibility", infoVisibility(*info.GitHub))
-		line("permission", info.GitHub.ViewerPermission)
-		line("viewer", infoViewer(*info.GitHub))
+		if info.GitHub.ViewerPermission != "" {
+			line("permission", info.GitHub.ViewerPermission)
+		}
+		if viewer := infoViewer(*info.GitHub); viewer != "" {
+			line("viewer", viewer)
+		}
 	case info.GitHubError != "":
 		line("github", strings.TrimPrefix(info.GitHubError, vcs.ErrNoGitHub.Error()+": "))
 	}
@@ -649,6 +657,9 @@ func infoVisibility(repo vcs.Repo) string {
 // their own account, an organization they belong to, or neither. A lookup that
 // never asked about membership names the viewer alone.
 func infoViewer(repo vcs.Repo) string {
+	if repo.ViewerLogin == "" {
+		return ""
+	}
 	switch {
 	case repo.Personal():
 		return repo.ViewerLogin + " (affiliated: self)"

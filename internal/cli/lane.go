@@ -106,11 +106,12 @@ type lane struct {
 	// note explains a graphite lane that was available but declined — for the
 	// report line and ccx vcs info's lane_reason.
 	note string
-	// repo and verdict are the cached inputs the gates weighed, carried so a
-	// caller reporting the lane quotes the same verdicts it turned on instead of
-	// asking gh and gt a second time. Both are zero when the gates
+	// repo, repoErr, and verdict are the cached inputs the gates weighed,
+	// carried so a caller reporting the lane quotes the same verdicts it turned
+	// on instead of asking gh and gt a second time. All are zero when the gates
 	// short-circuited before asking.
 	repo    *vcs.Repo
+	repoErr error
 	verdict gtVerdict
 }
 
@@ -297,6 +298,10 @@ func resolveLaneRefresh(ctx context.Context, name, dir string, noGT, refresh boo
 	if provider == "github" {
 		repo, err := vcs.LookupRepo(ctx, render.Dir(root), refresh)
 		if err != nil {
+			if errors.Is(err, vcs.ErrNoGitHub) {
+				l.repoErr = err
+				return l, fmt.Errorf("%s: %w", name, err)
+			}
 			return lane{}, fmt.Errorf("%s: %w", name, err)
 		}
 		l.repo = &repo
@@ -321,6 +326,7 @@ func resolveLaneRefresh(ctx context.Context, name, dir string, noGT, refresh boo
 	repo, err := vcs.LookupRepo(ctx, render.Dir(root), refresh)
 	switch {
 	case errors.Is(err, vcs.ErrNoGitHub):
+		l.repoErr = err
 		// Unknown is not "not yours": the gate only demotes on a positive answer.
 	case err != nil:
 		return lane{}, fmt.Errorf("%s: %w", name, err)
@@ -358,7 +364,7 @@ func resolveLaneRefresh(ctx context.Context, name, dir string, noGT, refresh boo
 func resolveLaneReport(ctx context.Context, name, dir string, noGT, refresh bool) (lane, error) {
 	l, err := resolveLaneRefresh(ctx, name, dir, noGT, refresh)
 	var broken *vcs.BrokenCheckout
-	if errors.As(err, &broken) || errors.Is(err, errGTUnanswered) {
+	if errors.As(err, &broken) || errors.Is(err, errGTUnanswered) || errors.Is(err, vcs.ErrNoGitHub) {
 		return l, nil
 	}
 	return l, err
