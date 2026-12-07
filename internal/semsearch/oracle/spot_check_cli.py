@@ -8,6 +8,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from semble.tokens import tokenize
+
 from common import (
     CORPUS_DIR,
     GOLDENS_DIR,
@@ -15,6 +17,7 @@ from common import (
     read_json,
     require_deterministic_hash_seed,
     resolve_model_snapshot,
+    tokenize_without_stopwords,
 )
 
 
@@ -71,6 +74,16 @@ def main() -> None:
             }
         )
         for case in query_cases:
+            if tokenize_without_stopwords(case["query"]) != tokenize(case["query"]):
+                evidence.append(
+                    {
+                        "id": case["id"],
+                        "kind": case["kind"],
+                        "query": case["query"],
+                        "skipped": "ccx drops this query's stop words before BM25; released semble does not",
+                    }
+                )
+                continue
             completed = subprocess.run(
                 [
                     semble,

@@ -16,6 +16,8 @@ from semble import SembleIndex
 from semble.index.bm25 import BM25
 from semble.index.create import create_index_from_path
 from semble.index.dense import SelectableBasicBackend, embed_chunks, load_model
+from semble.ranking.boosting import _STOPWORDS, is_symbol_query
+from semble.tokens import tokenize
 from semble.types import Chunk, ContentType
 
 
@@ -25,6 +27,7 @@ CORPUS_DIR = TESTDATA_DIR / "corpus"
 GOLDENS_DIR = TESTDATA_DIR / "goldens"
 PINS_PATH = TESTDATA_DIR / "pins.json"
 QUERIES_PATH = TESTDATA_DIR / "queries.json"
+STOPWORDS = _STOPWORDS | {"after"}
 
 
 @dataclass(frozen=True)
@@ -44,6 +47,13 @@ class OracleIndex:
             self.model_path,
             content=(ContentType.CODE, ContentType.DOCS, ContentType.CONFIG),
         )
+
+
+def tokenize_without_stopwords(text: str) -> list[str]:
+    tokens = tokenize(text)
+    if is_symbol_query(text):
+        return tokens
+    return [token for token in tokens if token not in STOPWORDS]
 
 
 def require_deterministic_hash_seed() -> None:

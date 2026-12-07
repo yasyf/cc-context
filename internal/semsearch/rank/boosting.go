@@ -51,10 +51,11 @@ var defKeywords = []string{
 // sqlKeywords (boosting.py _SQL_DEFINITION_KEYWORDS): matched case-insensitively.
 var sqlKeywords = []string{"CREATE TABLE", "CREATE VIEW", "CREATE PROCEDURE", "CREATE FUNCTION"}
 
-// stopwords (boosting.py _STOPWORDS): excluded from NL file-stem matching.
+// stopwords (boosting.py _STOPWORDS, plus "after"): excluded from NL BM25 query
+// tokens and NL file-stem matching.
 var stopwords = func() map[string]bool {
 	words := strings.Fields(
-		"a an and are as at be by do does for from has have how if in is it not of on or the to was" +
+		"a after an and are as at be by do does for from has have how if in is it not of on or the to was" +
 			" what when where which who why with")
 	m := make(map[string]bool, len(words))
 	for _, w := range words {

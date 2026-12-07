@@ -4,6 +4,8 @@
 // full ranking stack (semble/ranking/*.py). It scores a query against a fixed
 // set of chunks plus their embedding vectors and returns ranked results.
 //
+// Unlike semble, a plain-language query drops stop words before BM25 scoring.
+//
 // Tie-breaking substrate: semble sorts the fused candidate set by start_line to
 // counteract hash-order randomness (search.py). This port makes (start_line,
 // path, corpus index) the canonical tie-break everywhere — including the per-leg
@@ -16,6 +18,7 @@ package rank
 
 import (
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 
@@ -154,6 +157,9 @@ func searchSemantic(queryVec []float32, source corpus, candidateCount int) []sco
 
 func searchBM25(bm BM25Scorer, query string, chunkAt func(int) semsearch.Chunk, candidateCount int) []scored {
 	tokens := Tokenize(query)
+	if !IsSymbolQuery(query) {
+		tokens = slices.DeleteFunc(tokens, func(t string) bool { return stopwords[t] })
+	}
 	if len(tokens) == 0 {
 		return nil
 	}
