@@ -214,59 +214,59 @@
       ],
       "results": [
         {
-          "end_line": 38,
+          "end_line": 54,
           "file_path": "src/auth_service.py",
-          "score": 0.01809431626822493,
-          "semantic_score": 0.2350848913192749,
-          "start_line": 22
+          "score": 0.018133442045716926,
+          "semantic_score": 0.19341540336608887,
+          "start_line": 40
         },
         {
           "end_line": 20,
           "file_path": "python/auth.py",
-          "score": 0.017047341060762295,
-          "semantic_score": 0.6363474726676941,
+          "score": 0.01706522954995166,
+          "semantic_score": 0.6363474130630493,
           "start_line": 1
         },
         {
           "end_line": 7,
           "file_path": "web/sessionStore.ts",
-          "score": 0.016525309437068116,
+          "score": 0.016928311507476514,
           "semantic_score": 0.2560398578643799,
-          "start_line": 1
-        },
-        {
-          "end_line": 6,
-          "file_path": "README.md",
-          "score": 0.014946768774200803,
-          "semantic_score": 0.10362207889556885,
           "start_line": 1
         },
         {
           "end_line": 21,
           "file_path": "typescript/state_manager.ts",
-          "score": 0.013079291585185528,
+          "score": 0.01339508443863906,
           "semantic_score": 0.07101750373840332,
           "start_line": 1
         },
         {
           "end_line": 15,
           "file_path": "web/contracts.d.ts",
-          "score": 0.010901432922756598,
+          "score": 0.01114297715025237,
           "semantic_score": 0.2602008581161499,
           "start_line": 1
         },
         {
           "end_line": 10,
           "file_path": "typescript/state_manager.d.ts",
-          "score": 0.009443672562587166,
+          "score": 0.009659313026766335,
           "semantic_score": 0.08695942163467407,
           "start_line": 1
         },
         {
           "end_line": 5,
           "file_path": "python/__init__.py",
-          "score": 0.00802366225220144,
-          "semantic_score": 0.3337751030921936,
+          "score": 0.008206331526004891,
+          "semantic_score": 0.33377504348754883,
+          "start_line": 1
+        },
+        {
+          "end_line": 9,
+          "file_path": "config/settings.yaml",
+          "score": 0.007895852478335842,
+          "semantic_score": 0.23513513803482056,
           "start_line": 1
         }
       ],
@@ -284,57 +284,57 @@
         {
           "end_line": 32,
           "file_path": "go/http_parser.go",
-          "score": 0.02426865777084002,
+          "score": 0.024521744516278646,
           "semantic_score": 0.7786449193954468,
           "start_line": 14
         },
         {
           "end_line": 29,
           "file_path": "python/chunker.py",
-          "score": 0.018433682784062037,
+          "score": 0.018546753792655434,
           "semantic_score": 0.30147379636764526,
           "start_line": 18
         },
         {
           "end_line": 38,
           "file_path": "src/router.go",
-          "score": 0.016271989850385003,
+          "score": 0.016583271193076617,
           "semantic_score": 0.14419931173324585,
-          "start_line": 1
-        },
-        {
-          "end_line": 21,
-          "file_path": "src/auth_service.py",
-          "score": 0.015483132525180405,
-          "semantic_score": 0.08652126789093018,
-          "start_line": 1
-        },
-        {
-          "end_line": 6,
-          "file_path": "README.md",
-          "score": 0.014550215901849796,
-          "semantic_score": 0.11500471830368042,
           "start_line": 1
         },
         {
           "end_line": 12,
           "file_path": "go/http_parser.go",
-          "score": 0.011008788400518275,
+          "score": 0.011027633568617174,
           "semantic_score": 0.38931167125701904,
           "start_line": 1
         },
         {
           "end_line": 15,
           "file_path": "web/contracts.d.ts",
-          "score": 0.010315825119825716,
+          "score": 0.010453779054675948,
           "semantic_score": 0.11953049898147583,
           "start_line": 1
         },
         {
+          "end_line": 54,
+          "file_path": "src/auth_service.py",
+          "score": 0.008734375992355303,
+          "semantic_score": 0.13957417011260986,
+          "start_line": 40
+        },
+        {
           "end_line": 16,
           "file_path": "python/chunker.py",
-          "score": 0.007575757575757576,
-          "semantic_score": 0.2869163155555725,
+          "score": 0.007464349376114082,
+          "semantic_score": 0.28691625595092773,
+          "start_line": 1
+        },
+        {
+          "end_line": 9,
+          "file_path": "config/settings.yaml",
+          "score": 0.007363276913511829,
+          "semantic_score": 0.11784452199935913,
           "start_line": 1
         }
       ],
@@ -418,59 +418,59 @@
       ],
       "results": [
         {
-          "end_line": 80,
+          "end_line": 45,
           "file_path": "python/chunker.py",
-          "score": 0.01935987509758002,
-          "semantic_score": 0.41203761100769043,
-          "start_line": 65
+          "score": 0.019513484928609204,
+          "semantic_score": 0.36134254932403564,
+          "start_line": 31
         },
         {
           "end_line": 6,
           "file_path": "README.md",
-          "score": 0.016879390376446507,
+          "score": 0.01674553172869958,
           "semantic_score": 0.227331280708313,
-          "start_line": 1
-        },
-        {
-          "end_line": 21,
-          "file_path": "src/auth_service.py",
-          "score": 0.015046916237247437,
-          "semantic_score": 0.05057328939437866,
           "start_line": 1
         },
         {
           "end_line": 38,
           "file_path": "src/router.go",
-          "score": 0.008162105182257271,
-          "semantic_score": 0.17941540479660034,
+          "score": 0.00816563969931638,
+          "semantic_score": 0.17941546440124512,
           "start_line": 1
         },
         {
           "end_line": 48,
           "file_path": "web/ProfileCard.tsx",
-          "score": 0.008133539395089038,
+          "score": 0.008137583311595507,
           "semantic_score": 0.1445455551147461,
           "start_line": 22
         },
         {
-          "end_line": 45,
+          "end_line": 80,
           "file_path": "python/chunker.py",
-          "score": 0.008064516129032258,
-          "semantic_score": 0.36134254932403564,
-          "start_line": 31
+          "score": 0.008066614623991674,
+          "semantic_score": 0.41203761100769043,
+          "start_line": 65
         },
         {
           "end_line": 7,
           "file_path": "web/sessionStore.ts",
-          "score": 0.007782400091762825,
+          "score": 0.0077874513079652825,
           "semantic_score": 0.09912109375,
           "start_line": 1
         },
         {
           "end_line": 12,
           "file_path": "go/http_parser.go",
-          "score": 0.0077452725245134284,
+          "score": 0.007748903898496253,
           "semantic_score": 0.11096757650375366,
+          "start_line": 1
+        },
+        {
+          "end_line": 10,
+          "file_path": "config/search.yaml",
+          "score": 0.0076950643449765375,
+          "semantic_score": 0.13996219635009766,
           "start_line": 1
         }
       ],

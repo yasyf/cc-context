@@ -1,9 +1,18 @@
 from typing import Any
+from unittest.mock import patch
 
 from semble.ranking import resolve_alpha
 from semble.search import _search_semantic, search
 
-from common import OracleIndex, chunk_location, load_oracle_index, load_queries, write_golden
+from common import (
+    STOPWORDS,
+    OracleIndex,
+    chunk_location,
+    load_oracle_index,
+    load_queries,
+    tokenize_without_stopwords,
+    write_golden,
+)
 
 
 def generate(index: OracleIndex, query_data: dict[str, Any]) -> dict[str, list[dict]]:
@@ -55,7 +64,11 @@ def generate(index: OracleIndex, query_data: dict[str, Any]) -> dict[str, list[d
 
 def main() -> None:
     index = load_oracle_index()
-    write_golden("search_results.json", generate(index, load_queries()))
+    with (
+        patch("semble.search.tokenize", tokenize_without_stopwords),
+        patch("semble.ranking.boosting._STOPWORDS", STOPWORDS),
+    ):
+        write_golden("search_results.json", generate(index, load_queries()))
 
 
 if __name__ == "__main__":

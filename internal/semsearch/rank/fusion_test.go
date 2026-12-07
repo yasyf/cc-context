@@ -2,6 +2,7 @@ package rank
 
 import (
 	"math"
+	"slices"
 	"testing"
 
 	"github.com/yasyf/cc-context/internal/semsearch"
@@ -58,6 +59,37 @@ func TestRRFScoresTieBrokenByStartLine(t *testing.T) {
 		if !almostEqual(got[idx], w) {
 			t.Errorf("rrf[%d] = %v, want %v", idx, got[idx], w)
 		}
+	}
+}
+
+func TestRankBM25StopWords(t *testing.T) {
+	t.Parallel()
+	chunks := []semsearch.Chunk{
+		mkChunk("wal.go", 1, "fsync the log before ack"),
+		mkChunk("notes.go", 2, "one of many items after a pause"),
+	}
+	vectors := [][]float32{{1, 0}, {0, 1}}
+	queryVec := []float32{1, 0}
+	tests := []struct {
+		name  string
+		query string
+		want  []string
+	}{
+		{"plain-language query ignores stop words", "durability of writes after a crash", []string{"wal.go", "notes.go"}},
+		{"symbol query matches a stop-word token", "listOf", []string{"notes.go", "wal.go"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := Rank(tt.query, queryVec, chunks, vectors, Options{TopK: 2})
+			paths := make([]string, len(got))
+			for i, r := range got {
+				paths[i] = r.FilePath
+			}
+			if !slices.Equal(paths, tt.want) {
+				t.Errorf("Rank(%q) order = %v, want %v", tt.query, paths, tt.want)
+			}
+		})
 	}
 }
 

@@ -53,7 +53,9 @@ every corpus file, enriched BM25 document tokens, BM25 scores for every query
 and chunk, fused and reranked searches, related-code searches, and float32
 embeddings for every corpus chunk and query. Search goldens record query kind,
 resolved alpha, and known relevant paths; generation fails if a case returns
-none of those paths.
+none of those paths. `generate_search.py` departs from released semble the way
+the native port does: a plain-language query drops semble's stop words, plus
+"after", before BM25 scoring.
 
 ## Padding-free embeddings
 

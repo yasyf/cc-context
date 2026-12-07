@@ -37,6 +37,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `ccx code search` and `ccx code match-answers` no longer count a
+  plain-language query's stop words, such as "of", "after" and "a", as word
+  matches, so a chunk that matches by meaning alone can outrank one that only
+  shares "of". A symbol query such as `listOf` keeps every token. Before, for "durability of writes after a crash", every
+  chunk containing "of", "after" or "a" scored about 0.016, and the one chunk
+  that matched by meaning, with the best cosine of 0.32, scored 0.0082 and
+  ranked 6th of 7.
 - The `enumerator` agent returns within a budget of 30 tool calls. It gathers
   each lane for every name in one call and reads about ten candidate sites per
   call, and at the budget it returns the proven set plus the candidates it
