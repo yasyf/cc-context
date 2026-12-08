@@ -158,7 +158,13 @@ def test_cursor_plugin_packaging_consistent_and_non_duplicating() -> None:
 
     assert mcp_path.is_file()
     assert hooks_path.is_file()
-    assert (skills_dir / "ccx" / "SKILL.md").is_file()
+    skill_md = skills_dir / "ccx" / "SKILL.md"
+    assert skill_md.is_file()
+    skill_refs = sorted(p.name for p in (skills_dir / "ccx" / "reference").glob("*.md"))
+    assert skill_refs == ["exec.md", "globs.md", "vcs.md", "web.md"]
+    skill_text = skill_md.read_text()
+    for ref in skill_refs:
+        assert f"reference/{ref}" in skill_text, f"SKILL.md missing link to reference/{ref}"
 
     mcp_cfg = json.loads(mcp_path.read_text())
     assert mcp_cfg["mcpServers"]["cc-context"]["command"] == "${CURSOR_PLUGIN_ROOT}/plugin/scripts/mcp.sh"
