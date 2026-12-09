@@ -10,8 +10,9 @@ name: CI
 # touches go.mod or go.sum. The plan job decides; .github/scripts/ci-plan.sh
 # holds the rules.
 #
-# macOS runs once a week (the schedule) or on a dispatch that asks for it, never
-# per pull request or per push.
+# macOS runs on the first Monday's schedule each month, on a dispatch that asks
+# for it, and on a pull request carrying the macos label (read on each push, so
+# label it, then push). The other Mondays' schedule runs Linux only.
 on:
   workflow_call:
     inputs:
@@ -70,6 +71,7 @@ jobs:
       core: ${{ steps.plan.outputs.core }}
       contracts: ${{ steps.plan.outputs.contracts }}
       vuln: ${{ steps.plan.outputs.vuln }}
+      macos: ${{ steps.macos.outputs.macos }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -92,6 +94,15 @@ jobs:
           bash .github/scripts/ci-plan.sh
           echo "$SHA" >"$RUNNER_TEMP/ci-tree"
           echo "tree=$TREE" >>"$GITHUB_OUTPUT"
+      - id: macos
+        env:
+          ASKED: ${{ inputs.macos || contains(github.event.pull_request.labels.*.name, 'macos') }}
+        run: |
+          macos="$ASKED"
+          if [ "$macos" != true ] && [ "$GITHUB_EVENT_NAME" = schedule ] && [ "$((10#$(date -u +%d)))" -le 7 ]; then
+            macos=true
+          fi
+          echo "macos=$macos" >>"$GITHUB_OUTPUT"
       # A run that owes core records the tree it tests. If the run passes, a later
       # push of the same tree finds it and skips core (ci-plan.sh).
       - uses: actions/upload-artifact@v7
@@ -123,7 +134,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((github.event_name == 'schedule' || inputs.macos) && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
+        os: ${{ fromJSON(needs.plan.outputs.macos == 'true' && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
     env:
       GOMAXPROCS: "2"
       GOFLAGS: -p=2
@@ -239,7 +250,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((github.event_name == 'schedule' || inputs.macos) && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
+        os: ${{ fromJSON(needs.plan.outputs.macos == 'true' && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -273,7 +284,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((github.event_name == 'schedule' || inputs.macos) && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
+        os: ${{ fromJSON(needs.plan.outputs.macos == 'true' && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
         # One entry per shard: keep this list at CLI_SHARDS entries.
         shard: [0, 1]
     steps:
@@ -310,7 +321,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
         group: [heavy, light]
-        exclude: ${{ fromJSON(!(github.event_name == 'schedule' || inputs.macos) && '[{"os":"macos-latest"}]' || '[]') }}
+        exclude: ${{ fromJSON(needs.plan.outputs.macos != 'true' && '[{"os":"macos-latest"}]' || '[]') }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -362,7 +373,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((github.event_name == 'schedule' || inputs.macos) && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
+        os: ${{ fromJSON(needs.plan.outputs.macos == 'true' && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -379,7 +390,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((github.event_name == 'schedule' || inputs.macos) && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
+        os: ${{ fromJSON(needs.plan.outputs.macos == 'true' && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
     steps:
       - uses: actions/checkout@v7
         with:
