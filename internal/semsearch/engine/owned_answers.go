@@ -10,6 +10,18 @@ import (
 	"github.com/yasyf/cc-context/internal/semsearch/rank"
 )
 
+// BuildOwnedAnswers builds and publishes one answer corpus generation without ranking a query.
+func BuildOwnedAnswers(ctx context.Context, emb index.Embedder, corpus index.OwnedAnswerCorpus, root string) error {
+	if len(corpus.Documents) == 0 {
+		return nil
+	}
+	idx, err := index.LoadOwnedAnswers(ctx, emb, corpus, root, index.DefaultChunker(), ModelID)
+	if err != nil {
+		return err
+	}
+	return idx.Close()
+}
+
 // MatchAnswers preserves chunk top-k and file deduplication before answer exclusions.
 func MatchAnswers(ctx context.Context, emb index.Embedder, corpus index.OwnedAnswerCorpus, root, query string, excluded []string, k int) (ids []string, err error) {
 	if strings.TrimSpace(query) == "" {

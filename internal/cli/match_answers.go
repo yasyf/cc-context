@@ -35,34 +35,75 @@ type answerMatchResult struct {
 	Answers []answerMatchAnswer `json:"answers"`
 }
 
+type (
+	answerMatchSearcher func(context.Context, index.OwnedAnswerCorpus, string, string, []string, int) ([]string, error)
+	answerMatchBuilder  func(context.Context, index.OwnedAnswerCorpus, string) error
+)
+
 func newMatchAnswersCmd() *cobra.Command {
+	return newMatchAnswersCmdWith(rankAnswerMatch, buildAnswerMatch)
+}
+
+func newMatchAnswersCmdWith(search answerMatchSearcher, build answerMatchBuilder) *cobra.Command {
 	var repo, program, branch, directory string
+	var labels []string
 	var k int
-	var session bool
+	var session, buildOnly bool
 	cmd := &cobra.Command{
 		Use:   "match-answers",
 		Short: "Rank canonical answers from one held source cut",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if !session {
-				return fmt.Errorf("match-answers requires --json-session")
+			if buildOnly && session {
+				return fmt.Errorf("match-answers: --build-only cannot combine with --json-session")
 			}
-			return runAnswerMatch(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout(), repo, notes.AnswerCorpusFilter{Program: program, Branch: branch, CacheDir: directory}, k)
+			if !session && !buildOnly {
+				return fmt.Errorf("match-answers requires --json-session or --build-only")
+			}
+			filter := notes.AnswerCorpusFilter{Program: program, Branch: branch, Labels: labels, CacheDir: directory}
+			if buildOnly {
+				return runAnswerBuildWith(cmd.Context(), repo, filter, build)
+			}
+			return runAnswerMatchWith(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout(), repo, filter, k, search)
 		},
 	}
 	cmd.Flags().StringVar(&repo, "repo", "", "source repository")
 	cmd.Flags().StringVar(&program, "program", "", "program label")
 	cmd.Flags().StringVar(&branch, "branch", "", "additional branch anchor")
+	cmd.Flags().StringArrayVar(&labels, "label", nil, "required answer label (repeatable)")
 	cmd.Flags().StringVar(&directory, "corpus-dir", "", "native-owned corpus cache root")
 	cmd.Flags().IntVarP(&k, "k", "k", 5, "maximum ranked chunks before deduplication")
 	cmd.Flags().BoolVar(&session, "json-session", false, "exchange one ready/query/result JSON session")
-	for _, name := range []string{"repo", "program", "corpus-dir"} {
+	cmd.Flags().BoolVar(&buildOnly, "build-only", false, "build and publish the answer index without starting a query session")
+	for _, name := range []string{"repo", "corpus-dir"} {
 		_ = cmd.MarkFlagRequired(name)
 	}
 	return cmd
 }
 
-func runAnswerMatch(ctx context.Context, input io.Reader, output io.Writer, repo string, filter notes.AnswerCorpusFilter, k int) (err error) {
+func validateAnswerCorpusFilter(filter notes.AnswerCorpusFilter) error {
+	if len(filter.Labels) > 0 && (filter.Program != "" || filter.Branch != "") {
+		return fmt.Errorf("match-answers: --label cannot combine with --program or --branch")
+	}
+	return nil
+}
+
+func ownedAnswerCorpusFromCut(cut *notes.AnswerCorpusCut) index.OwnedAnswerCorpus {
+	docs := make([]index.OwnedAnswerDocument, len(cut.Records))
+	for i, record := range cut.Records {
+		docs[i] = index.OwnedAnswerDocument{ID: record.ShortID, Path: record.Path, TextDigest: record.TextDigest}
+	}
+	return index.OwnedAnswerCorpus{Binding: cut.Binding, Generation: cut.Generation, Documents: docs, Source: cut}
+}
+
+func runAnswerMatch(ctx context.Context, input io.Reader, output io.Writer, repo string, filter notes.AnswerCorpusFilter, k int) error {
+	return runAnswerMatchWith(ctx, input, output, repo, filter, k, rankAnswerMatch)
+}
+
+func runAnswerMatchWith(ctx context.Context, input io.Reader, output io.Writer, repo string, filter notes.AnswerCorpusFilter, k int, search answerMatchSearcher) (err error) {
+	if err = validateAnswerCorpusFilter(filter); err != nil {
+		return err
+	}
 	client, err := notes.Open(repo)
 	if err != nil {
 		return err
@@ -73,10 +114,31 @@ func runAnswerMatch(ctx context.Context, input io.Reader, output io.Writer, repo
 		return err
 	}
 	defer func() { err = errors.Join(err, cut.Close()) }()
-	return answerMatchSession(ctx, input, output, cut, filter.CacheDir, k, rankAnswerMatch)
+	return answerMatchSession(ctx, input, output, cut, filter.CacheDir, k, search)
 }
 
-func answerMatchSession(ctx context.Context, input io.Reader, output io.Writer, cut *notes.AnswerCorpusCut, root string, k int, search func(context.Context, index.OwnedAnswerCorpus, string, string, []string, int) ([]string, error)) error {
+func runAnswerBuildWith(ctx context.Context, repo string, filter notes.AnswerCorpusFilter, build answerMatchBuilder) (err error) {
+	if err = validateAnswerCorpusFilter(filter); err != nil {
+		return err
+	}
+	client, err := notes.Open(repo)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, client.Close()) }()
+	cut, err := client.OpenAnswerCorpus(ctx, filter)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, cut.Close()) }()
+	corpus := ownedAnswerCorpusFromCut(cut)
+	if len(corpus.Documents) == 0 {
+		return nil
+	}
+	return build(ctx, corpus, filter.CacheDir)
+}
+
+func answerMatchSession(ctx context.Context, input io.Reader, output io.Writer, cut *notes.AnswerCorpusCut, root string, k int, search answerMatchSearcher) error {
 	encoder := json.NewEncoder(output)
 	if err := encoder.Encode(struct {
 		Type     string `json:"type"`
@@ -105,12 +167,12 @@ func answerMatchSession(ctx context.Context, input io.Reader, output io.Writer, 
 	for _, id := range request.Exclude {
 		excluded[id] = true
 	}
-	corpus := index.OwnedAnswerCorpus{Binding: cut.Binding, Generation: cut.Generation, Source: cut}
+	corpus := ownedAnswerCorpusFromCut(cut)
 	candidate := false
 	for _, record := range cut.Records {
-		corpus.Documents = append(corpus.Documents, index.OwnedAnswerDocument{ID: record.ShortID, Path: record.Path, TextDigest: record.TextDigest})
 		if !excluded[record.ShortID] {
 			candidate = true
+			break
 		}
 	}
 	result := answerMatchResult{Type: "result", Answers: []answerMatchAnswer{}}
@@ -129,6 +191,15 @@ func answerMatchSession(ctx context.Context, input io.Reader, output io.Writer, 
 		result.Answers = append(result.Answers, answerMatchAnswer{ID: string(answer.ID), Title: answer.Title, Body: answer.Body})
 	}
 	return encoder.Encode(result)
+}
+
+func buildAnswerMatch(ctx context.Context, corpus index.OwnedAnswerCorpus, root string) (err error) {
+	emb, err := embed.New(ctx, embed.CodePin)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, emb.Close(ctx)) }()
+	return engine.BuildOwnedAnswers(ctx, emb, corpus, root)
 }
 
 func rankAnswerMatch(ctx context.Context, corpus index.OwnedAnswerCorpus, root, query string, excluded []string, k int) (ids []string, err error) {

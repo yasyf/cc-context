@@ -34,7 +34,7 @@ type nativeMatchFixtureConfig struct {
 	Query     string                      `json:"query"`
 	K         int                         `json:"k"`
 	Labels    []string                    `json:"labels"`
-	Specs     []notes.NoteSpec            `json:"specs"`
+	Specs     []notes.AnswerSpec          `json:"specs"`
 	Mutation  *nativeMatchFixtureMutation `json:"mutation"`
 }
 
@@ -320,7 +320,7 @@ func nativeMatchFixtureMutate(ctx context.Context, client *notes.Client, mutatio
 	}
 	switch mutation.Action {
 	case "edit":
-		return client.EditAnswer(ctx, mutation.ID, notes.NoteEdit{Title: mutation.Title, Body: mutation.Body, AddTags: mutation.AddTags, RemoveTags: mutation.RemoveTags, AddAnchors: notes.AnchorSpec{Branches: mutation.AddBranches}, RemoveAnchors: notes.AnchorSpec{Branches: mutation.RemoveBranches}})
+		return client.EditAnswer(ctx, mutation.ID, notes.AnswerEdit{Title: mutation.Title, Body: mutation.Body, AddTags: mutation.AddTags, RemoveTags: mutation.RemoveTags, AddAnchors: notes.AnchorSpec{Branches: mutation.AddBranches}, RemoveAnchors: notes.AnchorSpec{Branches: mutation.RemoveBranches}})
 	case "delete":
 		return client.RemoveAnswer(ctx, mutation.ID)
 	case "supersede":
@@ -356,6 +356,10 @@ func nativeMatchFixtureSession(ctx context.Context, config nativeMatchFixtureCon
 	if err != nil {
 		return err
 	}
+	labels, err := cmd.Flags().GetStringArray("label")
+	if err != nil {
+		return err
+	}
 	repo, program, branch, root := getString("repo"), getString("program"), getString("branch"), getString("corpus-dir")
 	var writer *notes.Client
 	if config.Mutation != nil {
@@ -370,7 +374,7 @@ func nativeMatchFixtureSession(ctx context.Context, config nativeMatchFixtureCon
 		return err
 	}
 	defer func() { err = errors.Join(err, client.Close()) }()
-	cut, err := client.OpenAnswerCorpus(ctx, notes.AnswerCorpusFilter{Program: program, Branch: branch, CacheDir: root})
+	cut, err := client.OpenAnswerCorpus(ctx, notes.AnswerCorpusFilter{Program: program, Branch: branch, Labels: labels, CacheDir: root})
 	if err != nil {
 		return err
 	}
