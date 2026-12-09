@@ -388,6 +388,8 @@ func nativeMatchFixtureSession(ctx context.Context, config nativeMatchFixtureCon
 	defer func() { err = errors.Join(err, cut.Close()) }()
 	metrics.Generation = cut.Generation
 	metrics.SourceRecords = len(cut.Records)
+	cache := index.NewOnlineAnswerCache()
+	defer func() { err = errors.Join(err, cache.Close()) }()
 	search := func(ctx context.Context, corpus index.OwnedAnswerCorpus, root, query string, excluded []string, k int) ([]string, error) {
 		metrics.SearchCalls++
 		metrics.Query = query
@@ -398,7 +400,7 @@ func nativeMatchFixtureSession(ctx context.Context, config nativeMatchFixtureCon
 			}
 		}
 		corpus.Source = nativeMatchFixtureText{source: corpus.Source, metrics: metrics}
-		ids, err := engine.MatchAnswers(ctx, nativeMatchFixtureEmbedder{metrics}, corpus, root, query, excluded, k)
+		ids, err := engine.MatchAnswersCached(ctx, cache, nativeMatchFixtureEmbedder{metrics}, corpus, root, query, excluded, k)
 		if err != nil {
 			return nil, err
 		}

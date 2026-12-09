@@ -157,10 +157,6 @@ func openAnswerSource(ctx context.Context, repo string, filter notes.AnswerCorpu
 	return corpus, hydrate, closeSource, nil
 }
 
-func runAnswerMatch(ctx context.Context, input io.Reader, output io.Writer, repo string, filter notes.AnswerCorpusFilter, k int) error {
-	return runAnswerMatchWith(ctx, input, output, repo, filter, k, rankAnswerMatch)
-}
-
 func runAnswerMatchWith(ctx context.Context, input io.Reader, output io.Writer, repo string, filter notes.AnswerCorpusFilter, k int, search answerMatchSearcher) (err error) {
 	if err = validateAnswerCorpusFilter(filter); err != nil {
 		return err
@@ -238,19 +234,4 @@ func buildAnswerMatch(ctx context.Context, corpus index.OwnedAnswerCorpus, root 
 	}
 	defer func() { err = errors.Join(err, emb.Close(ctx)) }()
 	return engine.SyncOwnedAnswers(ctx, emb, corpus, root)
-}
-
-func rankAnswerMatch(ctx context.Context, corpus index.OwnedAnswerCorpus, root, query string, excluded []string, k int) (ids []string, err error) {
-	if len(corpus.Documents) == 0 {
-		has, err := index.HasOnlineAnswers(root)
-		if err != nil || !has {
-			return nil, err
-		}
-	}
-	emb, err := embed.New(ctx, embed.CodePin)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { err = errors.Join(err, emb.Close(ctx)) }()
-	return engine.MatchAnswers(ctx, emb, corpus, root, query, excluded, k)
 }

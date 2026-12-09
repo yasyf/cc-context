@@ -534,6 +534,12 @@ func TestAnswerServerIdleReleaseAndExit(t *testing.T) {
 		emb := &trackingIdleEmbedder{}
 
 		var slowDone atomic.Bool
+		searchCache := index.NewOnlineAnswerCache()
+		t.Cleanup(func() {
+			if err := searchCache.Close(); err != nil {
+				t.Errorf("search cache close=%v", err)
+			}
+		})
 		listening := make(chan struct{})
 		srvErr := make(chan error, 1)
 		go func() {
@@ -551,7 +557,7 @@ func TestAnswerServerIdleReleaseAndExit(t *testing.T) {
 							return nil, ctx.Err()
 						}
 					}
-					return engine.MatchAnswersNoBuild(ctx, emb, corpus, root, query, excluded, k)
+					return engine.MatchAnswersNoBuildCached(ctx, searchCache, emb, corpus, root, query, excluded, k)
 				},
 				lockWait:    answerServerLockWait,
 				embedIdle:   80 * time.Millisecond,
@@ -611,6 +617,12 @@ func TestAnswerServerSurvivesClientKilledMidRequest(t *testing.T) {
 	inSearch := make(chan struct{})
 	releaseSearch := make(chan struct{})
 	searchDone := make(chan struct{})
+	searchCache := index.NewOnlineAnswerCache()
+	t.Cleanup(func() {
+		if err := searchCache.Close(); err != nil {
+			t.Errorf("search cache close=%v", err)
+		}
+	})
 
 	srvCtx, srvCancel := context.WithCancel(t.Context())
 	listening := make(chan struct{})
@@ -625,7 +637,7 @@ func TestAnswerServerSurvivesClientKilledMidRequest(t *testing.T) {
 					<-releaseSearch
 					defer close(searchDone)
 				}
-				return engine.MatchAnswersNoBuild(ctx, testAnswerEmbedder{}, corpus, root, query, excluded, k)
+				return engine.MatchAnswersNoBuildCached(ctx, searchCache, testAnswerEmbedder{}, corpus, root, query, excluded, k)
 			},
 			lockWait:    answerServerLockWait,
 			embedIdle:   time.Hour,
@@ -844,17 +856,6 @@ func TestAnswerServerProtocolByteIdenticalToInProcess(t *testing.T) {
 		respawnWait: answerServerRespawnWait,
 	}
 
-	directSearch := func(noBuild bool) answerMatchSearcher {
-		if noBuild {
-			return func(ctx context.Context, corpus index.OwnedAnswerCorpus, root, query string, excluded []string, k int) ([]string, error) {
-				return engine.MatchAnswersNoBuild(ctx, testAnswerEmbedder{}, corpus, root, query, excluded, k)
-			}
-		}
-		return func(ctx context.Context, corpus index.OwnedAnswerCorpus, root, query string, excluded []string, k int) ([]string, error) {
-			return engine.MatchAnswers(ctx, testAnswerEmbedder{}, corpus, root, query, excluded, k)
-		}
-	}
-
 	cases := []struct {
 		name    string
 		repo    string
@@ -883,7 +884,7 @@ func TestAnswerServerProtocolByteIdenticalToInProcess(t *testing.T) {
 			serverRoot := t.TempDir()
 
 			var wantOut bytes.Buffer
-			wantErr := runAnswerMatchWith(t.Context(), strings.NewReader(tc.input), &wantOut, tc.repo, notes.AnswerCorpusFilter{Labels: tc.labels, CacheDir: directRoot}, 5, directSearch(tc.noBuild))
+			wantErr := runAnswerMatchWith(t.Context(), strings.NewReader(tc.input), &wantOut, tc.repo, notes.AnswerCorpusFilter{Labels: tc.labels, CacheDir: directRoot}, 5, testServerAnswerSearcher(t, testAnswerEmbedder{}, tc.noBuild))
 
 			var gotOut bytes.Buffer
 			req := answerServerRequest{Repo: tc.repo, Labels: tc.labels, CorpusDir: serverRoot, K: 5, NoBuild: tc.noBuild}

@@ -119,9 +119,24 @@ func TestAnswerMatchPreservesPythonPolicyInputs(t *testing.T) {
 	}
 }
 
+func testServerAnswerSearcher(t *testing.T, emb index.Embedder, noBuild bool) answerMatchSearcher {
+	t.Helper()
+	cache := index.NewOnlineAnswerCache()
+	t.Cleanup(func() {
+		if err := cache.Close(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	s := &answerServer{
+		embedder: &answerEmbedder{provider: func(context.Context) (index.Embedder, error) { return emb, nil }},
+		cache:    cache,
+	}
+	return s.searcher(noBuild)
+}
+
 func TestAnswerMatchSourceFailureBeforeReady(t *testing.T) {
 	var output bytes.Buffer
-	err := runAnswerMatch(t.Context(), strings.NewReader(""), &output, t.TempDir(), notes.AnswerCorpusFilter{Program: "p", CacheDir: t.TempDir()}, 5)
+	err := runAnswerMatchWith(t.Context(), strings.NewReader(""), &output, t.TempDir(), notes.AnswerCorpusFilter{Program: "p", CacheDir: t.TempDir()}, 5, testServerAnswerSearcher(t, testAnswerEmbedder{}, false))
 	if err == nil || output.Len() != 0 {
 		t.Fatalf("source failure=%v output=%q", err, output.String())
 	}
@@ -203,7 +218,7 @@ func TestAnswerMatchNonPositiveKReachesSource(t *testing.T) {
 			var direct, output bytes.Buffer
 			repo, root := t.TempDir(), t.TempDir()
 			filter := notes.AnswerCorpusFilter{Program: "p", CacheDir: root}
-			want := runAnswerMatch(t.Context(), strings.NewReader(""), &direct, repo, filter, k)
+			want := runAnswerMatchWith(t.Context(), strings.NewReader(""), &direct, repo, filter, k, testServerAnswerSearcher(t, testAnswerEmbedder{}, false))
 			runSession := func(ctx context.Context, input io.Reader, out io.Writer, r string, f notes.AnswerCorpusFilter, limit int, noBuild bool) error {
 				return runAnswerSessionOnTestServer(ctx, t, testAnswerEmbedder{}, input, out, r, f, limit, noBuild)
 			}
