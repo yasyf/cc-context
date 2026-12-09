@@ -9,7 +9,7 @@ import (
 const denseBoundSlack = 3e-5
 
 type denseBound struct {
-	ub  float32
+	ub  float64
 	idx int
 }
 
@@ -37,19 +37,19 @@ func (m *OnlineAnswerIndex) DenseTop(queryVec []float32, n int) []rank.DenseHit 
 
 	m.ensureDenseCodes()
 	dims := m.denseDims
-	qhat := make([]float32, dims)
+	qhat := make([]float64, dims)
 	for i, x := range queryVec {
-		qhat[i] = float32(float64(x) / qn)
+		qhat[i] = float64(x) / qn
 	}
 
 	codes := m.denseCode
 	scales := m.denseSc
 	errs := m.denseErr
-	ubs := make([]float32, total)
+	ubs := make([]float64, total)
 	topUB := make([]denseBound, 0, n)
 	for i := range total {
 		off := i * dims
-		ub := scales[i]*dotF32I8(qhat, codes[off:off+dims]) + errs[i] + denseBoundSlack
+		ub := float64(scales[i])*dotF64I8(qhat, codes[off:off+dims]) + float64(errs[i]) + denseBoundSlack
 		ubs[i] = ub
 		if len(topUB) < n {
 			topUB = append(topUB, denseBound{ub: ub, idx: i})
@@ -62,7 +62,7 @@ func (m *OnlineAnswerIndex) DenseTop(queryVec []float32, n int) []rank.DenseHit 
 
 	hits := make([]rank.DenseHit, n)
 	topScores := make([]float64, n)
-	negInf := float32(math.Inf(-1))
+	negInf := math.Inf(-1)
 	for i, item := range topUB {
 		ubs[item.idx] = negInf
 		sc := rank.Cosine(queryVec, m.vectors[item.idx])
@@ -76,7 +76,7 @@ func (m *OnlineAnswerIndex) DenseTop(queryVec []float32, n int) []rank.DenseHit 
 	thr := topScores[0]
 	var cands []denseBound
 	for i, ub := range ubs {
-		if float64(ub) >= thr {
+		if ub >= thr {
 			cands = append(cands, denseBound{ub: ub, idx: i})
 		}
 	}
@@ -84,7 +84,7 @@ func (m *OnlineAnswerIndex) DenseTop(queryVec []float32, n int) []rank.DenseHit 
 		siftDownMaxBound(cands, i)
 	}
 
-	for len(cands) > 0 && float64(cands[0].ub) >= topScores[0] {
+	for len(cands) > 0 && cands[0].ub >= topScores[0] {
 		item := popMaxBound(&cands)
 		sc := rank.Cosine(queryVec, m.vectors[item.idx])
 		hits = append(hits, rank.DenseHit{Index: item.idx, Score: sc})
@@ -140,19 +140,19 @@ func vectorNorm(v []float32) float64 {
 	return math.Sqrt(sum)
 }
 
-func dotF32I8(q []float32, code []int8) float32 {
+func dotF64I8(q []float64, code []int8) float64 {
 	code = code[:len(q)]
-	var s0, s1, s2, s3 float32
+	var s0, s1, s2, s3 float64
 	i := 0
 	for ; i+3 < len(q); i += 4 {
 		q4, c4 := q[i:i+4], code[i:i+4]
-		s0 += q4[0] * float32(c4[0])
-		s1 += q4[1] * float32(c4[1])
-		s2 += q4[2] * float32(c4[2])
-		s3 += q4[3] * float32(c4[3])
+		s0 += q4[0] * float64(c4[0])
+		s1 += q4[1] * float64(c4[1])
+		s2 += q4[2] * float64(c4[2])
+		s3 += q4[3] * float64(c4[3])
 	}
 	for ; i < len(q); i++ {
-		s0 += q[i] * float32(code[i])
+		s0 += q[i] * float64(code[i])
 	}
 	return s0 + s1 + s2 + s3
 }
