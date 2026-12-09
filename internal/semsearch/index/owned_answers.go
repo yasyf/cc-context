@@ -561,7 +561,7 @@ func buildOwnedAnswers(ctx context.Context, path, identity string, emb Embedder,
 		var path, digest string
 		err := tx.QueryRowContext(ctx, "SELECT path,text_digest FROM doc_content WHERE content_key=?", member.key).Scan(&path, &digest)
 		if errors.Is(err, sql.ErrNoRows) {
-			chunks, err := chunkOwnedAnswer(ctx, corpus.Source, member, chunker)
+			chunks, err := chunkOwnedAnswer(ctx, corpus.Source, member.OwnedAnswerDocument, chunker)
 			if err != nil {
 				return 0, err
 			}
@@ -620,19 +620,19 @@ func buildOwnedAnswers(ctx context.Context, path, identity string, emb Embedder,
 	return reindexed, nil
 }
 
-func chunkOwnedAnswer(ctx context.Context, source OwnedAnswerText, member ownedAnswerMember, chunker Chunker) ([]semsearch.Chunk, error) {
-	text, err := source.Text(ctx, member.ID)
+func chunkOwnedAnswer(ctx context.Context, source OwnedAnswerText, doc OwnedAnswerDocument, chunker Chunker) ([]semsearch.Chunk, error) {
+	text, err := source.Text(ctx, doc.ID)
 	if err != nil {
 		return nil, err
 	}
 	digest := sha256.Sum256([]byte(text))
-	if hex.EncodeToString(digest[:]) != member.TextDigest {
+	if hex.EncodeToString(digest[:]) != doc.TextDigest {
 		return nil, fmt.Errorf("owned answer canonical text digest mismatch")
 	}
 	var chunks []semsearch.Chunk
 	if len(text) <= maxFileBytes && (len(text) >= emptyFileBytes || strings.TrimSpace(text) != "") {
 		text = chunk.DecodeReplace([]byte(text))
-		chunks = chunker.ChunkFile(ctx, member.Path, DetectLanguage(member.Path), text)
+		chunks = chunker.ChunkFile(ctx, doc.Path, DetectLanguage(doc.Path), text)
 	}
 	return chunks, ctx.Err()
 }
