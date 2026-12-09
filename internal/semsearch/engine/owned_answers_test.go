@@ -272,3 +272,52 @@ func TestMatchAnswersSyncsEmptyAndBlankSessions(t *testing.T) {
 		t.Fatalf("post-blank encoded %q, want only query", verifyEmb.texts)
 	}
 }
+
+func TestMatchAnswersCachedMatchesOneShot(t *testing.T) {
+	source := matchAnswerTexts{}
+	corpus := index.OwnedAnswerCorpus{
+		Binding:    "cached-engine",
+		Generation: "gen-1",
+		Documents: []index.OwnedAnswerDocument{
+			makeMatchAnswerDoc(source, "aaaaaaa", "# One\n\nalpha beta"),
+			makeMatchAnswerDoc(source, "bbbbbbb", "# Two\n\nalpha gamma"),
+			makeMatchAnswerDoc(source, "ccccccc", "# Three\n\ndelta epsilon"),
+		},
+		Source: source,
+	}
+	cacheRoot := t.TempDir()
+	freshRoot := t.TempDir()
+	cache := index.NewOnlineAnswerCache()
+	t.Cleanup(func() {
+		if err := cache.Close(); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	for _, query := range []string{"alpha", "gamma", "   ", "delta"} {
+		got, err := MatchAnswersNoBuildCached(t.Context(), cache, &matchAnswerEmbedder{}, corpus, cacheRoot, query, []string{"aaaaaaa"}, 5)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := MatchAnswersNoBuild(t.Context(), &matchAnswerEmbedder{}, corpus, freshRoot, query, []string{"aaaaaaa"}, 5)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("query=%q cached=%v one-shot=%v", query, got, want)
+		}
+	}
+
+	corpus.Documents = append(corpus.Documents, makeMatchAnswerDoc(source, "ddddddd", "# Four\n\nzeta_only"))
+	got, err := MatchAnswersCached(t.Context(), cache, &matchAnswerEmbedder{}, corpus, cacheRoot, "zeta_only", nil, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := MatchAnswers(t.Context(), &matchAnswerEmbedder{}, corpus, freshRoot, "zeta_only", nil, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("after-add cached=%v one-shot=%v", got, want)
+	}
+}
