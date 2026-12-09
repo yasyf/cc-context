@@ -222,6 +222,7 @@ type answerServer struct {
 	activityCh chan struct{}
 	retiring   atomic.Bool
 	retireOnce sync.Once
+	retireErr  error
 	retired    chan struct{}
 	acceptDone chan struct{}
 	inFlight   sync.WaitGroup
@@ -286,6 +287,7 @@ func (s *answerServer) retire() {
 	s.retireOnce.Do(func() {
 		s.retiring.Store(true)
 		_ = s.listener.Close()
+		s.retireErr = s.lock.Close()
 		close(s.retired)
 	})
 }
@@ -386,7 +388,7 @@ func (s *answerServer) shutdown(ctx context.Context, handlerCancel context.Cance
 	s.inFlight.Wait()
 	handlerCancel()
 	closeCtx := context.WithoutCancel(ctx)
-	return errors.Join(s.embedder.close(closeCtx), s.cache.Close(), s.lock.Close())
+	return errors.Join(s.embedder.close(closeCtx), s.cache.Close(), s.retireErr)
 }
 
 func (s *answerServer) accept(ctx context.Context) {

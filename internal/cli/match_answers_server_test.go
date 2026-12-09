@@ -348,7 +348,7 @@ func TestAnswerServerIdentityMismatchRetiresDrainsAndRestarts(t *testing.T) {
 				inFlightOnce.Do(func() { close(inFlightStarted) })
 				select {
 				case <-releaseInFlight:
-					return []string{ids[0]}, nil
+					return []string{model.EntityID(ids[0]).Short()}, nil
 				case <-ctx.Done():
 					return nil, ctx.Err()
 				}
@@ -416,7 +416,7 @@ func TestAnswerServerIdentityMismatchRetiresDrainsAndRestarts(t *testing.T) {
 						identity: func() (answerBinaryIdentity, error) { return idNew, nil },
 						searchNoBld: func(context.Context, index.OwnedAnswerCorpus, string, string, []string, int) ([]string, error) {
 							srv2Served.Add(1)
-							return []string{ids[1]}, nil
+							return []string{model.EntityID(ids[1]).Short()}, nil
 						},
 						lockWait:  30 * time.Millisecond,
 						embedIdle: time.Hour,
@@ -1188,4 +1188,134 @@ func TestAnswerServerClientHandshakeReadDeadline(t *testing.T) {
 			t.Fatalf("answers=%+v want [%s]", res.Answers, ids[0])
 		}
 	})
+}
+
+func TestAnswerServerRetiringReleasesLockWhileDraining(t *testing.T) {
+	repo, corpusDir, ids := seedAnswerServerFixture(t)
+	layout := testAnswerServerLayout(t)
+	idOld := answerBinaryIdentity{Path: "/test/ccx-v1", Size: 100, MtimeNs: 1}
+	idNew := answerBinaryIdentity{Path: "/test/ccx-v2", Size: 200, MtimeNs: 2}
+
+	inFlightStarted := make(chan struct{})
+	releaseInFlight := make(chan struct{})
+	var inFlightOnce, releaseOnce sync.Once
+	releaseDrain := func() { releaseOnce.Do(func() { close(releaseInFlight) }) }
+	defer releaseDrain()
+
+	srv1Ctx, srv1Cancel := context.WithCancel(t.Context())
+	defer srv1Cancel()
+	srv1Listening := make(chan struct{})
+	srv1Done := make(chan error, 1)
+	go func() {
+		srv1Done <- runAnswerServer(srv1Ctx, answerServerConfig{
+			layout:   layout,
+			identity: func() (answerBinaryIdentity, error) { return idOld, nil },
+			searchNoBld: func(ctx context.Context, _ index.OwnedAnswerCorpus, _, _ string, _ []string, _ int) ([]string, error) {
+				inFlightOnce.Do(func() { close(inFlightStarted) })
+				select {
+				case <-releaseInFlight:
+					return []string{model.EntityID(ids[0]).Short()}, nil
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			},
+			lockWait:    answerServerLockWait,
+			embedIdle:   time.Hour,
+			idleExit:    time.Hour,
+			onListening: func() { close(srv1Listening) },
+		})
+	}()
+	select {
+	case <-srv1Listening:
+	case err := <-srv1Done:
+		t.Fatalf("old server failed: %v", err)
+	}
+
+	req := answerServerRequest{Repo: repo, Labels: []string{"scope:durable"}, CorpusDir: corpusDir, K: 5, NoBuild: true}
+	var out1 bytes.Buffer
+	client1Err := make(chan error, 1)
+	go func() {
+		client1Err <- runAnswerMatchClient(t.Context(), answerClientConfig{
+			layout:      layout,
+			identity:    func() (answerBinaryIdentity, error) { return idOld, nil },
+			startServer: func(answerServerLayout) error { return errors.New("client 1 should not start server") },
+			dialTimeout: answerServerDialTimeout,
+			respawnWait: answerServerRespawnWait,
+		}, strings.NewReader(queryFrameLine(t, "old request", nil)), &out1, req)
+	}()
+	<-inFlightStarted
+
+	srv2Ctx, srv2Cancel := context.WithCancel(t.Context())
+	var srv2Starts, srv2Served atomic.Int64
+	var srv2Mu sync.Mutex
+	var srv2Done []chan error
+	t.Cleanup(func() {
+		releaseDrain()
+		srv2Cancel()
+		srv2Mu.Lock()
+		chans := append([]chan error(nil), srv2Done...)
+		srv2Mu.Unlock()
+		for _, ch := range chans {
+			if err := <-ch; err != nil {
+				t.Errorf("new server exit=%v", err)
+			}
+		}
+	})
+
+	var out2 bytes.Buffer
+	err := runAnswerMatchClient(t.Context(), answerClientConfig{
+		layout:   layout,
+		identity: func() (answerBinaryIdentity, error) { return idNew, nil },
+		startServer: func(l answerServerLayout) error {
+			srv2Starts.Add(1)
+			ch := make(chan error, 1)
+			srv2Mu.Lock()
+			srv2Done = append(srv2Done, ch)
+			srv2Mu.Unlock()
+			go func() {
+				ch <- runAnswerServer(srv2Ctx, answerServerConfig{
+					layout:   l,
+					identity: func() (answerBinaryIdentity, error) { return idNew, nil },
+					searchNoBld: func(context.Context, index.OwnedAnswerCorpus, string, string, []string, int) ([]string, error) {
+						srv2Served.Add(1)
+						return []string{model.EntityID(ids[1]).Short()}, nil
+					},
+					lockWait:  50 * time.Millisecond,
+					embedIdle: time.Hour,
+					idleExit:  time.Hour,
+				})
+			}()
+			return nil
+		},
+		dialTimeout: time.Second,
+		respawnWait: 2 * time.Second,
+	}, strings.NewReader(queryFrameLine(t, "new request", nil)), &out2, req)
+	if err != nil {
+		t.Fatalf("second server failed to serve while first server was draining: %v", err)
+	}
+	res2 := decodeMatchAnswersOutput(t, &out2)
+	if len(res2.Answers) != 1 || res2.Answers[0].ID != ids[1] {
+		t.Fatalf("client 2 answers=%+v want [%s]", res2.Answers, ids[1])
+	}
+	if srv2Starts.Load() != 1 || srv2Served.Load() != 1 {
+		t.Fatalf("srv2 starts=%d served=%d, want 1/1", srv2Starts.Load(), srv2Served.Load())
+	}
+
+	select {
+	case err := <-srv1Done:
+		t.Fatalf("first server exited before in-flight request finished draining: %v", err)
+	default:
+	}
+
+	releaseDrain()
+	if err := <-client1Err; err != nil {
+		t.Fatalf("in-flight client 1 failed during drain: %v", err)
+	}
+	res1 := decodeMatchAnswersOutput(t, &out1)
+	if len(res1.Answers) != 1 || res1.Answers[0].ID != ids[0] {
+		t.Fatalf("client 1 answers=%+v want [%s]", res1.Answers, ids[0])
+	}
+	if err := <-srv1Done; err != nil {
+		t.Fatalf("first server exited with %v, want nil", err)
+	}
 }
