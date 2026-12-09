@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/yasyf/cc-notes/model"
 	"github.com/yasyf/cc-notes/notes"
 	"golang.org/x/sync/errgroup"
 
@@ -51,7 +52,6 @@ func TestAnswerMatchFramesBeforeSearch(t *testing.T) {
 		{name: "wrong type", input: `{"type":"other","query":"x"}`, invalid: true},
 		{name: "missing query", input: `{"type":"query"}`, invalid: true},
 		{name: "invalid UTF-8", input: "{\"type\":\"query\",\"query\":\"\xff\"}", invalid: true},
-		{name: "no candidates", input: `{"type":"query","query":"alpha","exclude":[]}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var output bytes.Buffer
@@ -65,7 +65,7 @@ func TestAnswerMatchFramesBeforeSearch(t *testing.T) {
 				t.Fatalf("error=%v invalid=%v", err, tc.invalid)
 			}
 			if called {
-				t.Fatal("search called before a candidate query")
+				t.Fatal("search called before a valid query")
 			}
 			if !strings.HasPrefix(output.String(), "{\"type\":\"ready\",\"protocol\":1}\n") {
 				t.Fatalf("ready missing: %s", output.String())
@@ -687,7 +687,7 @@ func TestAnswerMatchNoBuildOverDeltaCapServesFilteredWithoutBackfill(t *testing.
 	for i := range engine.MaxNoBuildSyncDelta + 1 {
 		created, _, err := writer.CreateAnswer(t.Context(), notes.AnswerSpec{
 			Title: fmt.Sprintf("Extra rule %d", i),
-			Body:  fmt.Sprintf("extra unique%03d rule", i),
+			Body:  fmt.Sprintf("extra marker%c%c rule", 'a'+i/26, 'a'+i%26),
 			Tags:  []string{"scope:durable"},
 		})
 		if err != nil {
@@ -763,13 +763,13 @@ func TestAnswerMatchNoBuildOverDeltaCapServesFilteredWithoutBackfill(t *testing.
 		}
 		return vectors
 	}}
-	res, _, err = runMatchAnswersCmdTest(t, afterEmb, "unique000",
+	res, _, err = runMatchAnswersCmdTest(t, afterEmb, "markeraa",
 		"--repo", f.Dir, "--corpus-dir", warmRoot, "--label", "scope:durable", "--json-session", "--no-build", "-k", "5",
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(afterTexts, []string{"unique000"}) {
+	if !slices.Equal(afterTexts, []string{"markeraa"}) {
 		t.Fatalf("after backfill --no-build encoded %q, want only query", afterTexts)
 	}
 	foundExtra := false
@@ -857,5 +857,204 @@ func TestAnswerMatchConcurrentBuildOnly(t *testing.T) {
 	slices.Sort(wantIDs)
 	if !slices.Equal(gotIDs, wantIDs) {
 		t.Fatalf("concurrent build answers=%v want=%v", gotIDs, wantIDs)
+	}
+}
+
+func TestAnswerMatchConcurrentInsertDoesNotBreakPick(t *testing.T) {
+	t.Setenv("CC_NOTES_ACTOR", "Corpus Test <corpus@example.com>")
+	f := vcstest.Repo(t)
+	writer := openAnswerWriter(t, f)
+	first, _, err := writer.CreateAnswer(t.Context(), notes.AnswerSpec{
+		Title: "Keep rule",
+		Body:  "alpha beta",
+		Tags:  []string{"scope:durable"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	root := t.TempDir()
+	_, _, err = runMatchAnswersCmdTest(t, testAnswerEmbedder{}, "", "--repo", f.Dir, "--corpus-dir", root, "--label", "scope:durable", "--build-only")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	second, _, err := writer.CreateAnswer(t.Context(), notes.AnswerSpec{
+		Title: "Second rule",
+		Body:  "alpha gamma",
+		Tags:  []string{"scope:durable"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var concurrentID string
+	var hookErr error
+	inserted := false
+	emb := testAnswerEmbedder{encode: func(texts []string) [][]float32 {
+		if !inserted {
+			inserted = true
+			created, _, createErr := writer.CreateAnswer(t.Context(), notes.AnswerSpec{
+				Title: "Concurrent rule",
+				Body:  "alpha alpha alpha alpha",
+				Tags:  []string{"scope:durable"},
+			})
+			if createErr != nil {
+				hookErr = createErr
+			} else {
+				concurrentID = string(created.ID)
+				_, _, hookErr = runMatchAnswersCmdTest(t, testAnswerEmbedder{}, "", "--repo", f.Dir, "--corpus-dir", root, "--label", "scope:durable", "--build-only")
+			}
+		}
+		vectors := make([][]float32, len(texts))
+		for i := range vectors {
+			vectors[i] = []float32{1, 0}
+		}
+		return vectors
+	}}
+
+	res, _, err := runMatchAnswersCmdTest(t, emb, "alpha",
+		"--repo", f.Dir, "--corpus-dir", root, "--label", "scope:durable", "--json-session", "-k", "5",
+	)
+	if hookErr != nil {
+		t.Fatal(hookErr)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !inserted || concurrentID == "" {
+		t.Fatal("concurrent insert hook did not run")
+	}
+	gotIDs := make([]string, len(res.Answers))
+	for i, a := range res.Answers {
+		gotIDs[i] = a.ID
+	}
+	slices.Sort(gotIDs)
+	wantIDs := []string{string(first.ID), string(second.ID)}
+	slices.Sort(wantIDs)
+	if !slices.Equal(gotIDs, wantIDs) {
+		t.Fatalf("concurrent insert ids=%v want=%v (concurrent=%s)", gotIDs, wantIDs, concurrentID)
+	}
+}
+
+func TestAnswerMatchNoBuildSyncsEmptyAndBlankSessions(t *testing.T) {
+	t.Setenv("CC_NOTES_ACTOR", "Corpus Test <corpus@example.com>")
+	f := vcstest.Repo(t)
+	writer := openAnswerWriter(t, f)
+	createdIDs := make([]model.EntityID, 0, engine.MaxNoBuildSyncDelta)
+	for i := range engine.MaxNoBuildSyncDelta {
+		created, _, err := writer.CreateAnswer(t.Context(), notes.AnswerSpec{
+			Title: fmt.Sprintf("Rule %d", i),
+			Body:  fmt.Sprintf("deploy freeze policy %d", i),
+			Tags:  []string{"scope:durable"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		createdIDs = append(createdIDs, created.ID)
+	}
+
+	root := t.TempDir()
+	_, _, err := runMatchAnswersCmdTest(t, testAnswerEmbedder{}, "", "--repo", f.Dir, "--corpus-dir", root, "--label", "scope:durable", "--build-only")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, id := range createdIDs {
+		if _, err := writer.RemoveAnswer(t.Context(), id); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	failEmb := testAnswerEmbedder{encode: func(texts []string) [][]float32 {
+		t.Fatalf("Encode unexpectedly called with %q", texts)
+		return nil
+	}}
+	res, _, err := runMatchAnswersCmdTest(t, failEmb, "deploy freeze",
+		"--repo", f.Dir, "--corpus-dir", root, "--label", "scope:durable", "--json-session", "--no-build", "-k", "5",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Answers) != 0 {
+		t.Fatalf("empty session answers=%+v want empty", res.Answers)
+	}
+
+	added, _, err := writer.CreateAnswer(t.Context(), notes.AnswerSpec{
+		Title: "Fresh rule",
+		Body:  "deploy freeze Saturday",
+		Tags:  []string{"scope:durable"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res, _, err = runMatchAnswersCmdTest(t, testAnswerEmbedder{}, "deploy freeze Saturday",
+		"--repo", f.Dir, "--corpus-dir", root, "--label", "scope:durable", "--json-session", "--no-build", "-k", "5",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Answers) != 1 || res.Answers[0].ID != string(added.ID) {
+		t.Fatalf("post-empty add answers=%+v want [%s]", res.Answers, added.ID)
+	}
+
+	if _, err := writer.RemoveAnswer(t.Context(), added.ID); err != nil {
+		t.Fatal(err)
+	}
+	res, _, err = runMatchAnswersCmdTest(t, failEmb, "   ",
+		"--repo", f.Dir, "--corpus-dir", root, "--label", "scope:durable", "--json-session", "--no-build", "-k", "5",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Answers) != 0 {
+		t.Fatalf("blank query answers=%+v want empty", res.Answers)
+	}
+
+	second, _, err := writer.CreateAnswer(t.Context(), notes.AnswerSpec{
+		Title: "Blank synced rule",
+		Body:  "deploy freeze Sunday",
+		Tags:  []string{"scope:durable"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var blankTexts []string
+	blankEmb := testAnswerEmbedder{encode: func(texts []string) [][]float32 {
+		blankTexts = append(blankTexts, texts...)
+		vectors := make([][]float32, len(texts))
+		for i := range vectors {
+			vectors[i] = []float32{1, 0}
+		}
+		return vectors
+	}}
+	res, _, err = runMatchAnswersCmdTest(t, blankEmb, "   ",
+		"--repo", f.Dir, "--corpus-dir", root, "--label", "scope:durable", "--json-session", "--no-build", "-k", "5",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Answers) != 0 || len(blankTexts) != 1 {
+		t.Fatalf("blank sync answers=%+v encoded=%q, want empty answers and 1 doc", res.Answers, blankTexts)
+	}
+
+	var followTexts []string
+	followEmb := testAnswerEmbedder{encode: func(texts []string) [][]float32 {
+		followTexts = append(followTexts, texts...)
+		vectors := make([][]float32, len(texts))
+		for i := range vectors {
+			vectors[i] = []float32{1, 0}
+		}
+		return vectors
+	}}
+	res, _, err = runMatchAnswersCmdTest(t, followEmb, "deploy freeze Sunday",
+		"--repo", f.Dir, "--corpus-dir", root, "--label", "scope:durable", "--json-session", "--no-build", "-k", "5",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(followTexts, []string{"deploy freeze Sunday"}) || len(res.Answers) != 1 || res.Answers[0].ID != string(second.ID) {
+		t.Fatalf("post-blank query encoded=%q answers=%+v, want only query and [%s]", followTexts, res.Answers, second.ID)
 	}
 }
