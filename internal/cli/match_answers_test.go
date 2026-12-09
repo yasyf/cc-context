@@ -41,6 +41,20 @@ func openAnswerWriter(t *testing.T, f *vcstest.Fixture) *notes.Client {
 	return writer
 }
 
+func hydrateFromCut(cut *notes.AnswerCorpusCut) answerHydrator {
+	return func(ctx context.Context, ids []string) ([]answerMatchAnswer, error) {
+		answers, err := cut.Pick(ctx, ids)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]answerMatchAnswer, 0, len(answers))
+		for _, answer := range answers {
+			out = append(out, answerMatchAnswer{ID: string(answer.ID), Title: answer.Title, Body: answer.Body})
+		}
+		return out, nil
+	}
+}
+
 func TestAnswerMatchFramesBeforeSearch(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -60,7 +74,7 @@ func TestAnswerMatchFramesBeforeSearch(t *testing.T) {
 				called = true
 				return nil, nil
 			}
-			err := answerMatchSession(t.Context(), strings.NewReader(tc.input), &output, &notes.AnswerCorpusCut{}, notes.AnswerCorpusFilter{CacheDir: t.TempDir()}, 5, search)
+			err := answerMatchSession(t.Context(), strings.NewReader(tc.input), &output, index.OwnedAnswerCorpus{}, t.TempDir(), 5, search, nil)
 			if (err != nil) != tc.invalid {
 				t.Fatalf("error=%v invalid=%v", err, tc.invalid)
 			}
@@ -93,7 +107,9 @@ func TestAnswerMatchPreservesPythonPolicyInputs(t *testing.T) {
 			}
 			return nil, sentinel
 		}
-		if err := answerMatchSession(t.Context(), bytes.NewReader(input), &output, cut, notes.AnswerCorpusFilter{CacheDir: t.TempDir()}, 9, search); !errors.Is(err, sentinel) {
+		root := t.TempDir()
+		corpus := ownedAnswerCorpusFromCut(cut, notes.AnswerCorpusFilter{CacheDir: root})
+		if err := answerMatchSession(t.Context(), bytes.NewReader(input), &output, corpus, root, 9, search, nil); !errors.Is(err, sentinel) {
 			t.Fatalf("search error=%v", err)
 		}
 		if !called {
@@ -148,7 +164,7 @@ func TestAnswerMatchHeldCutOldWriter(t *testing.T) {
 		}
 		return []string{id}, nil
 	}
-	if err := answerMatchSession(t.Context(), strings.NewReader(`{"type":"query","query":"old","exclude":[]}`), &output, cut, filter, 5, search); err != nil {
+	if err := answerMatchSession(t.Context(), strings.NewReader(`{"type":"query","query":"old","exclude":[]}`), &output, ownedAnswerCorpusFromCut(cut, filter), filter.CacheDir, 5, search, hydrateFromCut(cut)); err != nil {
 		t.Fatal(err)
 	}
 	decoder := json.NewDecoder(&output)

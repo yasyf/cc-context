@@ -410,5 +410,5 @@ func nativeMatchFixtureSession(ctx context.Context, config nativeMatchFixtureCon
 		}
 		return ids, nil
 	}
-	return answerMatchSession(ctx, os.Stdin, nativeMatchFixtureOutput{metrics}, cut, filter, k, search)
+	return answerMatchSession(ctx, os.Stdin, nativeMatchFixtureOutput{metrics}, ownedAnswerCorpusFromCut(cut, filter), filter.CacheDir, k, search, hydrateFromCut(cut))
 }

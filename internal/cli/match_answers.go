@@ -38,6 +38,7 @@ type answerMatchResult struct {
 type (
 	answerMatchSearcher func(context.Context, index.OwnedAnswerCorpus, string, string, []string, int) ([]string, error)
 	answerMatchBuilder  func(context.Context, index.OwnedAnswerCorpus, string) error
+	answerHydrator      func(context.Context, []string) ([]answerMatchAnswer, error)
 )
 
 func newMatchAnswersCmd() *cobra.Command {
@@ -119,6 +120,33 @@ func ownedAnswerCorpusFromCut(cut *notes.AnswerCorpusCut, filter notes.AnswerCor
 	return index.OwnedAnswerCorpus{Binding: cut.Binding, Filter: answerCorpusFilterKey(filter), Generation: cut.Generation, Documents: docs, Source: cut}
 }
 
+func openAnswerSource(ctx context.Context, repo string, filter notes.AnswerCorpusFilter) (index.OwnedAnswerCorpus, answerHydrator, func() error, error) {
+	client, err := notes.Open(repo)
+	if err != nil {
+		return index.OwnedAnswerCorpus{}, nil, nil, err
+	}
+	cut, err := client.OpenAnswerCorpus(ctx, filter)
+	if err != nil {
+		return index.OwnedAnswerCorpus{}, nil, nil, errors.Join(err, client.Close())
+	}
+	corpus := ownedAnswerCorpusFromCut(cut, filter)
+	hydrate := func(ctx context.Context, ids []string) ([]answerMatchAnswer, error) {
+		answers, err := cut.Pick(ctx, ids)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]answerMatchAnswer, 0, len(answers))
+		for _, answer := range answers {
+			out = append(out, answerMatchAnswer{ID: string(answer.ID), Title: answer.Title, Body: answer.Body})
+		}
+		return out, nil
+	}
+	closeSource := func() error {
+		return errors.Join(cut.Close(), client.Close())
+	}
+	return corpus, hydrate, closeSource, nil
+}
+
 func runAnswerMatch(ctx context.Context, input io.Reader, output io.Writer, repo string, filter notes.AnswerCorpusFilter, k int) error {
 	return runAnswerMatchWith(ctx, input, output, repo, filter, k, rankAnswerMatch)
 }
@@ -127,38 +155,27 @@ func runAnswerMatchWith(ctx context.Context, input io.Reader, output io.Writer, 
 	if err = validateAnswerCorpusFilter(filter); err != nil {
 		return err
 	}
-	client, err := notes.Open(repo)
+	corpus, hydrate, closeSource, err := openAnswerSource(ctx, repo, filter)
 	if err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, client.Close()) }()
-	cut, err := client.OpenAnswerCorpus(ctx, filter)
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, cut.Close()) }()
-	return answerMatchSession(ctx, input, output, cut, filter, k, search)
+	defer func() { err = errors.Join(err, closeSource()) }()
+	return answerMatchSession(ctx, input, output, corpus, filter.CacheDir, k, search, hydrate)
 }
 
 func runAnswerBuildWith(ctx context.Context, repo string, filter notes.AnswerCorpusFilter, build answerMatchBuilder) (err error) {
 	if err = validateAnswerCorpusFilter(filter); err != nil {
 		return err
 	}
-	client, err := notes.Open(repo)
+	corpus, _, closeSource, err := openAnswerSource(ctx, repo, filter)
 	if err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, client.Close()) }()
-	cut, err := client.OpenAnswerCorpus(ctx, filter)
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, cut.Close()) }()
-	corpus := ownedAnswerCorpusFromCut(cut, filter)
+	defer func() { err = errors.Join(err, closeSource()) }()
 	return build(ctx, corpus, filter.CacheDir)
 }
 
-func answerMatchSession(ctx context.Context, input io.Reader, output io.Writer, cut *notes.AnswerCorpusCut, filter notes.AnswerCorpusFilter, k int, search answerMatchSearcher) error {
+func answerMatchSession(ctx context.Context, input io.Reader, output io.Writer, corpus index.OwnedAnswerCorpus, root string, k int, search answerMatchSearcher, hydrate answerHydrator) error {
 	encoder := json.NewEncoder(output)
 	if err := encoder.Encode(struct {
 		Type     string `json:"type"`
@@ -183,20 +200,17 @@ func answerMatchSession(ctx context.Context, input io.Reader, output io.Writer, 
 	if request.Type != "query" || request.Query == nil {
 		return fmt.Errorf("match-answers requires a query frame")
 	}
-	corpus := ownedAnswerCorpusFromCut(cut, filter)
-	ids, err := search(ctx, corpus, filter.CacheDir, *request.Query, request.Exclude, k)
+	ids, err := search(ctx, corpus, root, *request.Query, request.Exclude, k)
 	if err != nil {
 		return err
 	}
 	result := answerMatchResult{Type: "result", Answers: []answerMatchAnswer{}}
 	if len(ids) > 0 {
-		answers, err := cut.Pick(ctx, ids)
+		answers, err := hydrate(ctx, ids)
 		if err != nil {
 			return err
 		}
-		for _, answer := range answers {
-			result.Answers = append(result.Answers, answerMatchAnswer{ID: string(answer.ID), Title: answer.Title, Body: answer.Body})
-		}
+		result.Answers = append(result.Answers, answers...)
 	}
 	return encoder.Encode(result)
 }
