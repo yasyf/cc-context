@@ -104,3 +104,22 @@ runs:
         gtver="$(cat internal/cli/testdata/gt/VERSION)"
         echo "$HOME/.npm-global/bin" >> "$GITHUB_PATH"
         test "$("$HOME/.npm-global/bin/gt" --version)" = "$gtver"
+
+    - name: Install cc-notes (managed authority init for match-answers tests)
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        ver="$(awk '$1 == "github.com/yasyf/cc-notes" { print $2 }' go.mod)"
+        test -n "$ver"
+        os="$(uname -s | tr '[:upper:]' '[:lower:]')"
+        arch="$(uname -m)"
+        case "$arch" in
+          x86_64|amd64) arch=amd64 ;;
+          arm64|aarch64) arch=arm64 ;;
+          *) echo "unsupported arch: $arch" >&2; exit 1 ;;
+        esac
+        mkdir -p "$HOME/.local/bin"
+        gh release download "$ver" -R yasyf/cc-notes --pattern "cc-notes_${os}_${arch}" --output "$HOME/.local/bin/cc-notes" --clobber
+        chmod +x "$HOME/.local/bin/cc-notes"
+        echo "$HOME/.local/bin" >> "$GITHUB_PATH"

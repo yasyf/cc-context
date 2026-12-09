@@ -202,6 +202,9 @@ func runNativeMatchFixture(ctx context.Context, config nativeMatchFixtureConfig,
 	case "seed":
 		return nativeMatchFixtureSeed(ctx, client, config, metrics)
 	case "create":
+		if err := reindexAnswerAuthority(ctx, config.Repo, "--if-missing"); err != nil {
+			return err
+		}
 		answers := make([]model.Answer, 0, len(config.Specs))
 		for _, spec := range config.Specs {
 			answer, _, err := client.CreateAnswer(ctx, spec)
@@ -273,6 +276,9 @@ func nativeMatchFixtureSeed(ctx context.Context, client *notes.Client, config na
 	}
 	updates.WriteString("prepare\ncommit\n")
 	if _, err := nativeMatchFixtureGit(ctx, config.Repo, updates.String(), metrics, "update-ref", "--stdin"); err != nil {
+		return err
+	}
+	if err := reindexAnswerAuthority(ctx, config.Repo); err != nil {
 		return err
 	}
 	answers := make([]model.Answer, 0, len(ids))

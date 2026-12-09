@@ -16,10 +16,29 @@ import (
 	"github.com/yasyf/cc-notes/notes"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/yasyf/cc-context/internal/render"
 	"github.com/yasyf/cc-context/internal/semsearch/engine"
 	"github.com/yasyf/cc-context/internal/semsearch/index"
 	"github.com/yasyf/cc-context/internal/vcstest"
 )
+
+func reindexAnswerAuthority(ctx context.Context, dir string, args ...string) error {
+	_, err := render.RunCLI(ctx, render.Dir(dir), "cc-notes", append([]string{"reindex"}, args...))
+	return err
+}
+
+func openAnswerWriter(t *testing.T, f *vcstest.Fixture) *notes.Client {
+	t.Helper()
+	if err := reindexAnswerAuthority(t.Context(), f.Dir); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := notes.Open(f.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = writer.Close() })
+	return writer
+}
 
 func TestAnswerMatchFramesBeforeSearch(t *testing.T) {
 	for _, tc := range []struct {
@@ -94,11 +113,7 @@ func TestAnswerMatchSourceFailureBeforeReady(t *testing.T) {
 func TestAnswerMatchHeldCutOldWriter(t *testing.T) {
 	t.Setenv("CC_NOTES_ACTOR", "Corpus Test <corpus@example.com>")
 	f := vcstest.Repo(t)
-	writer, err := notes.Open(f.Dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = writer.Close() }()
+	writer := openAnswerWriter(t, f)
 	answer, _, err := writer.CreateAnswer(t.Context(), notes.AnswerSpec{Title: "old title", Body: "old body", Tags: []string{"scope:durable", "program:p"}})
 	if err != nil {
 		t.Fatal(err)
@@ -255,11 +270,7 @@ func runMatchAnswersCmdTest(t *testing.T, emb index.Embedder, query string, args
 func TestAnswerMatchLabelFilterExcludesUnlabeled(t *testing.T) {
 	t.Setenv("CC_NOTES_ACTOR", "Corpus Test <corpus@example.com>")
 	f := vcstest.Repo(t)
-	writer, err := notes.Open(f.Dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = writer.Close() }()
+	writer := openAnswerWriter(t, f)
 	both, _, err := writer.CreateAnswer(t.Context(), notes.AnswerSpec{Title: "Deploy freeze", Body: "freeze deploys on Friday", Tags: []string{"scope:durable", "from:owner"}})
 	if err != nil {
 		t.Fatal(err)
@@ -305,11 +316,7 @@ func TestAnswerMatchLabelFilterExcludesUnlabeled(t *testing.T) {
 func TestAnswerMatchMisspelledBodyMatchesRetrievalText(t *testing.T) {
 	t.Setenv("CC_NOTES_ACTOR", "Corpus Test <corpus@example.com>")
 	f := vcstest.Repo(t)
-	writer, err := notes.Open(f.Dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = writer.Close() }()
+	writer := openAnswerWriter(t, f)
 	distractor, _, err := writer.CreateAnswer(t.Context(), notes.AnswerSpec{Title: "Unrelated", Body: "unrelated", Tags: []string{"scope:durable"}})
 	if err != nil {
 		t.Fatal(err)
@@ -374,6 +381,7 @@ func TestAnswerMatchRefusesLabelWithProgramOrBranch(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			cmd := newMatchAnswersCmd()
+			cmd.SilenceUsage = true
 			cmd.SetIn(strings.NewReader(""))
 			cmd.SetOut(&stdout)
 			cmd.SetErr(&stderr)
@@ -392,11 +400,7 @@ func TestAnswerMatchRefusesLabelWithProgramOrBranch(t *testing.T) {
 func TestAnswerMatchBuildOnlyPublishesWarmIndex(t *testing.T) {
 	t.Setenv("CC_NOTES_ACTOR", "Corpus Test <corpus@example.com>")
 	f := vcstest.Repo(t)
-	writer, err := notes.Open(f.Dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = writer.Close() }()
+	writer := openAnswerWriter(t, f)
 	answer, _, err := writer.CreateAnswer(t.Context(), notes.AnswerSpec{Title: "Spend cap?", Body: "raise spend cap by 2500", Tags: []string{"scope:durable"}})
 	if err != nil {
 		t.Fatal(err)
@@ -447,11 +451,7 @@ func TestAnswerMatchBuildOnlyPublishesWarmIndex(t *testing.T) {
 func TestAnswerMatchNoBuildEmptyWithoutIndex(t *testing.T) {
 	t.Setenv("CC_NOTES_ACTOR", "Corpus Test <corpus@example.com>")
 	f := vcstest.Repo(t)
-	writer, err := notes.Open(f.Dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = writer.Close() }()
+	writer := openAnswerWriter(t, f)
 	if _, _, err := writer.CreateAnswer(t.Context(), notes.AnswerSpec{Title: "Spend cap?", Body: "raise spend cap by 2500", Tags: []string{"scope:durable"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -509,11 +509,7 @@ func TestAnswerMatchNoBuildEmptyWithoutIndex(t *testing.T) {
 func TestAnswerMatchNoBuildServesBuiltGenerationWithoutRebuilding(t *testing.T) {
 	t.Setenv("CC_NOTES_ACTOR", "Corpus Test <corpus@example.com>")
 	f := vcstest.Repo(t)
-	writer, err := notes.Open(f.Dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = writer.Close() }()
+	writer := openAnswerWriter(t, f)
 	first, _, err := writer.CreateAnswer(t.Context(), notes.AnswerSpec{Title: "Deploy freeze", Body: "freeze deploys on Friday", Tags: []string{"scope:durable"}})
 	if err != nil {
 		t.Fatal(err)
@@ -572,11 +568,7 @@ func TestAnswerMatchNoBuildServesBuiltGenerationWithoutRebuilding(t *testing.T) 
 func TestAnswerMatchNoBuildServesLastPublishedAcrossCutMove(t *testing.T) {
 	t.Setenv("CC_NOTES_ACTOR", "Corpus Test <corpus@example.com>")
 	f := vcstest.Repo(t)
-	writer, err := notes.Open(f.Dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = writer.Close() }()
+	writer := openAnswerWriter(t, f)
 	first, _, err := writer.CreateAnswer(t.Context(), notes.AnswerSpec{
 		Title: "Deploy freeze",
 		Body:  "freeze deploys on Friday",
@@ -713,11 +705,7 @@ func TestAnswerMatchNoBuildServesLastPublishedAcrossCutMove(t *testing.T) {
 func TestAnswerMatchConcurrentBuildOnly(t *testing.T) {
 	t.Setenv("CC_NOTES_ACTOR", "Corpus Test <corpus@example.com>")
 	f := vcstest.Repo(t)
-	writer, err := notes.Open(f.Dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = writer.Close() }()
+	writer := openAnswerWriter(t, f)
 	wantIDs := make([]string, 0, 5)
 	for i := range 5 {
 		answer, _, err := writer.CreateAnswer(t.Context(), notes.AnswerSpec{
