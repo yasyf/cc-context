@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"slices"
@@ -900,5 +901,48 @@ func TestGhReadMarginHoldsOnlyAWatchToTheWatchMargin(t *testing.T) {
 	}
 	if got := ghReadMargin(false); got != ghapi.AppRefreshMargin {
 		t.Errorf("ghReadMargin(read) = %v, want %v: a plain read on a pushed token must not fall back to the user after its first minutes", got, ghapi.AppRefreshMargin)
+	}
+}
+
+func TestRunVcsGhRetriesPastAnExpiredTokenWithoutLeakingTheFailedOutput(t *testing.T) {
+	cmd, out := ghGatewayFixture(t)
+	var errOut bytes.Buffer
+	cmd.SetErr(&errOut)
+	prior := ghRepoReadEnv
+	calls := 0
+	ghRepoReadEnv = func(_ context.Context, _ render.Dir, _ string, margin time.Duration) ([]string, time.Time, error) {
+		if margin != ghapi.AppRefreshMargin {
+			t.Errorf("ghRepoReadEnv margin = %v, want %v", margin, ghapi.AppRefreshMargin)
+		}
+		calls++
+		if calls == 1 {
+			return []string{"GH_TOKEN=expired"}, time.Now().Add(-time.Second), nil
+		}
+		return []string{"GH_TOKEN=fresh"}, time.Now().Add(time.Hour), nil
+	}
+	t.Cleanup(func() { ghRepoReadEnv = prior })
+
+	fakeGH := filepath.Join(t.TempDir(), "gh")
+	execstub.Write(t, fakeGH, `#!/bin/sh
+if [ "$GH_TOKEN" = expired ]; then
+  printf '{"jobs":[{"id":1}]}\n{"message":"Bad credentials","status":"401"}\n'
+  echo 'gh: Bad credentials (HTTP 401)' >&2
+  exit 1
+fi
+printf '{"jobs":[{"id":1},{"id":2}]}\n'
+`)
+	t.Setenv("CCX_GH", fakeGH)
+
+	if err := runVcsGh(cmd, []string{"api", "--paginate", "repos/o/r/actions/runs/1/jobs"}, 0); err != nil {
+		t.Fatalf("runVcsGh = %v, want the read retried on a fresh token after expiry", err)
+	}
+	if calls != 2 {
+		t.Errorf("ghRepoReadEnv called %d times, want 2", calls)
+	}
+	if got, want := out.String(), "{\"jobs\":[{\"id\":1},{\"id\":2}]}\n"; got != want {
+		t.Errorf("stdout = %q, want only the second answer %q", got, want)
+	}
+	if got := errOut.String(); got != "" {
+		t.Errorf("stderr = %q, want empty", got)
 	}
 }

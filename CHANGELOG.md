@@ -39,8 +39,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A `ccx vcs gh` read takes the app's token until 5 minutes before it expires,
   and only a watch, which keeps its token for as long as it runs, still needs
-  50 minutes left. A read that fails past its token's expiry already ran again
-  on a fresh one. Before, every read needed 50 minutes, so a token a launcher
+  50 minutes left. A read that fails past its token's expiry runs again on a
+  fresh one without passing the failed attempt's output on. Before, every read
+  needed 50 minutes, so a token a launcher
   pushed once through `CCX_GITHUB_APP_TOKEN_FILE`, which has 55 to 60 minutes
   left, served reads for its first 5 to 10 minutes, and every read after that
   ran on the user's token, whose 5,000-request core quota every worker of
