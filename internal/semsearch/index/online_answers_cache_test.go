@@ -1,14 +1,17 @@
 package index
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
 	"os"
 	"reflect"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"golang.org/x/sync/errgroup"
 
@@ -694,4 +697,64 @@ func TestOnlineAnswerCacheReopensReplacedOrDeletedStore(t *testing.T) {
 			t.Fatalf("rebuilt store missing on disk: %v", err)
 		}
 	})
+}
+
+func TestOnlineAnswerCacheLoadCancelsWhileGateHeld(t *testing.T) {
+	corpus, _ := onlineAnswerFixture(4)
+	chunker := &onlineAnswerChunker{}
+	root := t.TempDir()
+
+	rebuilding := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseGate := func() { releaseOnce.Do(func() { close(release) }) }
+	defer releaseGate()
+
+	cache := NewOnlineAnswerCache()
+	cache.onRebuild = func(string) {
+		close(rebuilding)
+		<-release
+	}
+	t.Cleanup(func() {
+		releaseGate()
+		if err := cache.Close(); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	holderErr := make(chan error, 1)
+	go func() {
+		_, err := cache.Load(t.Context(), &countingEmbedder{}, corpus, root, chunker, "test-model", "alpha", -1)
+		holderErr <- err
+	}()
+	<-rebuilding
+
+	reqCtx, cancel := context.WithCancel(t.Context())
+	waiterErr := make(chan error, 1)
+	go func() {
+		_, err := cache.Load(reqCtx, &countingEmbedder{}, corpus, root, chunker, "test-model", "alpha", -1)
+		waiterErr <- err
+	}()
+
+	select {
+	case err := <-waiterErr:
+		t.Fatalf("Load returned before context cancel while gate held: %v", err)
+	case <-time.After(20 * time.Millisecond):
+	}
+
+	cancel()
+
+	select {
+	case err := <-waiterErr:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Load err=%v, want context.Canceled", err)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("Load did not return promptly after context cancel while gate was still held")
+	}
+
+	releaseGate()
+	if err := <-holderErr; err != nil {
+		t.Fatalf("holder Load err=%v", err)
+	}
 }

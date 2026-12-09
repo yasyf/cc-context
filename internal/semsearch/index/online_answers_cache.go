@@ -34,7 +34,7 @@ type cachedOnlineStore struct {
 	path      string
 	onRebuild func(path string)
 
-	mu            sync.Mutex
+	gate          chan struct{}
 	closed        bool
 	writer        *onlineAnswerStore
 	readerDB      *sql.DB
@@ -109,10 +109,26 @@ func (c *OnlineAnswerCache) storeFor(path string) (*cachedOnlineStore, error) {
 	}
 	s, ok := c.stores[abs]
 	if !ok {
-		s = &cachedOnlineStore{path: abs, onRebuild: c.onRebuild}
+		s = &cachedOnlineStore{path: abs, onRebuild: c.onRebuild, gate: make(chan struct{}, 1)}
 		c.stores[abs] = s
 	}
 	return s, nil
+}
+
+func (s *cachedOnlineStore) lock(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case s.gate <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *cachedOnlineStore) unlock() {
+	<-s.gate
 }
 
 func (s *cachedOnlineStore) statPath() (os.FileInfo, error) {
@@ -160,8 +176,8 @@ func (s *cachedOnlineStore) dropIfReplacedLocked() error {
 }
 
 func (s *cachedOnlineStore) close() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.gate <- struct{}{}
+	defer s.unlock()
 	s.closed = true
 	return s.closeHandlesLocked()
 }
@@ -226,23 +242,25 @@ func (s *cachedOnlineStore) syncCapped(ctx context.Context, emb Embedder, corpus
 		return err
 	}
 
-	s.mu.Lock()
+	if err := s.lock(ctx); err != nil {
+		return err
+	}
 	if s.closed {
-		s.mu.Unlock()
+		s.unlock()
 		return sql.ErrConnDone
 	}
 	if err := s.dropIfReplacedLocked(); err != nil {
-		s.mu.Unlock()
+		s.unlock()
 		return err
 	}
 	if s.writer == nil {
 		_, statErr := s.statPath()
 		if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
-			s.mu.Unlock()
+			s.unlock()
 			return statErr
 		}
 		if errors.Is(statErr, os.ErrNotExist) {
-			s.mu.Unlock()
+			s.unlock()
 			if len(corpus.Documents) == 0 {
 				return nil
 			}
@@ -254,8 +272,10 @@ func (s *cachedOnlineStore) syncCapped(ctx context.Context, emb Embedder, corpus
 			if err != nil {
 				return err
 			}
-			s.mu.Lock()
-			defer s.mu.Unlock()
+			if err := s.lock(ctx); err != nil {
+				return err
+			}
+			defer s.unlock()
 			if err := s.dropIfReplacedLocked(); err != nil {
 				return err
 			}
@@ -267,11 +287,11 @@ func (s *cachedOnlineStore) syncCapped(ctx context.Context, emb Embedder, corpus
 	}
 
 	if err := s.ensureHandles(ctx); err != nil {
-		s.mu.Unlock()
+		s.unlock()
 		return err
 	}
 	toUpsert, toDelete, err := s.checkSyncLocked(ctx, corpus.Documents, maxInlineDelta)
-	s.mu.Unlock()
+	s.unlock()
 	if err != nil || (len(toUpsert) == 0 && len(toDelete) == 0) {
 		return err
 	}
@@ -281,8 +301,10 @@ func (s *cachedOnlineStore) syncCapped(ctx context.Context, emb Embedder, corpus
 		return err
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	if err := s.lock(ctx); err != nil {
+		return err
+	}
+	defer s.unlock()
 	if err := s.dropIfReplacedLocked(); err != nil {
 		return err
 	}
@@ -299,23 +321,25 @@ func (s *cachedOnlineStore) load(ctx context.Context, emb Embedder, corpus Owned
 	dims := emb.Dims()
 	allowed := allowedOnlineDocs(corpus.Documents)
 
-	s.mu.Lock()
+	if err := s.lock(ctx); err != nil {
+		return nil, err
+	}
 	if s.closed {
-		s.mu.Unlock()
+		s.unlock()
 		return nil, sql.ErrConnDone
 	}
 	if err := s.dropIfReplacedLocked(); err != nil {
-		s.mu.Unlock()
+		s.unlock()
 		return nil, err
 	}
 	if s.writer == nil {
 		_, statErr := s.statPath()
 		if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
-			s.mu.Unlock()
+			s.unlock()
 			return nil, statErr
 		}
 		if errors.Is(statErr, os.ErrNotExist) {
-			s.mu.Unlock()
+			s.unlock()
 			if len(corpus.Documents) == 0 {
 				return &OnlineAnswerIndex{}, nil
 			}
@@ -327,8 +351,10 @@ func (s *cachedOnlineStore) load(ctx context.Context, emb Embedder, corpus Owned
 			if err != nil {
 				return nil, err
 			}
-			s.mu.Lock()
-			defer s.mu.Unlock()
+			if err := s.lock(ctx); err != nil {
+				return nil, err
+			}
+			defer s.unlock()
 			if err := s.dropIfReplacedLocked(); err != nil {
 				return nil, err
 			}
@@ -343,11 +369,11 @@ func (s *cachedOnlineStore) load(ctx context.Context, emb Embedder, corpus Owned
 	}
 
 	if err := s.ensureHandles(ctx); err != nil {
-		s.mu.Unlock()
+		s.unlock()
 		return nil, err
 	}
 	idx, toUpsert, toDelete, err := s.checkSyncOrSnapshotLocked(ctx, corpus.Documents, query, dims, allowed, maxInlineDelta)
-	s.mu.Unlock()
+	s.unlock()
 	if err != nil || idx != nil {
 		return idx, err
 	}
@@ -357,8 +383,10 @@ func (s *cachedOnlineStore) load(ctx context.Context, emb Embedder, corpus Owned
 		return nil, err
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	if err := s.lock(ctx); err != nil {
+		return nil, err
+	}
+	defer s.unlock()
 	if err := s.dropIfReplacedLocked(); err != nil {
 		return nil, err
 	}
