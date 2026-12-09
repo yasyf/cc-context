@@ -1,8 +1,20 @@
 name: Release cache
 
+# A release restores the newest warmed Go build cache by prefix, so a slightly
+# stale one still saves most of the build. Warm it when what the build needs
+# changes, and weekly so it never ages out, not on every push.
 on:
   push:
     branches: [main]
+    paths:
+      - go.mod
+      - go.sum
+      - .goreleaser.yaml
+      - .github/actions/release-setup/**
+      - .github/actions/wasm/**
+      - .github/workflows/release-cache.yml
+  schedule:
+    - cron: "41 8 * * 1"
   workflow_dispatch:
 
 permissions:

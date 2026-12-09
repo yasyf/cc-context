@@ -2,10 +2,13 @@ name: CI
 
 # The full suite runs once per merge. A pull request runs the core jobs on every
 # push and the contracts job only with the full-ci label. The push to main then
-# runs only what that pull request's passing CI did not already prove for the
-# merged tree: nothing when the tree equals the tested head, the core jobs when
-# the pull request merged behind main, and everything for a direct push. The
-# plan job decides; .github/scripts/ci-plan.sh holds the rules.
+# runs only what earlier passing CI did not already prove for the merged tree:
+# nothing when a passing run tested that tree (a pull request's run tests its
+# refs/pull/N/merge commit, and release-sync commits don't count), the core jobs
+# when the pull request merged onto a main its CI never saw, and everything for a
+# direct push. govulncheck runs on the schedule, on a dispatch, and when a change
+# touches go.mod or go.sum. The plan job decides; .github/scripts/ci-plan.sh
+# holds the rules.
 #
 # macOS runs once a week (the schedule) or on a dispatch that asks for it, never
 # per pull request or per push.
@@ -50,7 +53,7 @@ permissions:
   contents: read
 
 env:
-  CLI_SHARDS: 3
+  CLI_SHARDS: 2
   # Measured on ubuntu-latest CI: 119s of test time against the other packages'
   # 119s. The light leg is their complement, so no package falls outside both.
   HEAVY_PKGS: internal/web|internal/semsearch/chunk|internal/semsearch/embed|internal/gtmeta
@@ -66,19 +69,38 @@ jobs:
     outputs:
       core: ${{ steps.plan.outputs.core }}
       contracts: ${{ steps.plan.outputs.contracts }}
+      vuln: ${{ steps.plan.outputs.vuln }}
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.commit || github.sha }}
-          sparse-checkout: .github/scripts
+          # The parent tells whether the change touches go.mod or go.sum: a pull
+          # request's merge commit has its base as first parent.
+          fetch-depth: 2
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          REPO_ID: ${{ github.repository_id }}
           EVENT: ${{ inputs.commit != '' && 'commit' || github.event_name }}
           SHA: ${{ inputs.commit || github.sha }}
           FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
-        run: bash .github/scripts/ci-plan.sh
+        run: |
+          TREE="$(bash .github/scripts/ci-tree.sh HEAD)" || TREE=""
+          if git diff --quiet HEAD^ HEAD -- go.mod go.sum; then DEPS=false; else DEPS=true; fi
+          export TREE DEPS
+          bash .github/scripts/ci-plan.sh
+          echo "$SHA" >"$RUNNER_TEMP/ci-tree"
+          echo "tree=$TREE" >>"$GITHUB_OUTPUT"
+      # A run that owes core records the tree it tests. If the run passes, a later
+      # push of the same tree finds it and skips core (ci-plan.sh).
+      - uses: actions/upload-artifact@v7
+        if: steps.plan.outputs.core == 'true' && steps.plan.outputs.tree != ''
+        with:
+          name: ci-tree-${{ steps.plan.outputs.tree }}
+          path: ${{ runner.temp }}/ci-tree
+          if-no-files-found: error
+          retention-days: 7
 
   wasm:
     needs: plan
@@ -246,14 +268,14 @@ jobs:
     needs: [plan, testbin]
     if: needs.plan.outputs.core == 'true'
     runs-on: ${{ matrix.os }}
-    # A shard takes about 9 minutes on Linux and 23 on macOS at three shards.
-    timeout-minutes: ${{ matrix.os == 'macos-latest' && 45 || 20 }}
+    # A shard takes about 13 minutes on Linux and 34 on macOS at two shards.
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 60 || 25 }}
     strategy:
       fail-fast: false
       matrix:
         os: ${{ fromJSON((github.event_name == 'schedule' || inputs.macos) && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
         # One entry per shard: keep this list at CLI_SHARDS entries.
-        shard: [0, 1, 2]
+        shard: [0, 1]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -276,7 +298,7 @@ jobs:
           # -test.v is what makes shard-weights.json re-recordable from a green
           # run's logs, on the hardware the weights balance.
           # The Go timeout fires before the job timeout, so a hang dumps its goroutines.
-          "$GITHUB_WORKSPACE/cli.test" -test.v "-test.timeout=${{ matrix.os == 'macos-latest' && '40m' || '18m' }}" "-test.run=$run"
+          "$GITHUB_WORKSPACE/cli.test" -test.v "-test.timeout=${{ matrix.os == 'macos-latest' && '55m' || '23m' }}" "-test.run=$run"
 
   test-pkgs:
     needs: [plan, wasm]
@@ -402,9 +424,10 @@ jobs:
         with:
           version: ${{ steps.golangci.outputs.version }}
 
+  # The schedule, a dispatch, and a change to go.mod or go.sum (ci-plan.sh).
   vuln:
     needs: [plan, wasm]
-    if: needs.plan.outputs.core == 'true'
+    if: needs.plan.outputs.vuln == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
