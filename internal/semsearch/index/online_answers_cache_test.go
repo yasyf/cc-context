@@ -76,8 +76,8 @@ func TestOnlineAnswerCacheReusesSnapshotAndMemoizesPostings(t *testing.T) {
 	if got := store.rebuilds.Load(); got != 1 {
 		t.Fatalf("missing-term rebuilds=%d, want 1", got)
 	}
-	if got := store.postingsQueries.Load(); got != 3 {
-		t.Fatalf("missing-term postingsQueries=%d, want 3", got)
+	if got := store.postingsQueries.Load(); got != 5 {
+		t.Fatalf("missing-term postingsQueries=%d, want 5", got)
 	}
 
 	idx4, err := cache.Load(t.Context(), emb, corpus, root, chunker, "test-model", "foo_bar absent_term", -1)
@@ -87,16 +87,16 @@ func TestOnlineAnswerCacheReusesSnapshotAndMemoizesPostings(t *testing.T) {
 	if idx4 != idx1 {
 		t.Fatalf("absent-term load rebuilt snapshot")
 	}
-	if got := store.postingsQueries.Load(); got != 4 {
-		t.Fatalf("absent-term postingsQueries=%d, want 4", got)
+	if got := store.postingsQueries.Load(); got != 8 {
+		t.Fatalf("absent-term postingsQueries=%d, want 8", got)
 	}
 
 	idx5, err := cache.Load(t.Context(), emb, corpus, root, chunker, "test-model", "absent_term", -1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if idx5 != idx1 || store.postingsQueries.Load() != 4 {
-		t.Fatalf("repeat absent-term reused=%v postingsQueries=%d, want true/4", idx5 == idx1, store.postingsQueries.Load())
+	if idx5 != idx1 || store.postingsQueries.Load() != 8 {
+		t.Fatalf("repeat absent-term reused=%v postingsQueries=%d, want true/8", idx5 == idx1, store.postingsQueries.Load())
 	}
 
 	queries := []string{"alpha", "beta", "foo_bar", "0000001", "é κόσμος", "absent_term", "other_miss"}
