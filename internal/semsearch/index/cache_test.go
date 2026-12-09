@@ -123,7 +123,7 @@ func writeCacheJSON(t *testing.T, path string, value any) {
 func TestCacheDirResolvesFromContext(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	ctx := render.WithEnv(t.Context(), "CLAUDE_PLUGIN_DATA="+root)
+	ctx := render.WithEnv(t.Context(), "CLAUDE_PLUGIN_DATA="+root, cacheEnv+"=")
 
 	dir, err := CacheDir(ctx, t.TempDir())
 	if err != nil {

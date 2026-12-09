@@ -687,7 +687,7 @@ func TestAnswerMatchNoBuildOverDeltaCapServesFilteredWithoutBackfill(t *testing.
 	for i := range engine.MaxNoBuildSyncDelta + 1 {
 		created, _, err := writer.CreateAnswer(t.Context(), notes.AnswerSpec{
 			Title: fmt.Sprintf("Extra rule %d", i),
-			Body:  fmt.Sprintf("extra unique%03d rule", i),
+			Body:  fmt.Sprintf("extra marker%c%c rule", 'a'+i/26, 'a'+i%26),
 			Tags:  []string{"scope:durable"},
 		})
 		if err != nil {
@@ -763,13 +763,13 @@ func TestAnswerMatchNoBuildOverDeltaCapServesFilteredWithoutBackfill(t *testing.
 		}
 		return vectors
 	}}
-	res, _, err = runMatchAnswersCmdTest(t, afterEmb, "unique000",
+	res, _, err = runMatchAnswersCmdTest(t, afterEmb, "markeraa",
 		"--repo", f.Dir, "--corpus-dir", warmRoot, "--label", "scope:durable", "--json-session", "--no-build", "-k", "5",
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(afterTexts, []string{"unique000"}) {
+	if !slices.Equal(afterTexts, []string{"markeraa"}) {
 		t.Fatalf("after backfill --no-build encoded %q, want only query", afterTexts)
 	}
 	foundExtra := false

@@ -292,6 +292,42 @@ func openOnlineAnswers(ctx context.Context, path string) (*onlineAnswerStore, er
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil { // #nosec G703 -- fixed ccx directory under the configured cache root
 		return nil, fmt.Errorf("create online answer cache: %w", err)
 	}
+	if err := createOnlineAnswers(ctx, path); err != nil {
+		return nil, err
+	}
+	return connectOnlineAnswers(path)
+}
+
+// createOnlineAnswers builds a missing store in a private temp file and links
+// it into place: switching a shared new file to WAL fails at once for the
+// losing process, since SQLite skips the busy handler for that lock upgrade.
+func createOnlineAnswers(ctx context.Context, path string) error {
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) { // #nosec G703 -- fixed SQLite file in the configured cache's SHA-256 namespace
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp") // #nosec G703 -- fixed ccx directory under the configured cache root
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	defer func() { _ = os.Remove(name) }() // #nosec G703 -- temp file this call created
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	store, err := connectOnlineAnswers(name)
+	if err != nil {
+		return err
+	}
+	if err := errors.Join(store.initSchema(ctx), store.close()); err != nil {
+		return err
+	}
+	if err := os.Link(name, path); err != nil && !errors.Is(err, os.ErrExist) { // #nosec G703 -- fixed SQLite file in the configured cache's SHA-256 namespace
+		return err
+	}
+	return nil
+}
+
+func connectOnlineAnswers(path string) (*onlineAnswerStore, error) {
 	dsn, err := onlineAnswerDSN(path)
 	if err != nil {
 		return nil, err
@@ -301,23 +337,12 @@ func openOnlineAnswers(ctx context.Context, path string) (*onlineAnswerStore, er
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	store := &onlineAnswerStore{db: db}
-	if err := store.ensureSchema(ctx); err != nil {
-		return nil, errors.Join(err, db.Close())
-	}
-	return store, nil
+	return &onlineAnswerStore{db: db}, nil
 }
 
 func (s *onlineAnswerStore) close() error { return s.db.Close() }
 
-func (s *onlineAnswerStore) ensureSchema(ctx context.Context) error {
-	var n int
-	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE name = 'fts_vocab'`).Scan(&n); err != nil {
-		return err
-	}
-	if n == 1 {
-		return nil
-	}
+func (s *onlineAnswerStore) initSchema(ctx context.Context) error {
 	var mode string
 	if err := s.db.QueryRowContext(ctx, `PRAGMA journal_mode=WAL`).Scan(&mode); err != nil {
 		return err
@@ -326,13 +351,6 @@ func (s *onlineAnswerStore) ensureSchema(ctx context.Context) error {
 		return fmt.Errorf("online answer journal mode is %q", mode)
 	}
 	return s.write(ctx, func(conn *sql.Conn) error {
-		var exists int
-		if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE name = 'fts_vocab'`).Scan(&exists); err != nil {
-			return err
-		}
-		if exists == 1 {
-			return nil
-		}
 		for _, stmt := range onlineAnswerSchema {
 			if _, err := conn.ExecContext(ctx, stmt); err != nil {
 				return err
