@@ -100,3 +100,4 @@ jobs:
         with:
           name: symbol-lookup-scope-${{ matrix.os }}
           path: ${{ runner.temp }}/symbol-lookup-scope
+          retention-days: 3

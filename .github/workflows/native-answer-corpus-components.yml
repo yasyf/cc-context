@@ -180,3 +180,4 @@ jobs:
         with:
           name: native-answer-corpus-components-${{ matrix.os }}
           path: ${{ runner.temp }}/native-answer-corpus-components
+          retention-days: 3

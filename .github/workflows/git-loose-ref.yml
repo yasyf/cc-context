@@ -62,3 +62,4 @@ jobs:
         with:
           name: native-git-loose-ref-controls
           path: ${{ runner.temp }}/loose-ref-controls
+          retention-days: 3

@@ -54,3 +54,4 @@ jobs:
         with:
           name: bm25-storage-${{ matrix.os }}
           path: ${{ runner.temp }}/bm25-storage-*.log
+          retention-days: 3
