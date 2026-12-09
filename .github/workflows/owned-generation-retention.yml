@@ -116,3 +116,4 @@ jobs:
         with:
           name: owned-generation-retention-${{ runner.os }}
           path: ${{ runner.temp }}/owned-generation-retention
+          retention-days: 3

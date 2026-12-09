@@ -79,3 +79,4 @@ jobs:
         with:
           name: native-answer-corpus-session-${{ matrix.os }}
           path: ${{ runner.temp }}/native-answer-corpus-session
+          retention-days: 3
