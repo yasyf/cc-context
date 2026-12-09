@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yasyf/cc-notes/model"
 	"github.com/yasyf/cc-notes/notes"
 	"github.com/yasyf/daemonkit/durable"
 	"golang.org/x/sync/errgroup"
@@ -1056,4 +1057,135 @@ func TestAnswerServerDetachedLaunchAndRetire(t *testing.T) {
 		t.Fatalf("detached server did not release lock on retire: %v", err)
 	}
 	_ = lock.Close()
+}
+
+func TestAnswerServerClientHandshakeReadDeadline(t *testing.T) {
+	t.Run("silent listener fails within dial bound", func(t *testing.T) {
+		layout := testAnswerServerLayout(t)
+		if err := layout.ensure(); err != nil {
+			t.Fatal(err)
+		}
+		socket, err := layout.socket()
+		if err != nil {
+			t.Fatal(err)
+		}
+		ln, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", socket)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var mu sync.Mutex
+		var accepted []net.Conn
+		acceptDone := make(chan struct{})
+		go func() {
+			defer close(acceptDone)
+			for {
+				conn, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				mu.Lock()
+				accepted = append(accepted, conn)
+				mu.Unlock()
+			}
+		}()
+		t.Cleanup(func() {
+			_ = ln.Close()
+			<-acceptDone
+			mu.Lock()
+			for _, conn := range accepted {
+				_ = conn.Close()
+			}
+			mu.Unlock()
+		})
+
+		dialTimeout := 150 * time.Millisecond
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+
+		var out bytes.Buffer
+		start := time.Now()
+		err = runAnswerMatchClient(ctx, answerClientConfig{
+			layout: layout,
+			identity: func() (answerBinaryIdentity, error) {
+				return answerBinaryIdentity{Path: "/test/ccx", Size: 1, MtimeNs: 1}, nil
+			},
+			startServer: func(answerServerLayout) error { return errors.New("unexpected server start") },
+			dialTimeout: dialTimeout,
+			respawnWait: 50 * time.Millisecond,
+		}, strings.NewReader(""), &out, answerServerRequest{Repo: t.TempDir(), CorpusDir: t.TempDir(), K: 5, NoBuild: true})
+		elapsed := time.Since(start)
+
+		if err == nil {
+			t.Fatal("expected handshake timeout error from silent listener, got nil")
+		}
+		if ctx.Err() != nil {
+			t.Fatalf("client hung until outer context expired (%v): %v", elapsed, err)
+		}
+		if !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("handshake err=%v, want os.ErrDeadlineExceeded", err)
+		}
+		if elapsed > dialTimeout+400*time.Millisecond {
+			t.Fatalf("handshake timeout took %v, want <= %v", elapsed, dialTimeout+400*time.Millisecond)
+		}
+	})
+
+	t.Run("relay clears read deadline after ready frame", func(t *testing.T) {
+		repo, corpusDir, ids := seedAnswerServerFixture(t)
+		layout := testAnswerServerLayout(t)
+		id := answerBinaryIdentity{Path: "/test/ccx", Size: 1, MtimeNs: 1}
+
+		srvCtx, srvCancel := context.WithCancel(t.Context())
+		listening := make(chan struct{})
+		srvErr := make(chan error, 1)
+		go func() {
+			srvErr <- runAnswerServer(srvCtx, answerServerConfig{
+				layout:   layout,
+				identity: func() (answerBinaryIdentity, error) { return id, nil },
+				searchNoBld: func(ctx context.Context, _ index.OwnedAnswerCorpus, _, _ string, _ []string, _ int) ([]string, error) {
+					timer := time.NewTimer(450 * time.Millisecond)
+					defer timer.Stop()
+					select {
+					case <-timer.C:
+						return []string{model.EntityID(ids[0]).Short()}, nil
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					}
+				},
+				lockWait:    answerServerLockWait,
+				embedIdle:   time.Hour,
+				idleExit:    time.Hour,
+				onListening: func() { close(listening) },
+			})
+		}()
+		select {
+		case <-listening:
+		case err := <-srvErr:
+			srvCancel()
+			t.Fatalf("server failed: %v", err)
+		}
+		defer func() {
+			srvCancel()
+			if err := <-srvErr; err != nil {
+				t.Errorf("server exit=%v", err)
+			}
+		}()
+
+		var out bytes.Buffer
+		req := answerServerRequest{Repo: repo, Labels: []string{"scope:durable"}, CorpusDir: corpusDir, K: 5, NoBuild: true}
+		err := runAnswerMatchClient(t.Context(), answerClientConfig{
+			layout:      layout,
+			identity:    func() (answerBinaryIdentity, error) { return id, nil },
+			startServer: func(answerServerLayout) error { return errors.New("unexpected restart") },
+			dialTimeout: 300 * time.Millisecond,
+			respawnWait: 50 * time.Millisecond,
+		}, strings.NewReader(queryFrameLine(t, "deploy freeze", nil)), &out, req)
+		if err != nil {
+			t.Fatalf("slow search after ready frame failed: %v", err)
+		}
+		res := decodeMatchAnswersOutput(t, &out)
+		if len(res.Answers) != 1 || res.Answers[0].ID != ids[0] {
+			t.Fatalf("answers=%+v want [%s]", res.Answers, ids[0])
+		}
+	})
 }

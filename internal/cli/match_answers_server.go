@@ -609,6 +609,14 @@ func runAnswerMatchClient(ctx context.Context, cfg answerClientConfig, input io.
 			continue
 		}
 
+		if err := c.SetReadDeadline(deadline); err != nil {
+			stopClose()
+			_ = c.Close()
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
+			return fmt.Errorf("match-answers: set handshake read deadline: %w", err)
+		}
 		reader := bufio.NewReader(c)
 		line, readErr := reader.ReadBytes('\n')
 		if readErr != nil && len(line) == 0 {
@@ -617,7 +625,7 @@ func runAnswerMatchClient(ctx context.Context, cfg answerClientConfig, input io.
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if time.Now().After(deadline) {
+			if errors.Is(readErr, os.ErrDeadlineExceeded) || !time.Now().Before(deadline) {
 				return fmt.Errorf("match-answers: read handshake: %w", readErr)
 			}
 			if lastSpawn.IsZero() || time.Since(lastSpawn) >= cfg.respawnWait {
@@ -671,6 +679,13 @@ func runAnswerMatchClient(ctx context.Context, cfg answerClientConfig, input io.
 	}
 	defer stopConnClose()
 	defer func() { _ = conn.Close() }()
+
+	if err := conn.SetReadDeadline(time.Time{}); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		return fmt.Errorf("match-answers: clear handshake read deadline: %w", err)
+	}
 
 	if _, err := output.Write(firstLine); err != nil {
 		return err
