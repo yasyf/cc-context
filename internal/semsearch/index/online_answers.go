@@ -195,11 +195,16 @@ func HasOnlineAnswers(root string) (bool, error) {
 
 // SyncOnlineAnswers updates the online answer SQLite store in place to match corpus.
 func SyncOnlineAnswers(ctx context.Context, emb Embedder, corpus OwnedAnswerCorpus, root string, chunker Chunker, model string) error {
+	return SyncOnlineAnswersCapped(ctx, emb, corpus, root, chunker, model, -1)
+}
+
+// SyncOnlineAnswersCapped updates the online answer SQLite store in place when the delta is within maxInlineDelta (or always when negative).
+func SyncOnlineAnswersCapped(ctx context.Context, emb Embedder, corpus OwnedAnswerCorpus, root string, chunker Chunker, model string, maxInlineDelta int) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	path := onlineAnswerPath(root, corpus.Filter, model, chunker, emb.Dims())
-	store, err := openAndSyncOnlineAnswers(ctx, emb, corpus, path, chunker, -1)
+	store, err := openAndSyncOnlineAnswers(ctx, emb, corpus, path, chunker, maxInlineDelta)
 	if err != nil || store == nil {
 		return err
 	}

@@ -209,3 +209,66 @@ func TestMatchAnswersNoBuild(t *testing.T) {
 		t.Fatalf("other-filter over-cap MatchAnswersNoBuild = (%v, %v), want (nil, nil)", got, err)
 	}
 }
+
+func TestMatchAnswersSyncsEmptyAndBlankSessions(t *testing.T) {
+	source := matchAnswerTexts{}
+	docs := make([]index.OwnedAnswerDocument, 0, MaxNoBuildSyncDelta)
+	for i := range MaxNoBuildSyncDelta {
+		docs = append(docs, makeMatchAnswerDoc(source, fmt.Sprintf("init%03d", i), fmt.Sprintf("# Answer %d\n\nalpha beta", i)))
+	}
+	corpus := index.OwnedAnswerCorpus{Binding: "empty-sync", Generation: "gen-1", Documents: docs, Source: source}
+	root := t.TempDir()
+	if err := SyncOwnedAnswers(t.Context(), &matchAnswerEmbedder{}, corpus, root); err != nil {
+		t.Fatal(err)
+	}
+
+	empty := index.OwnedAnswerCorpus{Binding: "empty-sync", Generation: "gen-2", Source: source}
+	got, err := MatchAnswersNoBuild(t.Context(), failOnEncodeEmbedder{}, empty, root, "alpha", nil, 5)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("empty MatchAnswersNoBuild = (%v, %v), want (nil, nil)", got, err)
+	}
+
+	one := index.OwnedAnswerCorpus{
+		Binding:    "empty-sync",
+		Generation: "gen-3",
+		Documents:  []index.OwnedAnswerDocument{makeMatchAnswerDoc(source, "fresh01", "# Fresh\n\nalpha fresh_only")},
+		Source:     source,
+	}
+	got, err = MatchAnswersNoBuild(t.Context(), &matchAnswerEmbedder{}, one, root, "fresh_only", nil, 5)
+	if err != nil || !reflect.DeepEqual(got, []string{"fresh01"}) {
+		t.Fatalf("post-empty add MatchAnswersNoBuild = (%v, %v), want [fresh01]", got, err)
+	}
+
+	two := index.OwnedAnswerCorpus{
+		Binding:    "empty-sync",
+		Generation: "gen-4",
+		Documents:  append(slices.Clone(one.Documents), makeMatchAnswerDoc(source, "fresh02", "# Second\n\nalpha second_only")),
+		Source:     source,
+	}
+	allExcludedEmb := &matchAnswerEmbedder{}
+	got, err = MatchAnswersNoBuild(t.Context(), allExcludedEmb, two, root, "second_only", []string{"fresh01", "fresh02"}, 5)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("all-excluded MatchAnswersNoBuild = (%v, %v), want (nil, nil)", got, err)
+	}
+	if len(allExcludedEmb.texts) != 1 {
+		t.Fatalf("all-excluded encoded %d texts (%q), want only 1 added doc", len(allExcludedEmb.texts), allExcludedEmb.texts)
+	}
+
+	blankEmb := &matchAnswerEmbedder{}
+	got, err = MatchAnswersNoBuild(t.Context(), blankEmb, one, root, "   ", nil, 5)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("blank query MatchAnswersNoBuild = (%v, %v), want (nil, nil)", got, err)
+	}
+	if len(blankEmb.texts) != 0 {
+		t.Fatalf("blank delete encoded %q, want nothing", blankEmb.texts)
+	}
+
+	verifyEmb := &matchAnswerEmbedder{}
+	got, err = MatchAnswersNoBuild(t.Context(), verifyEmb, one, root, "alpha", nil, 5)
+	if err != nil || !reflect.DeepEqual(got, []string{"fresh01"}) {
+		t.Fatalf("post-blank MatchAnswersNoBuild = (%v, %v), want [fresh01]", got, err)
+	}
+	if !slices.Equal(verifyEmb.texts, []string{"alpha"}) {
+		t.Fatalf("post-blank encoded %q, want only query", verifyEmb.texts)
+	}
+}

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"slices"
-	"strings"
 	"unicode/utf8"
 
 	"github.com/spf13/cobra"
@@ -184,32 +183,20 @@ func answerMatchSession(ctx context.Context, input io.Reader, output io.Writer, 
 	if request.Type != "query" || request.Query == nil {
 		return fmt.Errorf("match-answers requires a query frame")
 	}
-	excluded := map[string]bool{}
-	for _, id := range request.Exclude {
-		excluded[id] = true
-	}
 	corpus := ownedAnswerCorpusFromCut(cut, filter)
-	candidate := false
-	for _, record := range cut.Records {
-		if !excluded[record.ShortID] {
-			candidate = true
-			break
-		}
-	}
-	result := answerMatchResult{Type: "result", Answers: []answerMatchAnswer{}}
-	if !candidate || strings.TrimSpace(*request.Query) == "" {
-		return encoder.Encode(result)
-	}
 	ids, err := search(ctx, corpus, filter.CacheDir, *request.Query, request.Exclude, k)
 	if err != nil {
 		return err
 	}
-	answers, err := cut.Pick(ctx, ids)
-	if err != nil {
-		return err
-	}
-	for _, answer := range answers {
-		result.Answers = append(result.Answers, answerMatchAnswer{ID: string(answer.ID), Title: answer.Title, Body: answer.Body})
+	result := answerMatchResult{Type: "result", Answers: []answerMatchAnswer{}}
+	if len(ids) > 0 {
+		answers, err := cut.Pick(ctx, ids)
+		if err != nil {
+			return err
+		}
+		for _, answer := range answers {
+			result.Answers = append(result.Answers, answerMatchAnswer{ID: string(answer.ID), Title: answer.Title, Body: answer.Body})
+		}
 	}
 	return encoder.Encode(result)
 }
@@ -230,6 +217,12 @@ func buildAnswerMatch(ctx context.Context, corpus index.OwnedAnswerCorpus, root 
 }
 
 func rankAnswerMatch(ctx context.Context, corpus index.OwnedAnswerCorpus, root, query string, excluded []string, k int) (ids []string, err error) {
+	if len(corpus.Documents) == 0 {
+		has, err := index.HasOnlineAnswers(root)
+		if err != nil || !has {
+			return nil, err
+		}
+	}
 	emb, err := embed.New(ctx, embed.CodePin)
 	if err != nil {
 		return nil, err
@@ -239,7 +232,7 @@ func rankAnswerMatch(ctx context.Context, corpus index.OwnedAnswerCorpus, root, 
 }
 
 func rankAnswerMatchNoBuild(ctx context.Context, corpus index.OwnedAnswerCorpus, root, query string, excluded []string, k int) (ids []string, err error) {
-	if len(corpus.Documents) > engine.MaxNoBuildSyncDelta {
+	if len(corpus.Documents) == 0 || len(corpus.Documents) > engine.MaxNoBuildSyncDelta {
 		has, err := index.HasOnlineAnswers(root)
 		if err != nil || !has {
 			return nil, err
