@@ -41,7 +41,7 @@ func ghReadEnv(ctx context.Context, dir render.Dir, margin time.Duration) ([]str
 
 // ghRepoReadEnv is ghReadEnv for the repository named nameWithOwner, or for
 // dir's checkout when it is "".
-func ghRepoReadEnv(ctx context.Context, dir render.Dir, nameWithOwner string, margin time.Duration) ([]string, time.Time, error) {
+var ghRepoReadEnv = func(ctx context.Context, dir render.Dir, nameWithOwner string, margin time.Duration) ([]string, time.Time, error) {
 	api := reviewsAPI()
 	if ok, err := api.AppConfigured(ctx); err != nil || !ok {
 		return nil, time.Time{}, err

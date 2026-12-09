@@ -225,6 +225,7 @@ func runVcsGh(cmd *cobra.Command, argv []string, maxAge time.Duration) (err erro
 		}
 	}
 	live := watches || interactive
+	margin := ghReadMargin(watches)
 	args := argv
 	spilled := false
 	for {
@@ -232,7 +233,7 @@ func runVcsGh(cmd *cobra.Command, argv []string, maxAge time.Duration) (err erro
 		var expires time.Time
 		var err error
 		if !userToken {
-			env, expires, err = ghRepoReadEnv(ctx, render.Dir(dir), scope, ghapi.AppWatchMargin)
+			env, expires, err = ghRepoReadEnv(ctx, render.Dir(dir), scope, margin)
 		}
 		if err != nil && !errors.Is(err, vcs.ErrNoGitHub) {
 			ghNoteLedgerError(cmd, err)
@@ -318,6 +319,9 @@ func runVcsGh(cmd *cobra.Command, argv []string, maxAge time.Duration) (err erro
 				userToken = true
 				continue
 			}
+			if err != nil && !expires.IsZero() && !time.Now().Before(expires) && ctx.Err() == nil {
+				continue
+			}
 			if err == nil && cacheable && stdout.Len() <= ghCacheMaxAnswer {
 				ghNoteLedgerError(cmd, ghStore(key, stdout.Bytes(), started))
 			}
@@ -325,6 +329,7 @@ func runVcsGh(cmd *cobra.Command, argv []string, maxAge time.Duration) (err erro
 			if _, werr := out.Write(stdout.Bytes()); werr != nil {
 				return werr
 			}
+			return ghExit(err)
 		}
 		if err == nil || expires.IsZero() || time.Now().Before(expires) || ctx.Err() != nil {
 			return ghExit(err)
@@ -536,6 +541,18 @@ func (p *ghPlainWriter) Close() error {
 // control byte the sniff alone calls binary.
 func ghBinary(head []byte) bool {
 	return !strings.HasPrefix(http.DetectContentType(ansiRE.ReplaceAll(head, nil)), "text/")
+}
+
+// ghReadMargin is the life an app token must have left before a read takes
+// it. A watch keeps its token for as long as it runs, so it needs
+// AppWatchMargin; a read that fails past its token's expiry runs again on a
+// fresh one, so AppRefreshMargin is enough. A token another machine pushed
+// then serves reads for its whole hour rather than its first few minutes.
+func ghReadMargin(watches bool) time.Duration {
+	if watches {
+		return ghapi.AppWatchMargin
+	}
+	return ghapi.AppRefreshMargin
 }
 
 // ghOtherIdentity reports whether this read may not run as the signed-in gh
