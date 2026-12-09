@@ -216,24 +216,33 @@ echo out
 
 func TestRunVcsGhRefusesAMerge(t *testing.T) {
 	t.Parallel()
-	for _, argv := range [][]string{
-		{"pr", "merge", "12", "--squash", "--admin"},
-		{"api", "-X", "PUT", "repos/o/r/pulls/1/merge", "-f", "merge_method=merge"},
-		{"api", "-X", "PUT", "/repos/o/r/branches/dev/protection", "--input", "rule.json"},
-		{"api", "-X", "POST", "repos/o/r/rulesets", "--input", "ruleset.json"},
-		{"api", "-X", "PATCH", "orgs/o/rulesets/9", "-f", "enforcement=disabled"},
-		{"api", "graphql", "-f", "query=mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }"},
-		{"api", "graphql", "-f", "query=mutation { updateBranchProtectionRule(input: {}) { clientMutationId } }"},
-		{"api", "graphql", "-f", "query=# a comment\nmutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }"},
-		{"api", "/graphql", "-f", "query=mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }"},
-		{"api", "https://api.github.com/graphql", "-f", "query=mutation { enablePullRequestAutoMerge(input: {}) { clientMutationId } }"},
-		{"api", "graphql", "-f", "query=mutation { enqueuePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }"},
-		{"api", "graphql", "-f", "query=mutation { mergeBranch(input: {repositoryId: \"x\", base: \"main\", head: \"b\"}) { clientMutationId } }"},
-		{"api", "-X", "POST", "repos/o/r/merges", "-f", "base=main", "-f", "head=b"},
+	const (
+		merge   = "merge with ccx vcs merge <pr> --match-head-commit <sha>, which the merge hooks gate"
+		prMerge = merge + ", or run gh pr merge through a gh shim that sets CCX_GH_RUN_GUARDED=1"
+		rule    = "write a ruleset or branch protection with plain gh, where the merge hooks gate it"
+	)
+	for _, tt := range []struct {
+		argv   []string
+		advice string
+	}{
+		{[]string{"pr", "merge", "12", "--squash", "--admin"}, prMerge},
+		{[]string{"api", "-X", "PUT", "repos/o/r/pulls/1/merge", "-f", "merge_method=merge"}, merge},
+		{[]string{"api", "-X", "PUT", "/repos/o/r/branches/dev/protection", "--input", "rule.json"}, rule},
+		{[]string{"api", "-X", "POST", "repos/o/r/rulesets", "--input", "ruleset.json"}, rule},
+		{[]string{"api", "-X", "PATCH", "orgs/o/rulesets/9", "-f", "enforcement=disabled"}, rule},
+		{[]string{"api", "graphql", "-f", "query=mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }"}, merge},
+		{[]string{"api", "graphql", "-f", "query=mutation { updateBranchProtectionRule(input: {}) { clientMutationId } }"}, rule},
+		{[]string{"api", "graphql", "-f", "query=# a comment\nmutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }"}, merge},
+		{[]string{"api", "/graphql", "-f", "query=mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }"}, merge},
+		{[]string{"api", "https://api.github.com/graphql", "-f", "query=mutation { enablePullRequestAutoMerge(input: {}) { clientMutationId } }"}, merge},
+		{[]string{"api", "graphql", "-f", "query=mutation { enqueuePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }"}, merge},
+		{[]string{"api", "graphql", "-f", "query=mutation { mergeBranch(input: {repositoryId: \"x\", base: \"main\", head: \"b\"}) { clientMutationId } }"}, merge},
+		{[]string{"api", "graphql", "-F", "query=@" + filepath.Join(t.TempDir(), "missing.graphql")}, merge},
+		{[]string{"api", "-X", "POST", "repos/o/r/merges", "-f", "base=main", "-f", "head=b"}, merge},
 	} {
-		err := runVcsGh(&cobra.Command{}, argv, time.Minute)
-		if err == nil || !strings.HasSuffix(err.Error(), ": "+ghCommand(argv)) || !strings.Contains(err.Error(), "merge with gh pr merge") {
-			t.Errorf("runVcsGh(%q) = %v, want a refusal naming the plain gh command", argv, err)
+		err := runVcsGh(&cobra.Command{}, tt.argv, time.Minute)
+		if want := "vcs gh: " + tt.advice + ": " + ghCommand(tt.argv); err == nil || err.Error() != want {
+			t.Errorf("runVcsGh(%q) = %v, want %q", tt.argv, err, want)
 		}
 	}
 }

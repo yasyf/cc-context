@@ -37,6 +37,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `ccx vcs gh` refuses a merge by naming `ccx vcs merge <pr>
+  --match-head-commit <sha>`, which the merge hooks gate, and a refused
+  `gh pr merge` also names a gh shim that sets `CCX_GH_RUN_GUARDED=1`. A
+  ruleset or branch protection write names plain gh. Before, every refusal
+  said "merge with gh pr merge", so a refused `gh pr merge` on a host whose gh
+  shim sends it through ccx unguarded pointed at itself and left no way
+  forward.
 - A `ccx vcs gh` read takes the app's token until 5 minutes before it expires,
   and only a watch, which keeps its token for as long as it runs, still needs
   50 minutes left. A read that fails past its token's expiry runs again on a
