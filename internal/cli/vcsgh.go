@@ -135,8 +135,9 @@ expires a cached read that names no one repository. A
 merge (gh pr merge, a write to repos/OWNER/REPO/pulls/N/merge or /merges, or a
 GraphQL mergePullRequest, enablePullRequestAutoMerge, enqueuePullRequest, or
 mergeBranch), and a write to a ruleset or
-branch protection, is refused before it runs: those stay on plain gh, where
-the merge hooks gate them. CCX_GH_RUN_GUARDED=1 runs them instead, for a local
+branch protection, is refused before it runs. The refusal names ccx vcs merge
+for a merge and plain gh for a ruleset or branch protection write, since the
+merge hooks gate both. CCX_GH_RUN_GUARDED=1 runs them instead, for a local
 shim that puts this gateway behind the name gh, so the hooks still read
 gh pr merge on the command line. CCX_GH names the real gh for such a machine.
 Every argument from the gh command on passes to gh, so a gh flag needs no --
@@ -185,8 +186,10 @@ func runVcsGh(cmd *cobra.Command, argv []string, maxAge time.Duration) (err erro
 		return err
 	}
 	reads := ghReads(argv, stdin)
-	if !reads && ghGuarded(argv, stdin) && os.Getenv(ghRunGuardedEnv) == "" {
-		return fmt.Errorf("vcs gh: merge with gh pr merge; the merge hooks gate that form: %s", ghCommand(argv))
+	if !reads && os.Getenv(ghRunGuardedEnv) == "" {
+		if advice := ghGuardAdvice(argv, stdin); advice != "" {
+			return fmt.Errorf("vcs gh: %s: %s", advice, ghCommand(argv))
+		}
 	}
 	out := cmd.OutOrStdout()
 	if !ghTerminal(out) && ghGuardsEscapes(argv) {
@@ -597,23 +600,43 @@ func ghGraphQLRefused(stdout []byte, kind string) bool {
 }
 
 var (
-	ghGuardedEndpoint = regexp.MustCompile(`(^|/)repos/[^/]+/[^/]+/(pulls/[^/]+/merge|merges|rulesets|branches/.+/protection)(/|$|\?)|(^|/)orgs/[^/]+/rulesets`)
-	ghGuardedMutation = regexp.MustCompile(`(?i)\b(mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest|mergeBranch|\w*Ruleset|\w*BranchProtectionRule)\b`)
+	ghMergeEndpoint = regexp.MustCompile(`(^|/)repos/[^/]+/[^/]+/(pulls/[^/]+/merge|merges)(/|$|\?)`)
+	ghRuleEndpoint  = regexp.MustCompile(`(^|/)repos/[^/]+/[^/]+/(rulesets|branches/.+/protection)(/|$|\?)|(^|/)orgs/[^/]+/rulesets`)
+	ghMergeMutation = regexp.MustCompile(`(?i)\b(mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest|mergeBranch)\b`)
+	ghRuleMutation  = regexp.MustCompile(`(?i)\b(\w*Ruleset|\w*BranchProtectionRule)\b`)
 )
 
-func ghGuarded(argv []string, stdin []byte) bool {
+const (
+	ghMergeAdvice = "merge with ccx vcs merge <pr> --match-head-commit <sha>, which the merge hooks gate"
+	ghRuleAdvice  = "write a ruleset or branch protection with plain gh, where the merge hooks gate it"
+)
+
+func ghGuardAdvice(argv []string, stdin []byte) string {
 	switch {
 	case len(argv) > 1 && argv[0] == "pr" && argv[1] == "merge":
-		return true
+		return ghMergeAdvice + ", or run gh pr merge through a gh shim that sets " + ghRunGuardedEnv + "=1"
 	case argv[0] != "api":
-		return false
+		return ""
 	}
 	_, endpoint := ghAPIRequest(argv[1:])
 	if ghapi.Resource(endpoint) != ghapi.ResourceGraphQL {
-		return ghGuardedEndpoint.MatchString(endpoint)
+		return ghWriteAdvice(endpoint, ghMergeEndpoint, ghRuleEndpoint)
 	}
 	query, ok := ghGraphQLQuery(argv[1:], stdin)
-	return !ok || ghGuardedMutation.MatchString(query)
+	if !ok {
+		return ghMergeAdvice
+	}
+	return ghWriteAdvice(query, ghMergeMutation, ghRuleMutation)
+}
+
+func ghWriteAdvice(target string, merge, rule *regexp.Regexp) string {
+	switch {
+	case merge.MatchString(target):
+		return ghMergeAdvice
+	case rule.MatchString(target):
+		return ghRuleAdvice
+	}
+	return ""
 }
 
 func ghCacheable(argv []string, stdin []byte, scope string) bool {
