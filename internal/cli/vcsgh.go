@@ -225,6 +225,7 @@ func runVcsGh(cmd *cobra.Command, argv []string, maxAge time.Duration) (err erro
 		}
 	}
 	live := watches || interactive
+	margin := ghReadMargin(watches)
 	args := argv
 	spilled := false
 	for {
@@ -232,7 +233,7 @@ func runVcsGh(cmd *cobra.Command, argv []string, maxAge time.Duration) (err erro
 		var expires time.Time
 		var err error
 		if !userToken {
-			env, expires, err = ghRepoReadEnv(ctx, render.Dir(dir), scope, ghapi.AppWatchMargin)
+			env, expires, err = ghRepoReadEnv(ctx, render.Dir(dir), scope, margin)
 		}
 		if err != nil && !errors.Is(err, vcs.ErrNoGitHub) {
 			ghNoteLedgerError(cmd, err)
@@ -540,6 +541,19 @@ func ghBinary(head []byte) bool {
 
 // ghOtherIdentity reports whether this read may not run as the signed-in gh
 // user, so its answer must not reach, or come from, the shared cache.
+// ghReadMargin is the life an app token must have left before a read takes
+// it. A watch keeps its token for as long as it runs, so it needs
+// AppWatchMargin; any other read is one short gh call, and one that fails past
+// its token's expiry runs again on a fresh token, so AppRefreshMargin is
+// enough. A token another machine pushed then serves reads for its whole hour
+// rather than its first few minutes.
+func ghReadMargin(watches bool) time.Duration {
+	if watches {
+		return ghapi.AppWatchMargin
+	}
+	return ghapi.AppRefreshMargin
+}
+
 func ghOtherIdentity(ctx context.Context) bool {
 	return ghapi.UserTokenPinned(ctx) || render.Getenv(ctx, "GH_HOST") != ""
 }

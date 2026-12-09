@@ -37,6 +37,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A `ccx vcs gh` read takes the app's token until 5 minutes before it expires,
+  and only a watch, which keeps its token for as long as it runs, still needs
+  50 minutes left. A read that fails past its token's expiry already ran again
+  on a fresh one. Before, every read needed 50 minutes, so a token a launcher
+  pushed once through `CCX_GITHUB_APP_TOKEN_FILE`, which has 55 to 60 minutes
+  left, served reads for its first 5 to 10 minutes, and every read after that
+  ran on the user's token, whose 5,000-request core quota every worker of
+  that launcher shares, so parallel workers listing Actions runs and jobs hit
+  ccx's floor and stalled until its reset while the app's 15,000 sat unused.
 - `ccx code search` and `ccx code match-answers` no longer count a
   plain-language query's stop words, such as "of", "after" and "a", as word
   matches, so a chunk that matches by meaning alone can outrank one that only

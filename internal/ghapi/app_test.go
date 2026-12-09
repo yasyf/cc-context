@@ -686,6 +686,24 @@ func TestAPushedTokenNearExpiryOrMissingLeavesReadsOnTheUser(t *testing.T) {
 	}
 }
 
+func TestAPushedTokenServesAReadUntilItsRefreshMarginButAWatchOnlyPastTheWatchMargin(t *testing.T) {
+	t.Parallel()
+	_, ts := newFakeGitHub(t)
+	path := writePushedToken(t, PushedToken{App: "vulcan", Account: "o", Installation: 7, appToken: appToken{Token: "pushed", ExpiresAt: time.Now().Add(30 * time.Minute)}})
+	ctx := render.WithEnv(context.Background(), "GH_TOKEN=user-token", AppTokenFileEnv+"="+path)
+	c := testClient(ts.URL, fixedToken("user-token"))
+	c.apps = defaultAppLoader(ts.URL)
+
+	read, _, err := c.ForRepo("o/r").AppToken(ctx, AppRefreshMargin)
+	if err != nil || read != "pushed" {
+		t.Errorf("AppToken(refresh margin) = %q, %v, want the pushed token with 30 minutes left", read, err)
+	}
+	watch, _, err := c.ForRepo("o/r").AppToken(ctx, AppWatchMargin)
+	if err != nil || watch != "" {
+		t.Errorf("AppToken(watch margin) = %q, %v, want none: 30 minutes is under the watch margin", watch, err)
+	}
+}
+
 func TestARateLimitedAppQueryRunsAgainOnTheUsersPool(t *testing.T) {
 	t.Parallel()
 	f, ts := newFakeGitHub(t)

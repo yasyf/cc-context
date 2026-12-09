@@ -893,3 +893,12 @@ func TestGhFloorWatchInterval(t *testing.T) {
 		}
 	}
 }
+
+func TestGhReadMarginHoldsOnlyAWatchToTheWatchMargin(t *testing.T) {
+	if got := ghReadMargin(true); got != ghapi.AppWatchMargin {
+		t.Errorf("ghReadMargin(watch) = %v, want %v", got, ghapi.AppWatchMargin)
+	}
+	if got := ghReadMargin(false); got != ghapi.AppRefreshMargin {
+		t.Errorf("ghReadMargin(read) = %v, want %v: a plain read on a pushed token must not fall back to the user after its first minutes", got, ghapi.AppRefreshMargin)
+	}
+}

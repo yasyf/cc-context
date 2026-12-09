@@ -94,9 +94,11 @@ this command fails for those five minutes too, naming the failure.
 With --json it prints, on one line, the token with its app, account,
 installation, expiry, and permissions: the file another machine's ccx reads
 through when CCX_GITHUB_APP_TOKEN_FILE names it, in place of minting its own.
-That token has at least 55 minutes left, so a pusher that renews the file every
-few minutes keeps it over the 50 minutes a watch takes. It covers every
-repository of the account the installation reaches.
+That token has at least 55 minutes left. A read through the file takes it
+until 5 minutes before it expires, so a pusher that renews the file before
+then keeps every read on the app; a watch takes it only while 50 minutes are
+left, so only a pusher renewing it every few minutes keeps watches there too.
+It covers every repository of the account the installation reaches.
 
 With no repository named, reads the current checkout's.`,
 		Args: cobra.MaximumNArgs(1),
