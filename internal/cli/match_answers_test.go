@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -203,7 +204,10 @@ func TestAnswerMatchNonPositiveKReachesSource(t *testing.T) {
 			repo, root := t.TempDir(), t.TempDir()
 			filter := notes.AnswerCorpusFilter{Program: "p", CacheDir: root}
 			want := runAnswerMatch(t.Context(), strings.NewReader(""), &direct, repo, filter, k)
-			cmd := newMatchAnswersCmd()
+			runSession := func(ctx context.Context, input io.Reader, out io.Writer, r string, f notes.AnswerCorpusFilter, limit int, noBuild bool) error {
+				return runAnswerSessionOnTestServer(ctx, t, testAnswerEmbedder{}, input, out, r, f, limit, noBuild)
+			}
+			cmd := newMatchAnswersCmdWith(runSession, buildAnswerMatch)
 			cmd.SetIn(strings.NewReader(""))
 			cmd.SetOut(&output)
 			cmd.SetErr(&output)
@@ -252,16 +256,13 @@ func decodeMatchAnswersOutput(t *testing.T, output *bytes.Buffer) answerMatchRes
 
 func runMatchAnswersCmdTest(t *testing.T, emb index.Embedder, query string, args ...string) (answerMatchResult, string, error) {
 	t.Helper()
-	search := func(ctx context.Context, corpus index.OwnedAnswerCorpus, root, q string, excluded []string, k int) ([]string, error) {
-		return engine.MatchAnswers(ctx, emb, corpus, root, q, excluded, k)
-	}
-	searchNoBuild := func(ctx context.Context, corpus index.OwnedAnswerCorpus, root, q string, excluded []string, k int) ([]string, error) {
-		return engine.MatchAnswersNoBuild(ctx, emb, corpus, root, q, excluded, k)
+	runSession := func(ctx context.Context, input io.Reader, output io.Writer, repo string, filter notes.AnswerCorpusFilter, k int, noBuild bool) error {
+		return runAnswerSessionOnTestServer(ctx, t, emb, input, output, repo, filter, k, noBuild)
 	}
 	build := func(ctx context.Context, corpus index.OwnedAnswerCorpus, root string) error {
 		return engine.SyncOwnedAnswers(ctx, emb, corpus, root)
 	}
-	cmd := newMatchAnswersCmdWith(search, searchNoBuild, build)
+	cmd := newMatchAnswersCmdWith(runSession, build)
 	var stdout, stderr bytes.Buffer
 	input := ""
 	if query != "" {

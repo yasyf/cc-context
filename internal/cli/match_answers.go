@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"slices"
 	"unicode/utf8"
 
@@ -39,13 +40,14 @@ type (
 	answerMatchSearcher func(context.Context, index.OwnedAnswerCorpus, string, string, []string, int) ([]string, error)
 	answerMatchBuilder  func(context.Context, index.OwnedAnswerCorpus, string) error
 	answerHydrator      func(context.Context, []string) ([]answerMatchAnswer, error)
+	answerSessionRunner func(context.Context, io.Reader, io.Writer, string, notes.AnswerCorpusFilter, int, bool) error
 )
 
 func newMatchAnswersCmd() *cobra.Command {
-	return newMatchAnswersCmdWith(rankAnswerMatch, rankAnswerMatchNoBuild, buildAnswerMatch)
+	return newMatchAnswersCmdWith(runAnswerMatchViaServer, buildAnswerMatch)
 }
 
-func newMatchAnswersCmdWith(search, searchNoBuild answerMatchSearcher, build answerMatchBuilder) *cobra.Command {
+func newMatchAnswersCmdWith(runSession answerSessionRunner, build answerMatchBuilder) *cobra.Command {
 	var repo, program, branch, directory string
 	var labels []string
 	var k int
@@ -64,15 +66,22 @@ func newMatchAnswersCmdWith(search, searchNoBuild answerMatchSearcher, build ans
 			if !session && !buildOnly {
 				return fmt.Errorf("match-answers requires --json-session or --build-only")
 			}
-			filter := notes.AnswerCorpusFilter{Program: program, Branch: branch, Labels: labels, CacheDir: directory}
+			absRepo, err := filepath.Abs(repo)
+			if err != nil {
+				return err
+			}
+			absDir, err := filepath.Abs(directory)
+			if err != nil {
+				return err
+			}
+			filter := notes.AnswerCorpusFilter{Program: program, Branch: branch, Labels: labels, CacheDir: absDir}
+			if err := validateAnswerCorpusFilter(filter); err != nil {
+				return err
+			}
 			if buildOnly {
-				return runAnswerBuildWith(cmd.Context(), repo, filter, build)
+				return runAnswerBuildWith(cmd.Context(), absRepo, filter, build)
 			}
-			rank := search
-			if noBuild {
-				rank = searchNoBuild
-			}
-			return runAnswerMatchWith(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout(), repo, filter, k, rank)
+			return runSession(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout(), absRepo, filter, k, noBuild)
 		},
 	}
 	cmd.Flags().StringVar(&repo, "repo", "", "source repository")
@@ -87,6 +96,7 @@ func newMatchAnswersCmdWith(search, searchNoBuild answerMatchSearcher, build ans
 	for _, name := range []string{"repo", "corpus-dir"} {
 		_ = cmd.MarkFlagRequired(name)
 	}
+	cmd.AddCommand(newMatchAnswersServeCmd())
 	return cmd
 }
 
@@ -243,19 +253,4 @@ func rankAnswerMatch(ctx context.Context, corpus index.OwnedAnswerCorpus, root, 
 	}
 	defer func() { err = errors.Join(err, emb.Close(ctx)) }()
 	return engine.MatchAnswers(ctx, emb, corpus, root, query, excluded, k)
-}
-
-func rankAnswerMatchNoBuild(ctx context.Context, corpus index.OwnedAnswerCorpus, root, query string, excluded []string, k int) (ids []string, err error) {
-	if len(corpus.Documents) == 0 || len(corpus.Documents) > engine.MaxNoBuildSyncDelta {
-		has, err := index.HasOnlineAnswers(root)
-		if err != nil || !has {
-			return nil, err
-		}
-	}
-	emb, err := embed.New(ctx, embed.CodePin)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { err = errors.Join(err, emb.Close(ctx)) }()
-	return engine.MatchAnswersNoBuild(ctx, emb, corpus, root, query, excluded, k)
 }

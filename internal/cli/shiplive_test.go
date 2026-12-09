@@ -50,6 +50,9 @@ func TestMain(m *testing.M) {
 	cleanupServeDefault = func(context.Context) error {
 		panic("cli: the cleanup daemon was served from a test")
 	}
+	answerServerLayoutDefault = func() answerServerLayout {
+		panic("cli: the answer server layout was reached on a test without an override")
+	}
 	reviewsAPI = func() *ghapi.Client { return ghapi.New("http://127.0.0.1:1") }
 	shipPRCache = func(context.Context, string) (func(context.Context, prstate.Want) (prstate.State, error), error) {
 		return func(context.Context, prstate.Want) (prstate.State, error) { return prstate.State{}, nil }, nil
@@ -64,6 +67,10 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 		os.Exit(0)
+	}
+	answerServe := os.Getenv("CCX_TEST_ANSWER_SERVER_DIR") != "" && len(os.Args) == 4 && os.Args[1] == "code" && os.Args[2] == "match-answers" && os.Args[3] == "serve"
+	if answerServe {
+		os.Exit(runTestAnswerServeChild())
 	}
 	// A test that drives ccx without a fixture context resolves the process
 	// working directory, which under `go test` is this package inside cc-context's
