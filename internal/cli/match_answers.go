@@ -41,14 +41,14 @@ type (
 )
 
 func newMatchAnswersCmd() *cobra.Command {
-	return newMatchAnswersCmdWith(rankAnswerMatch, buildAnswerMatch)
+	return newMatchAnswersCmdWith(rankAnswerMatch, rankAnswerMatchNoBuild, buildAnswerMatch)
 }
 
-func newMatchAnswersCmdWith(search answerMatchSearcher, build answerMatchBuilder) *cobra.Command {
+func newMatchAnswersCmdWith(search, searchNoBuild answerMatchSearcher, build answerMatchBuilder) *cobra.Command {
 	var repo, program, branch, directory string
 	var labels []string
 	var k int
-	var session, buildOnly bool
+	var session, buildOnly, noBuild bool
 	cmd := &cobra.Command{
 		Use:   "match-answers",
 		Short: "Rank canonical answers from one held source cut",
@@ -57,6 +57,9 @@ func newMatchAnswersCmdWith(search answerMatchSearcher, build answerMatchBuilder
 			if buildOnly && session {
 				return fmt.Errorf("match-answers: --build-only cannot combine with --json-session")
 			}
+			if buildOnly && noBuild {
+				return fmt.Errorf("match-answers: --no-build cannot combine with --build-only")
+			}
 			if !session && !buildOnly {
 				return fmt.Errorf("match-answers requires --json-session or --build-only")
 			}
@@ -64,7 +67,11 @@ func newMatchAnswersCmdWith(search answerMatchSearcher, build answerMatchBuilder
 			if buildOnly {
 				return runAnswerBuildWith(cmd.Context(), repo, filter, build)
 			}
-			return runAnswerMatchWith(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout(), repo, filter, k, search)
+			rank := search
+			if noBuild {
+				rank = searchNoBuild
+			}
+			return runAnswerMatchWith(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout(), repo, filter, k, rank)
 		},
 	}
 	cmd.Flags().StringVar(&repo, "repo", "", "source repository")
@@ -75,6 +82,7 @@ func newMatchAnswersCmdWith(search answerMatchSearcher, build answerMatchBuilder
 	cmd.Flags().IntVarP(&k, "k", "k", 5, "maximum ranked chunks before deduplication")
 	cmd.Flags().BoolVar(&session, "json-session", false, "exchange one ready/query/result JSON session")
 	cmd.Flags().BoolVar(&buildOnly, "build-only", false, "build and publish the answer index without starting a query session")
+	cmd.Flags().BoolVar(&noBuild, "no-build", false, "rank against the last published generation without building")
 	for _, name := range []string{"repo", "corpus-dir"} {
 		_ = cmd.MarkFlagRequired(name)
 	}
@@ -209,4 +217,17 @@ func rankAnswerMatch(ctx context.Context, corpus index.OwnedAnswerCorpus, root, 
 	}
 	defer func() { err = errors.Join(err, emb.Close(ctx)) }()
 	return engine.MatchAnswers(ctx, emb, corpus, root, query, excluded, k)
+}
+
+func rankAnswerMatchNoBuild(ctx context.Context, corpus index.OwnedAnswerCorpus, root, query string, excluded []string, k int) (ids []string, err error) {
+	published, err := index.HasPublishedOwnedAnswers(root)
+	if err != nil || !published {
+		return nil, err
+	}
+	emb, err := embed.New(ctx, embed.CodePin)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, emb.Close(ctx)) }()
+	return engine.MatchAnswersPublished(ctx, emb, corpus, root, query, excluded, k)
 }

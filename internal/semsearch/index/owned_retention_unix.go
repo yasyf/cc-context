@@ -13,19 +13,6 @@ import (
 	"github.com/yasyf/cc-context/internal/cache"
 )
 
-func ownedAnswerHistory(dir string) ([]string, error) {
-	data, err := os.ReadFile(filepath.Join(dir, "generations.json")) // #nosec G304 G703 -- fixed manifest in the configured cache's SHA-256 namespace
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var generations []string
-	err = json.Unmarshal(data, &generations)
-	return generations, err
-}
-
 func mapRetainedOwnedAnswers(ctx context.Context, path, identity, generation string, documents, dims int) (*OwnedAnswerIndex, bool, error) {
 	var idx *OwnedAnswerIndex
 	var found bool

@@ -194,6 +194,94 @@ func TestOwnedAnswersConcurrentCold(t *testing.T) {
 	}
 }
 
+func TestBuildOwnedAnswersConcurrentCold(t *testing.T) {
+	corpus, source := ownedAnswerFixture(32)
+	chunker := &ownedAnswerChunker{}
+	root := t.TempDir()
+	var group errgroup.Group
+	for range 2 {
+		group.Go(func() error {
+			return BuildOwnedAnswers(t.Context(), &countingEmbedder{}, corpus, root, chunker, "test-model")
+		})
+	}
+	if err := group.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if source.reads.Load() != 32 || chunker.calls.Load() != 32 {
+		t.Fatalf("duplicate cold build work: reads=%d chunks=%d", source.reads.Load(), chunker.calls.Load())
+	}
+	idx, found, err := LoadPublishedOwnedAnswers(t.Context(), corpus, root, chunker, "test-model", 8)
+	if err != nil || !found {
+		t.Fatalf("published generation missing after concurrent build: found=%v err=%v", found, err)
+	}
+	defer func() {
+		if err := idx.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	if idx.Generation != corpus.Generation || idx.TotalFiles != 32 {
+		t.Fatalf("published generation=%q files=%d, want %q and 32", idx.Generation, idx.TotalFiles, corpus.Generation)
+	}
+}
+
+func TestLoadPublishedOwnedAnswers(t *testing.T) {
+	corpus, source := ownedAnswerFixture(32)
+	chunker := &ownedAnswerChunker{}
+	root := t.TempDir()
+	published, err := HasPublishedOwnedAnswers(root)
+	if err != nil || published {
+		t.Fatalf("cold HasPublishedOwnedAnswers=(%v, %v), want (false, nil)", published, err)
+	}
+	idx, found, err := LoadPublishedOwnedAnswers(t.Context(), corpus, root, chunker, "test-model", 8)
+	if err != nil || found || idx != nil {
+		t.Fatalf("cold LoadPublishedOwnedAnswers=(%v, %v, %v), want (nil, false, nil)", idx, found, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "ccx")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("cold LoadPublishedOwnedAnswers created cache dir: %v", err)
+	}
+	if err := BuildOwnedAnswers(t.Context(), &countingEmbedder{}, corpus, root, chunker, "test-model"); err != nil {
+		t.Fatal(err)
+	}
+	published, err = HasPublishedOwnedAnswers(root)
+	if err != nil || !published {
+		t.Fatalf("warm HasPublishedOwnedAnswers=(%v, %v), want (true, nil)", published, err)
+	}
+	builtGeneration := corpus.Generation
+	source.reads.Store(0)
+	chunker.calls.Store(0)
+	idx, found, err = LoadPublishedOwnedAnswers(t.Context(), corpus, root, chunker, "test-model", 8)
+	if err != nil || !found {
+		t.Fatalf("warm LoadPublishedOwnedAnswers: found=%v err=%v", found, err)
+	}
+	if idx.Generation != builtGeneration || idx.TotalFiles != 32 {
+		t.Fatalf("warm generation=%q files=%d, want %q and 32", idx.Generation, idx.TotalFiles, builtGeneration)
+	}
+	if err := idx.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	corpus.Generation = "generation-B"
+	extraID := "0000099"
+	extraText := "# Extra answer\n\nadded after build"
+	source.texts[extraID] = extraText
+	corpus.Documents = append(slices.Clone(corpus.Documents), OwnedAnswerDocument{ID: extraID, Path: extraID + ".md", TextDigest: contentHash(extraText)})
+	idx, found, err = LoadPublishedOwnedAnswers(t.Context(), corpus, root, chunker, "test-model", 8)
+	if err != nil || !found {
+		t.Fatalf("stale LoadPublishedOwnedAnswers: found=%v err=%v", found, err)
+	}
+	defer func() {
+		if err := idx.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	if idx.Generation != builtGeneration || idx.TotalFiles != 32 {
+		t.Fatalf("stale generation=%q files=%d, want %q and 32", idx.Generation, idx.TotalFiles, builtGeneration)
+	}
+	if source.reads.Load() != 0 || chunker.calls.Load() != 0 {
+		t.Fatalf("LoadPublishedOwnedAnswers rebuilt: reads=%d chunks=%d", source.reads.Load(), chunker.calls.Load())
+	}
+}
+
 func TestOwnedAnswersHeldReaderAllowsGenerationAdvance(t *testing.T) {
 	corpus, _ := ownedAnswerFixture(2)
 	root := t.TempDir()

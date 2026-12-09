@@ -218,3 +218,41 @@ func TestWithLockContextCanceled(t *testing.T) {
 		t.Fatalf("holder WithLock: %v", err)
 	}
 }
+
+func TestTryWithLock(t *testing.T) {
+	dir := t.TempDir()
+
+	acquired := make(chan struct{})
+	release := make(chan struct{})
+	holder := make(chan error, 1)
+	go func() {
+		holder <- WithLock(t.Context(), dir, "tool", func() error {
+			close(acquired)
+			<-release
+			return nil
+		})
+	}()
+	<-acquired
+
+	ran := false
+	got, err := TryWithLock(t.Context(), dir, "tool", func() error {
+		ran = true
+		return nil
+	})
+	if err != nil || got || ran {
+		t.Fatalf("contended TryWithLock = (%v, %v) ran=%v, want (false, nil) ran=false", got, err, ran)
+	}
+
+	close(release)
+	if err := <-holder; err != nil {
+		t.Fatalf("holder WithLock: %v", err)
+	}
+
+	got, err = TryWithLock(t.Context(), dir, "tool", func() error {
+		ran = true
+		return nil
+	})
+	if err != nil || !got || !ran {
+		t.Fatalf("uncontended TryWithLock = (%v, %v) ran=%v, want (true, nil) ran=true", got, err, ran)
+	}
+}

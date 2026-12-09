@@ -6,11 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/yasyf/cc-notes/notes"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/yasyf/cc-context/internal/semsearch/engine"
 	"github.com/yasyf/cc-context/internal/semsearch/index"
@@ -220,10 +224,13 @@ func runMatchAnswersCmdTest(t *testing.T, emb index.Embedder, query string, args
 	search := func(ctx context.Context, corpus index.OwnedAnswerCorpus, root, q string, excluded []string, k int) ([]string, error) {
 		return engine.MatchAnswers(ctx, emb, corpus, root, q, excluded, k)
 	}
+	searchNoBuild := func(ctx context.Context, corpus index.OwnedAnswerCorpus, root, q string, excluded []string, k int) ([]string, error) {
+		return engine.MatchAnswersPublished(ctx, emb, corpus, root, q, excluded, k)
+	}
 	build := func(ctx context.Context, corpus index.OwnedAnswerCorpus, root string) error {
 		return engine.BuildOwnedAnswers(ctx, emb, corpus, root)
 	}
-	cmd := newMatchAnswersCmdWith(search, build)
+	cmd := newMatchAnswersCmdWith(search, searchNoBuild, build)
 	var stdout, stderr bytes.Buffer
 	input := ""
 	if query != "" {
@@ -361,6 +368,8 @@ func TestAnswerMatchRefusesLabelWithProgramOrBranch(t *testing.T) {
 		{name: "label with branch", args: []string{"--label", "scope:durable", "--branch", "main", "--json-session"}, wantErr: "--label cannot combine with --program or --branch"},
 		{name: "label with program build-only", args: []string{"--label", "scope:durable", "--program", "p", "--build-only"}, wantErr: "--label cannot combine with --program or --branch"},
 		{name: "build-only with json-session", args: []string{"--label", "scope:durable", "--build-only", "--json-session"}, wantErr: "--build-only cannot combine with --json-session"},
+		{name: "no-build with build-only", args: []string{"--label", "scope:durable", "--no-build", "--build-only"}, wantErr: "--no-build cannot combine with --build-only"},
+		{name: "no-build without session", args: []string{"--label", "scope:durable", "--no-build"}, wantErr: "match-answers requires --json-session or --build-only"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
@@ -432,5 +441,198 @@ func TestAnswerMatchBuildOnlyPublishesWarmIndex(t *testing.T) {
 	}
 	if len(res.Answers) != 1 || res.Answers[0].ID != string(answer.ID) {
 		t.Fatalf("warm session answers=%+v want [%s]", res.Answers, answer.ID)
+	}
+}
+
+func TestAnswerMatchNoBuildEmptyWithoutIndex(t *testing.T) {
+	t.Setenv("CC_NOTES_ACTOR", "Corpus Test <corpus@example.com>")
+	f := vcstest.Repo(t)
+	writer, err := notes.Open(f.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = writer.Close() }()
+	if _, _, err := writer.CreateAnswer(t.Context(), notes.AnswerSpec{Title: "Spend cap?", Body: "raise spend cap by 2500", Tags: []string{"scope:durable"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	root := t.TempDir()
+	buildCalled := false
+	searchCalled := false
+	encoded := 0
+	emb := testAnswerEmbedder{encode: func(texts []string) [][]float32 {
+		encoded += len(texts)
+		vectors := make([][]float32, len(texts))
+		for i := range vectors {
+			vectors[i] = []float32{1, 0}
+		}
+		return vectors
+	}}
+	cmd := newMatchAnswersCmdWith(
+		func(context.Context, index.OwnedAnswerCorpus, string, string, []string, int) ([]string, error) {
+			searchCalled = true
+			return nil, errors.New("inline build search should not be called")
+		},
+		func(ctx context.Context, corpus index.OwnedAnswerCorpus, r, q string, excluded []string, k int) ([]string, error) {
+			return engine.MatchAnswersPublished(ctx, emb, corpus, r, q, excluded, k)
+		},
+		func(context.Context, index.OwnedAnswerCorpus, string) error {
+			buildCalled = true
+			return errors.New("builder should not be called")
+		},
+	)
+	var stdout, stderr bytes.Buffer
+	query := "spend cap"
+	raw, err := json.Marshal(answerMatchQuery{Type: "query", Query: &query, Exclude: []string{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.SetIn(strings.NewReader(string(raw) + "\n"))
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&stderr)
+	cmd.SetArgs([]string{"--repo", f.Dir, "--corpus-dir", root, "--label", "scope:durable", "--json-session", "--no-build", "-k", "5"})
+	if err := cmd.ExecuteContext(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	res := decodeMatchAnswersOutput(t, &stdout)
+	if len(res.Answers) != 0 {
+		t.Fatalf("cold --no-build answers=%+v want empty", res.Answers)
+	}
+	if buildCalled || searchCalled || encoded != 0 {
+		t.Fatalf("cold --no-build invoked build=%v search=%v encoded=%d", buildCalled, searchCalled, encoded)
+	}
+	if _, err := os.Stat(filepath.Join(root, "ccx")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("cold --no-build created cache dir: %v", err)
+	}
+}
+
+func TestAnswerMatchNoBuildServesBuiltGenerationWithoutRebuilding(t *testing.T) {
+	t.Setenv("CC_NOTES_ACTOR", "Corpus Test <corpus@example.com>")
+	f := vcstest.Repo(t)
+	writer, err := notes.Open(f.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = writer.Close() }()
+	first, _, err := writer.CreateAnswer(t.Context(), notes.AnswerSpec{Title: "Deploy freeze", Body: "freeze deploys on Friday", Tags: []string{"scope:durable"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	root := t.TempDir()
+	_, _, err = runMatchAnswersCmdTest(t, testAnswerEmbedder{}, "", "--repo", f.Dir, "--corpus-dir", root, "--label", "scope:durable", "--build-only")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := writer.CreateAnswer(t.Context(), notes.AnswerSpec{Title: "Spend cap", Body: "raise spend cap by 2500", Tags: []string{"scope:durable"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	var queryTexts []string
+	queryEmb := testAnswerEmbedder{encode: func(texts []string) [][]float32 {
+		queryTexts = append(queryTexts, texts...)
+		vectors := make([][]float32, len(texts))
+		for i := range vectors {
+			vectors[i] = []float32{1, 0}
+		}
+		return vectors
+	}}
+	res, _, err := runMatchAnswersCmdTest(t, queryEmb, "deploy freeze Friday",
+		"--repo", f.Dir, "--corpus-dir", root, "--label", "scope:durable", "--json-session", "--no-build", "-k", "5",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(queryTexts, []string{"deploy freeze Friday"}) {
+		t.Fatalf("--no-build after addition encoded %q, want only query", queryTexts)
+	}
+	if len(res.Answers) != 1 || res.Answers[0].ID != string(first.ID) {
+		t.Fatalf("--no-build after addition answers=%+v want [%s]", res.Answers, first.ID)
+	}
+	matrices, err := filepath.Glob(filepath.Join(root, "ccx", "*", "*.matrix"))
+	if err != nil || len(matrices) != 1 {
+		t.Fatalf("matrix files after --no-build=%v err=%v, want 1", matrices, err)
+	}
+
+	if _, err := writer.RemoveAnswer(t.Context(), first.ID); err != nil {
+		t.Fatal(err)
+	}
+	res, _, err = runMatchAnswersCmdTest(t, testAnswerEmbedder{}, "deploy freeze Friday",
+		"--repo", f.Dir, "--corpus-dir", root, "--label", "scope:durable", "--json-session", "--no-build", "-k", "5",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Answers) != 0 {
+		t.Fatalf("--no-build after deleting indexed answer=%+v want empty", res.Answers)
+	}
+}
+
+func TestAnswerMatchConcurrentBuildOnly(t *testing.T) {
+	t.Setenv("CC_NOTES_ACTOR", "Corpus Test <corpus@example.com>")
+	f := vcstest.Repo(t)
+	writer, err := notes.Open(f.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = writer.Close() }()
+	wantIDs := make([]string, 0, 5)
+	for i := range 5 {
+		answer, _, err := writer.CreateAnswer(t.Context(), notes.AnswerSpec{
+			Title: fmt.Sprintf("Policy %d", i),
+			Body:  fmt.Sprintf("durable rule %d for deploy freeze", i),
+			Tags:  []string{"scope:durable"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantIDs = append(wantIDs, string(answer.ID))
+	}
+
+	root := t.TempDir()
+	var encoded atomic.Int64
+	emb := testAnswerEmbedder{encode: func(texts []string) [][]float32 {
+		encoded.Add(int64(len(texts)))
+		vectors := make([][]float32, len(texts))
+		for i := range vectors {
+			vectors[i] = []float32{1, 0}
+		}
+		return vectors
+	}}
+	var group errgroup.Group
+	for range 2 {
+		group.Go(func() error {
+			_, stdout, err := runMatchAnswersCmdTest(t, emb, "", "--repo", f.Dir, "--corpus-dir", root, "--label", "scope:durable", "--build-only")
+			if err != nil {
+				return err
+			}
+			if stdout != "" {
+				return fmt.Errorf("build-only stdout=%q want empty", stdout)
+			}
+			return nil
+		})
+	}
+	if err := group.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if encoded.Load() != 5 {
+		t.Fatalf("concurrent --build-only encoded %d chunks, want 5", encoded.Load())
+	}
+
+	res, _, err := runMatchAnswersCmdTest(t, testAnswerEmbedder{}, "deploy freeze",
+		"--repo", f.Dir, "--corpus-dir", root, "--label", "scope:durable", "--json-session", "--no-build", "-k", "10",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotIDs := make([]string, len(res.Answers))
+	for i, a := range res.Answers {
+		gotIDs[i] = a.ID
+	}
+	slices.Sort(gotIDs)
+	slices.Sort(wantIDs)
+	if !slices.Equal(gotIDs, wantIDs) {
+		t.Fatalf("concurrent build answers=%v want=%v", gotIDs, wantIDs)
 	}
 }
