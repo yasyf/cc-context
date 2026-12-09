@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/yasyf/cc-context/internal/semsearch/index"
@@ -14,11 +16,14 @@ type matchAnswerTexts map[string]string
 
 func (s matchAnswerTexts) Text(_ context.Context, id string) (string, error) { return s[id], nil }
 
-type matchAnswerEmbedder struct{}
+type matchAnswerEmbedder struct {
+	texts []string
+}
 
-func (matchAnswerEmbedder) Dims() int { return 2 }
+func (*matchAnswerEmbedder) Dims() int { return 2 }
 
-func (matchAnswerEmbedder) Encode(_ context.Context, texts []string) ([][]float32, error) {
+func (e *matchAnswerEmbedder) Encode(_ context.Context, texts []string) ([][]float32, error) {
+	e.texts = append(e.texts, texts...)
 	vectors := make([][]float32, len(texts))
 	for i := range vectors {
 		vectors[i] = []float32{1, 0}
@@ -26,24 +31,27 @@ func (matchAnswerEmbedder) Encode(_ context.Context, texts []string) ([][]float3
 	return vectors, nil
 }
 
+func makeMatchAnswerDoc(source matchAnswerTexts, id, text string) index.OwnedAnswerDocument {
+	source[id] = text
+	digest := sha256.Sum256([]byte(text))
+	return index.OwnedAnswerDocument{ID: id, Path: id + ".md", TextDigest: hex.EncodeToString(digest[:])}
+}
+
 func TestMatchAnswersExcludesAfterChunkTopK(t *testing.T) {
 	source := matchAnswerTexts{}
 	corpus := index.OwnedAnswerCorpus{Binding: "binding", Generation: "generation", Source: source}
 	for _, id := range []string{"aaaaaaa", "bbbbbbb", "ccccccc"} {
-		text := "# Identical title\n\nalpha beta"
-		source[id] = text
-		digest := sha256.Sum256([]byte(text))
-		corpus.Documents = append(corpus.Documents, index.OwnedAnswerDocument{ID: id, Path: id + ".md", TextDigest: hex.EncodeToString(digest[:])})
+		corpus.Documents = append(corpus.Documents, makeMatchAnswerDoc(source, id, "# Identical title\n\nalpha beta"))
 	}
 	root := t.TempDir()
-	got, err := MatchAnswers(t.Context(), matchAnswerEmbedder{}, corpus, root, "alpha", []string{"aaaaaaa"}, 2)
+	got, err := MatchAnswers(t.Context(), &matchAnswerEmbedder{}, corpus, root, "alpha", []string{"aaaaaaa"}, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := []string{"bbbbbbb"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("postfilter got=%v want=%v", got, want)
 	}
-	got, err = MatchAnswers(t.Context(), matchAnswerEmbedder{}, corpus, root, "alpha", []string{" AAAAAAA ", "aaaaaaa-extra", "aaaaaaa1"}, 2)
+	got, err = MatchAnswers(t.Context(), &matchAnswerEmbedder{}, corpus, root, "alpha", []string{" AAAAAAA ", "aaaaaaa-extra", "aaaaaaa1"}, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,13 +64,10 @@ func TestMatchAnswersNonPositiveKUsesExistingDefault(t *testing.T) {
 	source := matchAnswerTexts{}
 	corpus := index.OwnedAnswerCorpus{Binding: "default-k", Generation: "generation", Source: source}
 	for _, id := range []string{"aaaaaaa", "bbbbbbb", "ccccccc", "ddddddd", "eeeeeee", "fffffff"} {
-		text := "# Identical title\n\nalpha beta\n"
-		source[id] = text
-		digest := sha256.Sum256([]byte(text))
-		corpus.Documents = append(corpus.Documents, index.OwnedAnswerDocument{ID: id, Path: id + ".md", TextDigest: hex.EncodeToString(digest[:])})
+		corpus.Documents = append(corpus.Documents, makeMatchAnswerDoc(source, id, "# Identical title\n\nalpha beta\n"))
 	}
 	root := t.TempDir()
-	want, err := MatchAnswers(t.Context(), matchAnswerEmbedder{}, corpus, root, "alpha", nil, 5)
+	want, err := MatchAnswers(t.Context(), &matchAnswerEmbedder{}, corpus, root, "alpha", nil, 5)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +75,7 @@ func TestMatchAnswersNonPositiveKUsesExistingDefault(t *testing.T) {
 		t.Fatalf("default top-k got=%v", want)
 	}
 	for _, k := range []int{0, -1} {
-		got, err := MatchAnswers(t.Context(), matchAnswerEmbedder{}, corpus, root, "alpha", nil, k)
+		got, err := MatchAnswers(t.Context(), &matchAnswerEmbedder{}, corpus, root, "alpha", nil, k)
 		if err != nil || !reflect.DeepEqual(got, want) {
 			t.Fatalf("k=%d got=%v want=%v error=%v", k, got, want, err)
 		}
@@ -82,79 +87,125 @@ type failOnEncodeEmbedder struct{}
 func (failOnEncodeEmbedder) Dims() int { return 2 }
 
 func (failOnEncodeEmbedder) Encode(context.Context, []string) ([][]float32, error) {
-	panic("Encode called when no published generation exists")
+	panic("Encode called when no online answers can be synced or ranked")
 }
 
-func TestMatchAnswersPublished(t *testing.T) {
+func TestMatchAnswersNoBuild(t *testing.T) {
 	source := matchAnswerTexts{}
-	corpus := index.OwnedAnswerCorpus{Binding: "published-only", Generation: "gen-1", Source: source}
-	for _, id := range []string{"aaaaaaa", "bbbbbbb"} {
-		text := "# Title\n\nalpha beta"
-		source[id] = text
-		digest := sha256.Sum256([]byte(text))
-		corpus.Documents = append(corpus.Documents, index.OwnedAnswerDocument{ID: id, Path: id + ".md", TextDigest: hex.EncodeToString(digest[:])})
+	coldDocs := make([]index.OwnedAnswerDocument, 0, MaxNoBuildSyncDelta+3)
+	for i := range MaxNoBuildSyncDelta + 3 {
+		coldDocs = append(coldDocs, makeMatchAnswerDoc(source, fmt.Sprintf("cold%03d", i), "# Title\n\nalpha beta"))
+	}
+	coldCorpus := index.OwnedAnswerCorpus{Binding: "cold", Generation: "gen-1", Documents: coldDocs, Source: source}
+	coldRoot := t.TempDir()
+	got, err := MatchAnswersNoBuild(t.Context(), failOnEncodeEmbedder{}, coldCorpus, coldRoot, "alpha", nil, 5)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("cold over-cap MatchAnswersNoBuild = (%v, %v), want (nil, nil)", got, err)
+	}
+
+	smallSource := matchAnswerTexts{}
+	corpus := index.OwnedAnswerCorpus{
+		Binding:    "online",
+		Generation: "gen-1",
+		Documents: []index.OwnedAnswerDocument{
+			makeMatchAnswerDoc(smallSource, "aaaaaaa", "# Title\n\nalpha beta"),
+			makeMatchAnswerDoc(smallSource, "bbbbbbb", "# Title\n\nalpha beta"),
+		},
+		Source: smallSource,
 	}
 	root := t.TempDir()
 
-	got, err := MatchAnswersPublished(t.Context(), failOnEncodeEmbedder{}, corpus, root, "alpha", nil, 5)
-	if err != nil || len(got) != 0 {
-		t.Fatalf("cold MatchAnswersPublished = (%v, %v), want (nil, nil)", got, err)
-	}
-
-	if err := BuildOwnedAnswers(t.Context(), matchAnswerEmbedder{}, corpus, root); err != nil {
-		t.Fatal(err)
-	}
-
-	got, err = MatchAnswersPublished(t.Context(), matchAnswerEmbedder{}, corpus, root, "alpha", nil, 5)
+	got, err = MatchAnswersNoBuild(t.Context(), &matchAnswerEmbedder{}, corpus, root, "alpha", nil, 5)
 	if err != nil || !reflect.DeepEqual(got, []string{"aaaaaaa", "bbbbbbb"}) {
-		t.Fatalf("warm MatchAnswersPublished = (%v, %v), want [aaaaaaa bbbbbbb]", got, err)
+		t.Fatalf("cold inline-sync MatchAnswersNoBuild = (%v, %v), want [aaaaaaa bbbbbbb]", got, err)
 	}
 
-	addedText := "# Added\n\nalpha beta"
-	source["ccccccc"] = addedText
-	addedDigest := sha256.Sum256([]byte(addedText))
-	staleAfterAdd := index.OwnedAnswerCorpus{
+	afterAdd := index.OwnedAnswerCorpus{
 		Binding:    corpus.Binding,
 		Generation: "gen-2",
-		Documents:  append(append([]index.OwnedAnswerDocument(nil), corpus.Documents...), index.OwnedAnswerDocument{ID: "ccccccc", Path: "ccccccc.md", TextDigest: hex.EncodeToString(addedDigest[:])}),
-		Source:     source,
+		Documents:  append(slices.Clone(corpus.Documents), makeMatchAnswerDoc(smallSource, "ccccccc", "# Added\n\nalpha beta")),
+		Source:     smallSource,
 	}
-	got, err = MatchAnswersPublished(t.Context(), matchAnswerEmbedder{}, staleAfterAdd, root, "alpha", nil, 5)
-	if err != nil || !reflect.DeepEqual(got, []string{"aaaaaaa", "bbbbbbb"}) {
-		t.Fatalf("after-add MatchAnswersPublished = (%v, %v), want [aaaaaaa bbbbbbb]", got, err)
+	addEmb := &matchAnswerEmbedder{}
+	got, err = MatchAnswersNoBuild(t.Context(), addEmb, afterAdd, root, "alpha", nil, 5)
+	if err != nil || !reflect.DeepEqual(got, []string{"aaaaaaa", "bbbbbbb", "ccccccc"}) {
+		t.Fatalf("after-add MatchAnswersNoBuild = (%v, %v), want [aaaaaaa bbbbbbb ccccccc]", got, err)
+	}
+	if len(addEmb.texts) != 2 {
+		t.Fatalf("after-add encoded %d texts (%q), want 1 doc + 1 query", len(addEmb.texts), addEmb.texts)
 	}
 
-	staleAfterDelete := index.OwnedAnswerCorpus{
+	afterDelete := index.OwnedAnswerCorpus{
 		Binding:    corpus.Binding,
 		Generation: "gen-3",
-		Documents:  []index.OwnedAnswerDocument{corpus.Documents[1]},
-		Source:     source,
+		Documents:  []index.OwnedAnswerDocument{afterAdd.Documents[1], afterAdd.Documents[2]},
+		Source:     smallSource,
 	}
-	got, err = MatchAnswersPublished(t.Context(), matchAnswerEmbedder{}, staleAfterDelete, root, "alpha", nil, 5)
-	if err != nil || !reflect.DeepEqual(got, []string{"bbbbbbb"}) {
-		t.Fatalf("after-delete MatchAnswersPublished = (%v, %v), want [bbbbbbb]", got, err)
+	delEmb := &matchAnswerEmbedder{}
+	got, err = MatchAnswersNoBuild(t.Context(), delEmb, afterDelete, root, "alpha", nil, 5)
+	if err != nil || !reflect.DeepEqual(got, []string{"bbbbbbb", "ccccccc"}) {
+		t.Fatalf("after-delete MatchAnswersNoBuild = (%v, %v), want [bbbbbbb ccccccc]", got, err)
+	}
+	if !slices.Equal(delEmb.texts, []string{"alpha"}) {
+		t.Fatalf("after-delete encoded %q, want only query", delEmb.texts)
 	}
 
 	movedBinding := index.OwnedAnswerCorpus{
-		Binding:    "published-only-next",
-		Generation: "gen-1",
-		Documents:  []index.OwnedAnswerDocument{corpus.Documents[1]},
-		Source:     source,
+		Binding:    "online-next",
+		Generation: "gen-99",
+		Documents:  afterDelete.Documents,
+		Source:     smallSource,
 	}
-	got, err = MatchAnswersPublished(t.Context(), matchAnswerEmbedder{}, movedBinding, root, "alpha", nil, 5)
-	if err != nil || !reflect.DeepEqual(got, []string{"bbbbbbb"}) {
-		t.Fatalf("moved-binding MatchAnswersPublished = (%v, %v), want [bbbbbbb]", got, err)
+	movedEmb := &matchAnswerEmbedder{}
+	got, err = MatchAnswersNoBuild(t.Context(), movedEmb, movedBinding, root, "alpha", nil, 5)
+	if err != nil || !reflect.DeepEqual(got, []string{"bbbbbbb", "ccccccc"}) {
+		t.Fatalf("moved-binding MatchAnswersNoBuild = (%v, %v), want [bbbbbbb ccccccc]", got, err)
+	}
+	if !slices.Equal(movedEmb.texts, []string{"alpha"}) {
+		t.Fatalf("moved-binding encoded %q, want only query", movedEmb.texts)
+	}
+
+	bulkDocs := make([]index.OwnedAnswerDocument, 0, MaxNoBuildSyncDelta+3)
+	bulkDocs = append(bulkDocs, afterDelete.Documents[1])
+	for i := range MaxNoBuildSyncDelta + 2 {
+		bulkDocs = append(bulkDocs, makeMatchAnswerDoc(smallSource, fmt.Sprintf("bulk%03d", i), fmt.Sprintf("# Bulk %d\n\nalpha beta unique%03d", i, i)))
+	}
+	overCap := index.OwnedAnswerCorpus{
+		Binding:    "online-next",
+		Generation: "gen-100",
+		Documents:  bulkDocs,
+		Source:     smallSource,
+	}
+	overCapEmb := &matchAnswerEmbedder{}
+	got, err = MatchAnswersNoBuild(t.Context(), overCapEmb, overCap, root, "alpha", nil, 10)
+	if err != nil || !reflect.DeepEqual(got, []string{"ccccccc"}) {
+		t.Fatalf("warm over-cap MatchAnswersNoBuild = (%v, %v), want [ccccccc]", got, err)
+	}
+	if !slices.Equal(overCapEmb.texts, []string{"alpha"}) {
+		t.Fatalf("warm over-cap encoded %q, want only query", overCapEmb.texts)
+	}
+
+	if err := SyncOwnedAnswers(t.Context(), &matchAnswerEmbedder{}, overCap, root); err != nil {
+		t.Fatal(err)
+	}
+	afterBackfillEmb := &matchAnswerEmbedder{}
+	got, err = MatchAnswersNoBuild(t.Context(), afterBackfillEmb, overCap, root, "unique000", nil, 5)
+	if err != nil || !slices.Contains(got, "bulk000") {
+		t.Fatalf("after-backfill MatchAnswersNoBuild = (%v, %v), want bulk000", got, err)
+	}
+	if !slices.Equal(afterBackfillEmb.texts, []string{"unique000"}) {
+		t.Fatalf("after-backfill encoded %q, want only query", afterBackfillEmb.texts)
 	}
 
 	otherFilter := index.OwnedAnswerCorpus{
-		Binding:    "published-only-next",
+		Binding:    "online-next",
 		Filter:     `{"labels":["scope:other"]}`,
-		Generation: "gen-4",
-		Documents:  corpus.Documents,
+		Generation: "gen-101",
+		Documents:  coldDocs,
 		Source:     source,
 	}
-	got, err = MatchAnswersPublished(t.Context(), failOnEncodeEmbedder{}, otherFilter, root, "alpha", nil, 5)
+	got, err = MatchAnswersNoBuild(t.Context(), failOnEncodeEmbedder{}, otherFilter, root, "alpha", nil, 5)
 	if err != nil || len(got) != 0 {
-		t.Fatalf("other-filter MatchAnswersPublished = (%v, %v), want (nil, nil)", got, err)
+		t.Fatalf("other-filter over-cap MatchAnswersNoBuild = (%v, %v), want (nil, nil)", got, err)
 	}
 }
