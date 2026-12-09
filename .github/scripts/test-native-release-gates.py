@@ -4,8 +4,9 @@ from pathlib import Path
 import subprocess
 import unittest
 
-EXPECTED_CANCEL = "${{ inputs.commit == '' && github.event_name == 'pull_request' }}"
-EXPECTED_DYNAMIC_PROFILES = 9
+EXPECTED_GROUP = "${{ github.workflow }}-${{ github.event_name }}-${{ inputs.commit || github.ref }}"
+EXPECTED_CANCEL = "${{ inputs.commit == '' && (github.event_name == 'pull_request' || github.event_name == 'push') }}"
+EXPECTED_DYNAMIC_PROFILES = 5
 
 
 def load_workflow(name):
@@ -76,7 +77,7 @@ class NativeReleaseGateTest(unittest.TestCase):
 
     def test_exact_commit_profile_and_cancellation(self):
         self.assertEqual(self.ci["permissions"], {"contents": "read"})
-        self.assertEqual(self.ci["concurrency"]["group"], "ci-${{ inputs.commit || github.ref }}")
+        self.assertEqual(self.ci["concurrency"]["group"], EXPECTED_GROUP)
         self.assertEqual(self.ci["concurrency"]["cancel-in-progress"], EXPECTED_CANCEL)
         profiles = []
         for job in self.ci["jobs"].values():
@@ -86,8 +87,24 @@ class NativeReleaseGateTest(unittest.TestCase):
                     profiles.append(os)
         self.assertEqual(len(profiles), EXPECTED_DYNAMIC_PROFILES)
         for profile in profiles:
-            self.assertIn("github.event_name == 'schedule'", profile)
+            self.assertIn("(github.event_name == 'schedule' || inputs.macos)", profile)
             self.assertNotIn("github.event_name == 'workflow_dispatch'", profile)
+
+    def test_weekly_schedule_and_one_full_suite_per_merge(self):
+        # YAML 1.1 reads the bare `on:` key as true, which JSON spells "true".
+        triggers = self.ci["true"]
+        self.assertEqual(triggers["schedule"], [{"cron": "17 9 * * 1"}])
+        jobs = self.ci["jobs"]
+        for name, job in jobs.items():
+            self.assertIn("timeout-minutes", job, name)
+            if name == "plan":
+                continue
+            needs = [job["needs"]] if isinstance(job.get("needs"), str) else job.get("needs", [])
+            self.assertIn("plan", needs, name)
+            self.assertIn("needs.plan.outputs.", job["if"], name)
+        self.assertEqual(jobs["contracts"]["if"], "needs.plan.outputs.contracts == 'true'")
+        shards = jobs["test"]["strategy"]["matrix"]["shard"]
+        self.assertEqual(shards, list(range(int(self.ci["env"]["CLI_SHARDS"]))))
 
 
 if __name__ == "__main__":

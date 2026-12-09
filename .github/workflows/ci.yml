@@ -1,5 +1,14 @@
 name: CI
 
+# The full suite runs once per merge. A pull request runs the core jobs on every
+# push and the contracts job only with the full-ci label. The push to main then
+# runs only what that pull request's passing CI did not already prove for the
+# merged tree: nothing when the tree equals the tested head, the core jobs when
+# the pull request merged behind main, and everything for a direct push. The
+# plan job decides; .github/scripts/ci-plan.sh holds the rules.
+#
+# macOS runs once a week (the schedule) or on a dispatch that asks for it, never
+# per pull request or per push.
 on:
   workflow_call:
     inputs:
@@ -7,34 +16,73 @@ on:
         description: Exact commit to validate
         required: true
         type: string
+      macos:
+        description: Also run the macOS legs
+        required: false
+        type: boolean
+        default: false
   push:
     branches: [main]
   pull_request:
     branches: [main]
   schedule:
-    - cron: "17 2 * * *"
+    - cron: "17 9 * * 1"
   workflow_dispatch:
     inputs:
       commit:
         description: Exact commit to validate
         required: true
         type: string
+      macos:
+        description: Also run the macOS legs
+        required: false
+        type: boolean
+        default: false
 
+# A newer push to the same pull request or to main supersedes the run in
+# flight. The weekly schedule and an exact-commit dispatch get their own groups,
+# so a merge never cancels them.
 concurrency:
-  group: ci-${{ inputs.commit || github.ref }}
-  cancel-in-progress: ${{ inputs.commit == '' && github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ inputs.commit || github.ref }}
+  cancel-in-progress: ${{ inputs.commit == '' && (github.event_name == 'pull_request' || github.event_name == 'push') }}
 
 permissions:
   contents: read
 
 env:
-  CLI_SHARDS: 8
+  CLI_SHARDS: 3
   # Measured on ubuntu-latest CI: 119s of test time against the other packages'
   # 119s. The light leg is their complement, so no package falls outside both.
   HEAVY_PKGS: internal/web|internal/semsearch/chunk|internal/semsearch/embed|internal/gtmeta
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      core: ${{ steps.plan.outputs.core }}
+      contracts: ${{ steps.plan.outputs.contracts }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.commit || github.sha }}
+          sparse-checkout: .github/scripts
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ inputs.commit != '' && 'commit' || github.event_name }}
+          SHA: ${{ inputs.commit || github.sha }}
+          FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+        run: bash .github/scripts/ci-plan.sh
+
   wasm:
+    needs: plan
+    if: needs.plan.outputs.core == 'true' || needs.plan.outputs.contracts == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -43,79 +91,17 @@ jobs:
           ref: ${{ inputs.commit || github.sha }}
       - uses: ./.github/actions/wasm
 
-  cleanup-paused-nonterminal:
-    needs: wasm
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
+  # The checks whose tests only run with an env var set: they trace syscalls or
+  # write a cold-start journal, so the package test jobs skip them.
+  contracts:
+    needs: [plan, wasm]
+    if: needs.plan.outputs.contracts == 'true'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'schedule' && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
-    env:
-      GOMAXPROCS: "2"
-      GOFLAGS: -p=2
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.commit || github.sha }}
-      - uses: ./.github/actions/go
-      - uses: ./.github/actions/wasm
-      - name: Supported paused nonterminal journal population and replay
-        env:
-          CCX_COLD_STARTUP_OUTPUT: ${{ runner.temp }}/cleanup-paused-nonterminal
-        run: go test -race -count=1 -v -run '^TestCleanupColdPausedNonterminal$' ./internal/cleanup/daemon
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: cleanup-paused-nonterminal-${{ matrix.os }}
-          path: ${{ runner.temp }}/cleanup-paused-nonterminal
-          retention-days: 3
-
-  status-window-performance:
-    needs: wasm
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ fromJSON(github.event_name == 'schedule' && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
-    env:
-      GOMAXPROCS: "2"
-      GOFLAGS: -p=2
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.commit || github.sha }}
-      - uses: ./.github/actions/go
-      - uses: ./.github/actions/wasm
-      - name: Status reference, lifecycle and allocation bounds
-        run: go test -race -count=1 -v -run '^TestStatus' ./internal/cleanup/daemon
-      - name: Fixed-window reads, updates and batch removals
-        run: |
-          set -euo pipefail
-          go test -run '^$' -bench '^BenchmarkStatus(Read|Update|Prune)$' -benchtime=100ms -count=3 ./internal/cleanup/daemon | tee status-window.txt
-      - name: Journal loading and index construction
-        run: |
-          set -euo pipefail
-          go test -run '^$' -bench '^BenchmarkStatusLoad$' -benchtime=1x -count=3 ./internal/cleanup/daemon | tee status-load.txt
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: status-window-${{ matrix.os }}
-          path: status-*.txt
-          retention-days: 3
-
-  cleanup-cold-startup:
-    needs: wasm
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ fromJSON(github.event_name == 'schedule' && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
+        os: ${{ fromJSON((github.event_name == 'schedule' || inputs.macos) && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
     env:
       GOMAXPROCS: "2"
       GOFLAGS: -p=2
@@ -127,16 +113,45 @@ jobs:
       - uses: ./.github/actions/wasm
       - name: Private cold journal and readiness contract
         env:
-          CCX_COLD_STARTUP_OUTPUT: ${{ runner.temp }}/cleanup-cold-startup
+          CCX_COLD_STARTUP_OUTPUT: ${{ runner.temp }}/contracts/cleanup-cold-startup
         run: go test -race -count=1 -v -run '^TestCleanupCold(StartupReadiness|JournalReplay)$' ./internal/cleanup/daemon
-      - uses: actions/upload-artifact@v7
-        if: always()
+      - name: Supported paused nonterminal journal population and replay
+        env:
+          CCX_COLD_STARTUP_OUTPUT: ${{ runner.temp }}/contracts/cleanup-paused-nonterminal
+        run: go test -race -count=1 -v -run '^TestCleanupColdPausedNonterminal$' ./internal/cleanup/daemon
+      - name: Install ripgrep from its GitHub release; strace ships in the runner image
+        if: runner.os == 'Linux'
+        uses: taiki-e/install-action@v2
         with:
-          name: cleanup-cold-startup-${{ matrix.os }}
-          path: ${{ runner.temp }}/cleanup-cold-startup
+          tool: ripgrep
+      - name: Scoped literal output and unrelated-file opens
+        if: runner.os == 'Linux'
+        env:
+          CCX_LITERAL_SCOPE_PHASE: fixed
+          CCX_LITERAL_SCOPE_OUTPUT: ${{ runner.temp }}/contracts/literal-search-scope
+        run: go test -count=1 -v -run '^TestSearchLiteralPathScope$' ./internal/cli
+      - name: Selected-branch ownership namespace cost
+        if: runner.os == 'Linux'
+        env:
+          CCX_COHOLDER_STRACE: fixed
+          CCX_COHOLDER_STRACE_OUTPUT: ${{ runner.temp }}/contracts/coholder-path-cost
+        run: go test -count=1 -v -run '^TestCoHoldersPayloadNamespaceCost$' ./internal/vcs
+      - name: Selected retired-holder pointer cost and branch/error semantics
+        if: runner.os == 'Linux'
+        env:
+          CCX_RETIRED_CENSUS_STRACE: fixed
+          CCX_RETIRED_CENSUS_STRACE_OUTPUT: ${{ runner.temp }}/contracts/coholder-path-cost/retired
+        run: go test -count=1 -v -run '^Test(CoHoldersRetired.*|RetiredHoldingsRetainsUnrelatedBranches|ParseRetiredCensusCall)$' ./internal/vcs
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: contracts-${{ matrix.os }}
+          path: ${{ runner.temp }}/contracts
           retention-days: 3
 
   headlabel-caller:
+    needs: plan
+    if: needs.plan.outputs.core == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -177,147 +192,9 @@ jobs:
           path: ${{ runner.temp }}/headlabel-caller.log
           retention-days: 3
 
-  semantic-ancestor-scope:
-    needs: wasm
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    env:
-      GOMAXPROCS: "2"
-      GOFLAGS: -p=2
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.commit || github.event.pull_request.head.sha || github.sha }}
-      - uses: ./.github/actions/go
-      - uses: ./.github/actions/wasm
-      - name: Child-scope ancestor policy and bounded generated-entry work
-        run: |
-          set -euo pipefail
-          go test -race -count=1 -v -run '^TestWalkFilesScopedAncestor' ./internal/semsearch/index | tee "$RUNNER_TEMP/semantic-ancestor-fixed.log"
-      - uses: actions/checkout@v7
-        with:
-          ref: e39f97d38c01d78531eb8ef9c4ff71a8ae03df32
-          path: .ci-semantic-ancestor-before
-          persist-credentials: false
-      - name: Released v0.89.16 ancestor-scope negative on the same fixtures
-        run: |
-          set -euo pipefail
-          test "$(git -C .ci-semantic-ancestor-before rev-parse HEAD)" = e39f97d38c01d78531eb8ef9c4ff71a8ae03df32
-          cp internal/semsearch/index/walk_ancestor_test.go .ci-semantic-ancestor-before/internal/semsearch/index/
-          cp internal/format/formatcore.wasm .ci-semantic-ancestor-before/internal/format/
-          cp internal/semsearch/embed/embedcore.wasm .ci-semantic-ancestor-before/internal/semsearch/embed/
-          cp -R internal/semsearch/chunk/grammars .ci-semantic-ancestor-before/internal/semsearch/chunk/
-          cd .ci-semantic-ancestor-before
-          status=0
-          go test -race -count=1 -v -run '^TestWalkFilesScopedAncestor' ./internal/semsearch/index > "$RUNNER_TEMP/semantic-ancestor-before.log" 2>&1 || status=$?
-          cat "$RUNNER_TEMP/semantic-ancestor-before.log"
-          test "$status" -eq 1
-          grep -F 'SEMANTIC_ANCESTOR_RULE_MISSING' "$RUNNER_TEMP/semantic-ancestor-before.log"
-          grep -F 'SEMANTIC_ANCESTOR_WORK_GROWTH n=32 ' "$RUNNER_TEMP/semantic-ancestor-before.log"
-          grep -F 'SEMANTIC_ANCESTOR_WORK_GROWTH n=10000 ' "$RUNNER_TEMP/semantic-ancestor-before.log"
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: semantic-ancestor-scope
-          path: ${{ runner.temp }}/semantic-ancestor-*.log
-          retention-days: 3
-
-  literal-search-scope:
-    needs: wasm
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    env:
-      GOMAXPROCS: "2"
-      GOFLAGS: -p=2
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.commit || github.sha }}
-      - uses: ./.github/actions/go
-      - uses: ./.github/actions/wasm
-      - name: Install ripgrep from its GitHub release; strace ships in the runner image
-        uses: taiki-e/install-action@v2
-        with:
-          tool: ripgrep
-      - name: Scoped literal output and unrelated-file opens
-        env:
-          CCX_LITERAL_SCOPE_PHASE: fixed
-          CCX_LITERAL_SCOPE_OUTPUT: ${{ runner.temp }}/literal-search-scope
-        run: go test -count=1 -v -run '^TestSearchLiteralPathScope$' ./internal/cli
-      - uses: actions/checkout@v7
-        with:
-          ref: 32e85d05194126a4b30ed2d6703592f196d98beb
-          path: .ci-literal-search-before
-          persist-credentials: false
-      - name: Released v0.89.15 scope-leak negative on the same fixture
-        env:
-          CCX_LITERAL_SCOPE_PHASE: before
-          CCX_LITERAL_SCOPE_OUTPUT: ${{ runner.temp }}/literal-search-scope
-        run: |
-          test "$(git -C .ci-literal-search-before rev-parse HEAD)" = 32e85d05194126a4b30ed2d6703592f196d98beb
-          cp internal/cli/search_scope_test.go .ci-literal-search-before/internal/cli/
-          cp internal/format/formatcore.wasm .ci-literal-search-before/internal/format/
-          cp internal/semsearch/embed/embedcore.wasm .ci-literal-search-before/internal/semsearch/embed/
-          cp -R internal/semsearch/chunk/grammars .ci-literal-search-before/internal/semsearch/chunk/
-          cd .ci-literal-search-before
-          go test -count=1 -v -run '^TestSearchLiteralPathScope$' ./internal/cli
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: literal-search-scope
-          path: ${{ runner.temp }}/literal-search-scope
-          retention-days: 3
-
-  coholder-path-cost:
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    env:
-      GOMAXPROCS: "2"
-      GOFLAGS: -p=2
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.commit || github.sha }}
-      - uses: ./.github/actions/go
-      - name: Selected-branch ownership namespace cost
-        env:
-          CCX_COHOLDER_STRACE: fixed
-          CCX_COHOLDER_STRACE_OUTPUT: ${{ runner.temp }}/coholder-path-cost
-        run: go test -count=1 -v -run '^TestCoHoldersPayloadNamespaceCost$' ./internal/vcs
-      - name: Selected retired-holder pointer cost and branch/error semantics
-        env:
-          CCX_RETIRED_CENSUS_STRACE: fixed
-          CCX_RETIRED_CENSUS_STRACE_OUTPUT: ${{ runner.temp }}/coholder-path-cost/retired
-        run: go test -count=1 -v -run '^Test(CoHoldersRetired.*|RetiredHoldingsRetainsUnrelatedBranches|ParseRetiredCensusCall)$' ./internal/vcs
-      - uses: actions/checkout@v7
-        with:
-          ref: 59bbfcbd3cf30240f41f4b360638b13a92ef8810
-          path: .ci-coholder-baseline
-          persist-credentials: false
-      - name: Immutable whole-namespace baseline
-        env:
-          CCX_COHOLDER_STRACE: before
-          CCX_COHOLDER_STRACE_OUTPUT: ${{ runner.temp }}/coholder-path-cost
-          CCX_RETIRED_CENSUS_STRACE: before
-          CCX_RETIRED_CENSUS_STRACE_OUTPUT: ${{ runner.temp }}/coholder-path-cost/retired
-        run: |
-          test "$(git -C .ci-coholder-baseline rev-parse HEAD)" = 59bbfcbd3cf30240f41f4b360638b13a92ef8810
-          cp internal/vcs/coholders_cost_test.go .ci-coholder-baseline/internal/vcs/coholders_cost_test.go
-          cp internal/vcs/coholders_retired_cost_test.go internal/vcs/coholders_retired_empty_cost_test.go internal/vcs/coholders_retired_branch_test.go .ci-coholder-baseline/internal/vcs/
-          cd .ci-coholder-baseline
-          go test -count=1 -v -run '^TestCoHoldersPayloadNamespaceCost$' ./internal/vcs
-          go test -count=1 -v -run '^Test(CoHoldersRetired.*|RetiredHoldingsRetainsUnrelatedBranches|ParseRetiredCensusCall)$' ./internal/vcs
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: coholder-path-cost
-          path: ${{ runner.temp }}/coholder-path-cost
-          retention-days: 3
-
   release-gates:
+    needs: plan
+    if: needs.plan.outputs.core == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -330,50 +207,17 @@ jobs:
           "$RUNNER_TEMP/actionlint" -color
           python3 .github/scripts/test-native-release-gates.py
           python3 .github/scripts/test-go-hook-pins.py
-
-  scheduler-performance:
-    needs: wasm
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 5
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ fromJSON(github.event_name == 'schedule' && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.commit || github.sha }}
-          fetch-depth: 0
-      - uses: ./.github/actions/go
-      - uses: ./.github/actions/wasm
-      - name: Indexed scheduler reference model and scaling
-        run: |
-          set -o pipefail
-          go test -race -run '^TestSchedulerIndexes' -v ./internal/cleanup/daemon
-          go test -run '^$' -bench '^BenchmarkSchedulerParkedQueue$' -benchtime=200ms -count=3 ./internal/cleanup/daemon | tee scheduler-indexed.txt
-      - name: Released scheduler baseline on the same fixture
-        run: |
-          set -o pipefail
-          baseline="$RUNNER_TEMP/scheduler-released"
-          git worktree add --detach "$baseline" a88f5b8fe37b26d7f290a2fa46349ac0f6c76e66
-          cp internal/cleanup/daemon/scheduler_benchmark_test.go "$baseline/internal/cleanup/daemon/"
-          cd "$baseline"
-          go test -run '^$' -bench '^BenchmarkSchedulerParkedQueue$' -benchtime=200ms -count=3 ./internal/cleanup/daemon | tee "$GITHUB_WORKSPACE/scheduler-released.txt"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: scheduler-performance-${{ matrix.os }}
-          path: scheduler-*.txt
-          retention-days: 3
+          python3 .github/scripts/test-ci-plan.py
 
   testbin:
-    needs: wasm
+    needs: [plan, wasm]
+    if: needs.plan.outputs.core == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'schedule' && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
+        os: ${{ fromJSON((github.event_name == 'schedule' || inputs.macos) && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -387,6 +231,8 @@ jobs:
         run: |
           go test -c -race -o cli.test ./internal/cli/
           SHARD_TEST_BIN="$PWD/cli.test" bash scripts/shard-tests.sh --all "$CLI_SHARDS" >shards.tsv
+      - name: Every internal/cli test lands in exactly one shard
+        run: SHARD_TEST_BIN="$PWD/cli.test" bash scripts/shard-tests.sh --check "$CLI_SHARDS"
       - uses: actions/upload-artifact@v7
         with:
           name: cli-test-${{ matrix.os }}
@@ -397,14 +243,17 @@ jobs:
           retention-days: 1
 
   test:
-    needs: testbin
+    needs: [plan, testbin]
+    if: needs.plan.outputs.core == 'true'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    # A shard takes about 9 minutes on Linux and 23 on macOS at three shards.
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 45 || 20 }}
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'schedule' && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
-        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+        os: ${{ fromJSON((github.event_name == 'schedule' || inputs.macos) && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
+        # One entry per shard: keep this list at CLI_SHARDS entries.
+        shard: [0, 1, 2]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -426,10 +275,12 @@ jobs:
           # a detached `30m` reads as a subcommand.
           # -test.v is what makes shard-weights.json re-recordable from a green
           # run's logs, on the hardware the weights balance.
-          "$GITHUB_WORKSPACE/cli.test" -test.v "-test.timeout=30m" "-test.run=$run"
+          # The Go timeout fires before the job timeout, so a hang dumps its goroutines.
+          "$GITHUB_WORKSPACE/cli.test" -test.v "-test.timeout=${{ matrix.os == 'macos-latest' && '40m' || '18m' }}" "-test.run=$run"
 
   test-pkgs:
-    needs: wasm
+    needs: [plan, wasm]
+    if: needs.plan.outputs.core == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -437,7 +288,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
         group: [heavy, light]
-        exclude: ${{ fromJSON(github.event_name != 'schedule' && '[{"os":"macos-latest"}]' || '[]') }}
+        exclude: ${{ fromJSON(!(github.event_name == 'schedule' || inputs.macos) && '[{"os":"macos-latest"}]' || '[]') }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -481,26 +332,15 @@ jobs:
           fi
           echo "$pkgs" | xargs go test -race -timeout 30m
 
-  shard-coverage:
-    needs: wasm
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.commit || github.sha }}
-      - uses: ./.github/actions/go
-      - uses: ./.github/actions/wasm
-      - name: Every internal/cli test lands in exactly one shard
-        run: bash scripts/shard-tests.sh --check "$CLI_SHARDS"
-
   rust:
+    needs: plan
+    if: needs.plan.outputs.core == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 5
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'schedule' && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
+        os: ${{ fromJSON((github.event_name == 'schedule' || inputs.macos) && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -510,13 +350,14 @@ jobs:
         run: cargo test --manifest-path format-core/Cargo.toml
 
   vet:
-    needs: wasm
+    needs: [plan, wasm]
+    if: needs.plan.outputs.core == 'true'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 5
+    timeout-minutes: 8
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'schedule' && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
+        os: ${{ fromJSON((github.event_name == 'schedule' || inputs.macos) && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -525,26 +366,21 @@ jobs:
       - uses: ./.github/actions/wasm
       - name: Vet
         run: go vet ./...
-
-  build:
-    needs: wasm
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 5
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ fromJSON(github.event_name == 'schedule' && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.commit || github.sha }}
-      - uses: ./.github/actions/go
-      - uses: ./.github/actions/wasm
       - name: Build
         run: go build ./...
+      # Windows is not shipped, but internal/semsearch/index keeps a Windows
+      # mapping seam; this keeps it compiling.
+      - name: Cross-build the Windows semantic index
+        if: runner.os == 'Linux'
+        env:
+          CGO_ENABLED: "0"
+          GOOS: windows
+          GOARCH: amd64
+        run: go build ./internal/semsearch/index
 
   lint:
-    needs: wasm
+    needs: [plan, wasm]
+    if: needs.plan.outputs.core == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -567,7 +403,8 @@ jobs:
           version: ${{ steps.golangci.outputs.version }}
 
   vuln:
-    needs: wasm
+    needs: [plan, wasm]
+    if: needs.plan.outputs.core == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -582,7 +419,8 @@ jobs:
           govulncheck ./...
 
   hook-tests:
-    needs: wasm
+    needs: [plan, wasm]
+    if: needs.plan.outputs.core == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -634,6 +472,8 @@ jobs:
         run: PYTHONPATH=plugin/capt-hook uv run --no-project --no-config --python 3.13 --with 'capt-hook>=12.77.0' --with pytest python -m pytest plugin/capt-hook/hooks/
 
   descriptor-agreement:
+    needs: plan
+    if: needs.plan.outputs.core == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

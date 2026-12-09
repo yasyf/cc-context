@@ -29,6 +29,7 @@ jobs:
   smoke:
     needs: release
     runs-on: macos-latest
+    timeout-minutes: 5
     steps:
       - uses: astral-sh/setup-uv@v8.2.0
       - name: Run ccx exec and ccx format from the released darwin_arm64 tarball
@@ -54,6 +55,7 @@ jobs:
   descriptor:
     needs: release
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       commit: ${{ steps.commit.outputs.sha }}
     permissions:
