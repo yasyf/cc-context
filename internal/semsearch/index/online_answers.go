@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	_ "modernc.org/sqlite" // Registers the SQLite driver with database/sql.
 
@@ -34,11 +35,16 @@ var onlineAnswerSchema = []string{
 
 // OnlineAnswerIndex holds one consistent snapshot of the online answer store for ranking.
 type OnlineAnswerIndex struct {
-	chunks   []semsearch.Chunk
-	vectors  [][]float32
-	lengths  []int
-	totalLen int
-	postings map[string][]rank.BM25Posting
+	chunks    []semsearch.Chunk
+	vectors   [][]float32
+	lengths   []int
+	totalLen  int
+	postings  map[string][]rank.BM25Posting
+	denseOnce sync.Once
+	denseDims int
+	denseCode []int8
+	denseSc   []float32
+	denseErr  []float32
 }
 
 var (
@@ -68,9 +74,6 @@ func (m *OnlineAnswerIndex) Position(i int) int { return i }
 
 // Chunk returns the path and line span for chunk row i.
 func (m *OnlineAnswerIndex) Chunk(i int) semsearch.Chunk { return m.chunks[i] }
-
-// Vector returns the float32 embedding for chunk row i.
-func (m *OnlineAnswerIndex) Vector(i int) []float32 { return m.vectors[i] }
 
 // Postings returns the sorted BM25 postings for term from the snapshot.
 func (m *OnlineAnswerIndex) Postings(term string) rank.BM25Postings {
@@ -136,9 +139,9 @@ type queryTermRecorder struct {
 	terms []string
 }
 
-func (*queryTermRecorder) Len() int                  { return 0 }
-func (*queryTermRecorder) Chunk(int) semsearch.Chunk { panic("unreachable") }
-func (*queryTermRecorder) Vector(int) []float32      { panic("unreachable") }
+func (*queryTermRecorder) Len() int                                { return 0 }
+func (*queryTermRecorder) Chunk(int) semsearch.Chunk               { panic("unreachable") }
+func (*queryTermRecorder) DenseTop([]float32, int) []rank.DenseHit { panic("unreachable") }
 func (r *queryTermRecorder) GetScores(tokens []string) []float64 {
 	r.terms = slices.Clone(tokens)
 	return nil

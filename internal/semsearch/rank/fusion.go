@@ -56,14 +56,15 @@ type Options struct {
 // the query embedding; vectors[i] is the embedding of chunks[i]. Mirrors
 // semble/search.py search.
 func Rank(query string, queryVec []float32, chunks []semsearch.Chunk, vectors [][]float32, opts Options) []semsearch.Result {
-	return rankCorpus(query, queryVec, denseCorpus{chunks: chunks, vectors: vectors}, chunks, opts, nil)
+	source := denseCorpus{chunks: chunks, vectors: vectors}
+	semantic := searchSemantic(queryVec, source, opts.TopK*5)
+	return rankCorpus(query, source, semantic, chunks, opts, nil)
 }
 
-func rankCorpus(query string, queryVec []float32, source corpus, chunks []semsearch.Chunk, opts Options, bm BM25Scorer) []semsearch.Result {
+func rankCorpus(query string, source corpus, semantic []scored, chunks []semsearch.Chunk, opts Options, bm BM25Scorer) []semsearch.Result {
 	alpha := ResolveAlpha(query, opts.Alpha)
 	candidateCount := opts.TopK * 5
 
-	semantic := searchSemantic(queryVec, source, candidateCount)
 	semanticScores := make(map[int]float64, len(semantic))
 	for _, h := range semantic {
 		semanticScores[h.idx] = h.score
@@ -140,13 +141,29 @@ func Cosine(a, b []float32) float64 {
 	return dot / (math.Sqrt(na) * math.Sqrt(nb))
 }
 
-func searchSemantic(queryVec []float32, source corpus, candidateCount int) []scored {
+func searchSemantic(queryVec []float32, source denseCorpus, candidateCount int) []scored {
 	if candidateCount < 1 || source.Len() == 0 {
 		return nil
 	}
 	hits := make([]scored, source.Len())
 	for i := range hits {
 		hits[i] = scored{idx: i, score: Cosine(queryVec, source.Vector(i))}
+	}
+	sortByScoreThenCanonical(hits, source.Chunk)
+	if candidateCount < len(hits) {
+		return hits[:candidateCount]
+	}
+	return hits
+}
+
+func searchDense(queryVec []float32, source AnswerCorpus, candidateCount int) []scored {
+	if candidateCount < 1 || source.Len() == 0 {
+		return nil
+	}
+	raw := source.DenseTop(queryVec, candidateCount)
+	hits := make([]scored, len(raw))
+	for i, h := range raw {
+		hits[i] = scored{idx: h.Index, score: h.Score}
 	}
 	sortByScoreThenCanonical(hits, source.Chunk)
 	if candidateCount < len(hits) {

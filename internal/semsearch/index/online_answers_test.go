@@ -196,7 +196,7 @@ func TestOnlineAnswersDefaultChunkerParityWithMultiChunkAndOversized(t *testing.
 			t.Fatalf("chunk count=%d want=%d", idx.Len(), len(chunks))
 		}
 		for i, vector := range vectors {
-			if !reflect.DeepEqual(idx.Vector(i), vector) {
+			if !reflect.DeepEqual(idx.vectors[i], vector) {
 				t.Fatalf("vector %d differs", i)
 			}
 		}
