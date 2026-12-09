@@ -87,7 +87,7 @@ class NativeReleaseGateTest(unittest.TestCase):
                     profiles.append(os)
         self.assertEqual(len(profiles), EXPECTED_DYNAMIC_PROFILES)
         for profile in profiles:
-            self.assertIn("(github.event_name == 'schedule' || inputs.macos)", profile)
+            self.assertIn("needs.plan.outputs.macos == 'true'", profile)
             self.assertNotIn("github.event_name == 'workflow_dispatch'", profile)
 
     def test_weekly_schedule_and_one_full_suite_per_merge(self):
