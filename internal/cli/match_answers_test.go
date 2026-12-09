@@ -41,7 +41,7 @@ func TestAnswerMatchFramesBeforeSearch(t *testing.T) {
 				called = true
 				return nil, nil
 			}
-			err := answerMatchSession(t.Context(), strings.NewReader(tc.input), &output, &notes.AnswerCorpusCut{}, t.TempDir(), 5, search)
+			err := answerMatchSession(t.Context(), strings.NewReader(tc.input), &output, &notes.AnswerCorpusCut{}, notes.AnswerCorpusFilter{CacheDir: t.TempDir()}, 5, search)
 			if (err != nil) != tc.invalid {
 				t.Fatalf("error=%v invalid=%v", err, tc.invalid)
 			}
@@ -74,7 +74,7 @@ func TestAnswerMatchPreservesPythonPolicyInputs(t *testing.T) {
 			}
 			return nil, sentinel
 		}
-		if err := answerMatchSession(t.Context(), bytes.NewReader(input), &output, cut, t.TempDir(), 9, search); !errors.Is(err, sentinel) {
+		if err := answerMatchSession(t.Context(), bytes.NewReader(input), &output, cut, notes.AnswerCorpusFilter{CacheDir: t.TempDir()}, 9, search); !errors.Is(err, sentinel) {
 			t.Fatalf("search error=%v", err)
 		}
 		if !called {
@@ -133,7 +133,7 @@ func TestAnswerMatchHeldCutOldWriter(t *testing.T) {
 		}
 		return []string{id}, nil
 	}
-	if err := answerMatchSession(t.Context(), strings.NewReader(`{"type":"query","query":"old","exclude":[]}`), &output, cut, filter.CacheDir, 5, search); err != nil {
+	if err := answerMatchSession(t.Context(), strings.NewReader(`{"type":"query","query":"old","exclude":[]}`), &output, cut, filter, 5, search); err != nil {
 		t.Fatal(err)
 	}
 	decoder := json.NewDecoder(&output)
@@ -566,6 +566,147 @@ func TestAnswerMatchNoBuildServesBuiltGenerationWithoutRebuilding(t *testing.T) 
 	}
 	if len(res.Answers) != 0 {
 		t.Fatalf("--no-build after deleting indexed answer=%+v want empty", res.Answers)
+	}
+}
+
+func TestAnswerMatchNoBuildServesLastPublishedAcrossCutMove(t *testing.T) {
+	t.Setenv("CC_NOTES_ACTOR", "Corpus Test <corpus@example.com>")
+	f := vcstest.Repo(t)
+	writer, err := notes.Open(f.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = writer.Close() }()
+	first, _, err := writer.CreateAnswer(t.Context(), notes.AnswerSpec{
+		Title: "Deploy freeze",
+		Body:  "freeze deploys on Friday",
+		Tags:  []string{"scope:durable", "from:owner"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	root := t.TempDir()
+	openCut := func() (string, string) {
+		t.Helper()
+		reader, err := notes.Open(f.Dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = reader.Close() }()
+		cut, err := reader.OpenAnswerCorpus(t.Context(), notes.AnswerCorpusFilter{Labels: []string{"scope:durable"}, CacheDir: root})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = cut.Close() }()
+		return cut.Binding, cut.Generation
+	}
+
+	bindingA, genA := openCut()
+	_, _, err = runMatchAnswersCmdTest(t, testAnswerEmbedder{}, "", "--repo", f.Dir, "--corpus-dir", root, "--label", "scope:durable", "--build-only")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	f.Out(t, "git", "config", "ccx.cut-move", "cut-b")
+	second, _, err := writer.CreateAnswer(t.Context(), notes.AnswerSpec{
+		Title: "Spend cap",
+		Body:  "raise spend cap by 2500",
+		Tags:  []string{"scope:durable"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bindingB, genB := openCut()
+	if bindingB == bindingA || genB == genA {
+		t.Fatalf("cut did not move binding/generation: A=(%s, %s) B=(%s, %s)", bindingA, genA, bindingB, genB)
+	}
+
+	var queryTexts []string
+	queryEmb := testAnswerEmbedder{encode: func(texts []string) [][]float32 {
+		queryTexts = append(queryTexts, texts...)
+		vectors := make([][]float32, len(texts))
+		for i := range vectors {
+			vectors[i] = []float32{1, 0}
+		}
+		return vectors
+	}}
+	res, _, err := runMatchAnswersCmdTest(t, queryEmb, "deploy freeze Friday",
+		"--repo", f.Dir, "--corpus-dir", root, "--label", "scope:durable", "--json-session", "--no-build", "-k", "5",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(queryTexts, []string{"deploy freeze Friday"}) {
+		t.Fatalf("--no-build after cut move encoded %q, want only query", queryTexts)
+	}
+	if len(res.Answers) != 1 || res.Answers[0].ID != string(first.ID) || res.Answers[0].Title != "Deploy freeze" || res.Answers[0].Body != "freeze deploys on Friday" {
+		t.Fatalf("--no-build after cut move answers=%+v want [%s]", res.Answers, first.ID)
+	}
+	matrices, err := filepath.Glob(filepath.Join(root, "ccx", "*", "*.matrix"))
+	if err != nil || len(matrices) != 1 {
+		t.Fatalf("matrix files after --no-build=%v err=%v, want 1", matrices, err)
+	}
+	databases, err := filepath.Glob(filepath.Join(root, "ccx", "*", "index.sqlite"))
+	if err != nil || len(databases) != 1 {
+		t.Fatalf("database files after --no-build=%v err=%v, want 1", databases, err)
+	}
+
+	var otherFilterTexts []string
+	otherEmb := testAnswerEmbedder{encode: func(texts []string) [][]float32 {
+		otherFilterTexts = append(otherFilterTexts, texts...)
+		vectors := make([][]float32, len(texts))
+		for i := range vectors {
+			vectors[i] = []float32{1, 0}
+		}
+		return vectors
+	}}
+	res, _, err = runMatchAnswersCmdTest(t, otherEmb, "deploy freeze Friday",
+		"--repo", f.Dir, "--corpus-dir", root, "--label", "scope:durable", "--label", "from:owner", "--json-session", "--no-build", "-k", "5",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Answers) != 0 || len(otherFilterTexts) != 0 {
+		t.Fatalf("--no-build on unbuilt filter answers=%+v encoded=%q, want empty", res.Answers, otherFilterTexts)
+	}
+
+	_, _, err = runMatchAnswersCmdTest(t, testAnswerEmbedder{}, "", "--repo", f.Dir, "--corpus-dir", root, "--label", "scope:durable", "--build-only")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Out(t, "git", "config", "ccx.cut-move", "cut-c-next")
+	if _, _, err := writer.CreateAnswer(t.Context(), notes.AnswerSpec{
+		Title: "Pager rotation",
+		Body:  "handoff at 09:00 UTC",
+		Tags:  []string{"scope:durable"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	bindingC, genC := openCut()
+	if bindingC == bindingB || genC == genB {
+		t.Fatalf("cut C did not move binding/generation: B=(%s, %s) C=(%s, %s)", bindingB, genB, bindingC, genC)
+	}
+
+	res, _, err = runMatchAnswersCmdTest(t, testAnswerEmbedder{}, "spend cap",
+		"--repo", f.Dir, "--corpus-dir", root, "--label", "scope:durable", "--json-session", "--no-build", "-k", "5",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotIDs := make([]string, len(res.Answers))
+	for i, a := range res.Answers {
+		gotIDs[i] = a.ID
+	}
+	slices.Sort(gotIDs)
+	wantIDs := []string{string(first.ID), string(second.ID)}
+	slices.Sort(wantIDs)
+	if !slices.Equal(gotIDs, wantIDs) {
+		t.Fatalf("--no-build after second build answers=%v want=%v", gotIDs, wantIDs)
+	}
+	matrices, err = filepath.Glob(filepath.Join(root, "ccx", "*", "*.matrix"))
+	if err != nil || len(matrices) != 2 {
+		t.Fatalf("matrix files after cut C --no-build=%v err=%v, want 2", matrices, err)
 	}
 }
 

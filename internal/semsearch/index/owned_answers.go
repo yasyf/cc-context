@@ -42,9 +42,15 @@ type OwnedAnswerText interface {
 // OwnedAnswerCorpus carries body-free membership from one validated source cut.
 type OwnedAnswerCorpus struct {
 	Binding    string
+	Filter     string
 	Generation string
 	Documents  []OwnedAnswerDocument
 	Source     OwnedAnswerText
+}
+
+type ownedAnswerLatest struct {
+	Binding    string `json:"binding"`
+	Generation string `json:"generation"`
 }
 
 type ownedAnswerMember struct {
@@ -57,11 +63,44 @@ type ownedAnswerBuild struct {
 	chunks []semsearch.Chunk
 }
 
-func ownedAnswerDir(root, binding, model string, chunker Chunker, dims int) (string, string) {
+func ownedAnswerDir(root, binding, filter, model string, chunker Chunker, dims int) (string, string) {
 	var order [4]byte
 	binary.NativeEndian.PutUint32(order[:], 1)
-	identity := fmt.Sprintf("%d %q %q docs %q %d %x", ownedAnswerFormat, binding, model, chunker.ID(), dims, order)
+	identity := fmt.Sprintf("%d %q %q %q docs %q %d %x", ownedAnswerFormat, binding, filter, model, chunker.ID(), dims, order)
 	return identity, filepath.Join(root, "ccx", contentHash(identity))
+}
+
+func ownedAnswerLatestPath(root, filter, model string, chunker Chunker, dims int) string {
+	var order [4]byte
+	binary.NativeEndian.PutUint32(order[:], 1)
+	key := fmt.Sprintf("%d %q %q docs %q %d %x", ownedAnswerFormat, filter, model, chunker.ID(), dims, order)
+	return filepath.Join(root, "ccx", "latest-"+contentHash(key)+".json")
+}
+
+func readOwnedAnswerLatest(path string) (ownedAnswerLatest, bool, error) {
+	data, err := os.ReadFile(path) // #nosec G304 G703 -- fixed latest pointer in the configured cache's SHA-256 namespace
+	if errors.Is(err, os.ErrNotExist) {
+		return ownedAnswerLatest{}, false, nil
+	}
+	if err != nil {
+		return ownedAnswerLatest{}, false, err
+	}
+	var latest ownedAnswerLatest
+	if err := json.Unmarshal(data, &latest); err != nil {
+		return ownedAnswerLatest{}, false, err
+	}
+	if latest.Generation == "" {
+		return ownedAnswerLatest{}, false, nil
+	}
+	return latest, true, nil
+}
+
+func storeOwnedAnswerLatest(path, binding, generation string) error {
+	data, err := json.Marshal(ownedAnswerLatest{Binding: binding, Generation: generation})
+	if err != nil {
+		return err
+	}
+	return cache.Store(path, data, 0o600)
 }
 
 func ownedAnswerHistory(dir string) ([]string, error) {
@@ -101,23 +140,54 @@ func HasPublishedOwnedAnswers(root string) (bool, error) {
 	return false, nil
 }
 
-// LoadPublishedOwnedAnswers maps corpus.Generation if retained, else the last
-// published generation for corpus.Binding, without building or refreshing.
+// LoadPublishedOwnedAnswers maps corpus.Generation if retained, else the newest
+// published generation for root and corpus.Filter, without building or refreshing.
 func LoadPublishedOwnedAnswers(ctx context.Context, corpus OwnedAnswerCorpus, root string, chunker Chunker, model string, dims int) (*OwnedAnswerIndex, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}
-	identity, dir := ownedAnswerDir(root, corpus.Binding, model, chunker, dims)
-	if _, err := os.Stat(dir); err != nil { // #nosec G703 -- configured cache root with SHA-256 child keys, not query text
+	identity, dir := ownedAnswerDir(root, corpus.Binding, corpus.Filter, model, chunker, dims)
+	if _, err := os.Stat(dir); err == nil { // #nosec G703 -- configured cache root with SHA-256 child keys, not query text
+		idx, found, err := mapExactPublishedOwnedAnswers(ctx, dir, identity, corpus.Binding, corpus.Generation, len(corpus.Documents), dims)
+		if err != nil || found {
+			return idx, found, err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, false, err
+	}
+	latest, ok, err := readOwnedAnswerLatest(ownedAnswerLatestPath(root, corpus.Filter, model, chunker, dims))
+	if err != nil || !ok {
+		return nil, false, err
+	}
+	latestIdentity, latestDir := ownedAnswerDir(root, latest.Binding, corpus.Filter, model, chunker, dims)
+	if _, err := os.Stat(latestDir); err != nil { // #nosec G703 -- configured cache root with SHA-256 child keys, not query text
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, false, nil
 		}
 		return nil, false, err
 	}
-	return mapPublishedOwnedAnswers(ctx, dir, identity, corpus.Generation, len(corpus.Documents), dims)
+	return mapLatestPublishedOwnedAnswers(ctx, latestDir, latestIdentity, latest.Binding, latest.Generation, dims)
 }
 
-func mapPublishedOwnedAnswers(ctx context.Context, dir, identity, generation string, documents, dims int) (*OwnedAnswerIndex, bool, error) {
+func mapExactPublishedOwnedAnswers(ctx context.Context, dir, identity, binding, generation string, documents, dims int) (*OwnedAnswerIndex, bool, error) {
+	var idx *OwnedAnswerIndex
+	var found bool
+	err := cache.WithLock(ctx, dir, "publication", func() error {
+		generations, err := ownedAnswerHistory(dir)
+		if err != nil || !slices.Contains(generations, generation) {
+			return err
+		}
+		path := filepath.Join(dir, contentHash(generation)+".matrix")
+		idx, found, err = mapOwnedAnswers(ctx, path, identity, generation, documents, dims)
+		if idx != nil {
+			idx.Binding = binding
+		}
+		return err
+	})
+	return idx, found, err
+}
+
+func mapLatestPublishedOwnedAnswers(ctx context.Context, dir, identity, binding, preferred string, dims int) (*OwnedAnswerIndex, bool, error) {
 	var idx *OwnedAnswerIndex
 	var found bool
 	err := cache.WithLock(ctx, dir, "publication", func() error {
@@ -126,13 +196,14 @@ func mapPublishedOwnedAnswers(ctx context.Context, dir, identity, generation str
 			return err
 		}
 		target := generations[0]
-		wantDocs := -1
-		if slices.Contains(generations, generation) {
-			target = generation
-			wantDocs = documents
+		if slices.Contains(generations, preferred) {
+			target = preferred
 		}
 		path := filepath.Join(dir, contentHash(target)+".matrix")
-		idx, found, err = mapOwnedAnswers(ctx, path, identity, target, wantDocs, dims)
+		idx, found, err = mapOwnedAnswers(ctx, path, identity, target, -1, dims)
+		if idx != nil {
+			idx.Binding = binding
+		}
 		return err
 	})
 	return idx, found, err
@@ -147,7 +218,8 @@ func BuildOwnedAnswers(ctx context.Context, emb Embedder, corpus OwnedAnswerCorp
 	if len(corpus.Documents) == 0 {
 		return nil
 	}
-	identity, dir := ownedAnswerDir(root, corpus.Binding, model, chunker, emb.Dims())
+	identity, dir := ownedAnswerDir(root, corpus.Binding, corpus.Filter, model, chunker, emb.Dims())
+	latestPath := ownedAnswerLatestPath(root, corpus.Filter, model, chunker, emb.Dims())
 	if err := os.MkdirAll(dir, 0o700); err != nil { // #nosec G703 -- configured cache root with SHA-256 child keys, not query text
 		return fmt.Errorf("create owned answer cache: %w", err)
 	}
@@ -157,7 +229,7 @@ func BuildOwnedAnswers(ctx context.Context, emb Embedder, corpus OwnedAnswerCorp
 		return err
 	}
 	if found {
-		return idx.Close()
+		return errors.Join(storeOwnedAnswerLatest(latestPath, corpus.Binding, corpus.Generation), idx.Close())
 	}
 	genPath := filepath.Join(dir, ".build.gen")
 	for {
@@ -167,7 +239,7 @@ func BuildOwnedAnswers(ctx context.Context, emb Embedder, corpus OwnedAnswerCorp
 		var built *OwnedAnswerIndex
 		acquired, err := cache.TryWithLock(ctx, dir, "build", func() error {
 			var err error
-			built, err = buildAndPublishOwnedAnswers(ctx, dir, matrixPath, identity, emb, corpus, chunker)
+			built, err = buildAndPublishOwnedAnswers(ctx, dir, matrixPath, latestPath, identity, emb, corpus, chunker)
 			return err
 		})
 		if err != nil {
@@ -196,26 +268,33 @@ func LoadOwnedAnswers(ctx context.Context, emb Embedder, corpus OwnedAnswerCorpu
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	identity, dir := ownedAnswerDir(root, corpus.Binding, model, chunker, emb.Dims())
+	identity, dir := ownedAnswerDir(root, corpus.Binding, corpus.Filter, model, chunker, emb.Dims())
+	latestPath := ownedAnswerLatestPath(root, corpus.Filter, model, chunker, emb.Dims())
 	if err := os.MkdirAll(dir, 0o700); err != nil { // #nosec G703 -- configured cache root with SHA-256 child keys, not query text
 		return nil, fmt.Errorf("create owned answer cache: %w", err)
 	}
 	matrixPath := filepath.Join(dir, contentHash(corpus.Generation)+".matrix")
 	idx, found, err := mapRetainedOwnedAnswers(ctx, matrixPath, identity, corpus.Generation, len(corpus.Documents), emb.Dims())
 	if err != nil || found {
+		if idx != nil {
+			idx.Binding = corpus.Binding
+		}
 		return idx, err
 	}
 	err = cache.WithLock(ctx, dir, "build", func() error {
 		var err error
-		idx, err = buildAndPublishOwnedAnswers(ctx, dir, matrixPath, identity, emb, corpus, chunker)
+		idx, err = buildAndPublishOwnedAnswers(ctx, dir, matrixPath, latestPath, identity, emb, corpus, chunker)
 		return err
 	})
 	return idx, err
 }
 
-func buildAndPublishOwnedAnswers(ctx context.Context, dir, matrixPath, identity string, emb Embedder, corpus OwnedAnswerCorpus, chunker Chunker) (*OwnedAnswerIndex, error) {
+func buildAndPublishOwnedAnswers(ctx context.Context, dir, matrixPath, latestPath, identity string, emb Embedder, corpus OwnedAnswerCorpus, chunker Chunker) (*OwnedAnswerIndex, error) {
 	idx, found, err := mapRetainedOwnedAnswers(ctx, matrixPath, identity, corpus.Generation, len(corpus.Documents), emb.Dims())
 	if err != nil || found {
+		if idx != nil {
+			idx.Binding = corpus.Binding
+		}
 		return idx, err
 	}
 	genPath := filepath.Join(dir, ".build.gen")
@@ -251,7 +330,7 @@ func buildAndPublishOwnedAnswers(ctx context.Context, dir, matrixPath, identity 
 	if err != nil {
 		return nil, err
 	}
-	idx, found, err = publishRetainedOwnedAnswers(ctx, matrixPath, identity, corpus.Generation, len(members), emb.Dims(), data)
+	idx, found, err = publishRetainedOwnedAnswers(ctx, matrixPath, latestPath, identity, corpus.Binding, corpus.Generation, len(members), emb.Dims(), data)
 	if err != nil {
 		return nil, err
 	}
