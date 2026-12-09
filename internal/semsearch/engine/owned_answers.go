@@ -42,7 +42,7 @@ func MatchAnswersPublished(ctx context.Context, emb index.Embedder, corpus index
 	}
 	defer func() { err = errors.Join(err, idx.Close()) }()
 	var allowed map[string]bool
-	if idx.Generation != corpus.Generation {
+	if idx.Binding != corpus.Binding || idx.Generation != corpus.Generation {
 		allowed = make(map[string]bool, len(corpus.Documents))
 		for _, doc := range corpus.Documents {
 			allowed[doc.ID] = true

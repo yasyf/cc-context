@@ -374,7 +374,8 @@ func nativeMatchFixtureSession(ctx context.Context, config nativeMatchFixtureCon
 		return err
 	}
 	defer func() { err = errors.Join(err, client.Close()) }()
-	cut, err := client.OpenAnswerCorpus(ctx, notes.AnswerCorpusFilter{Program: program, Branch: branch, Labels: labels, CacheDir: root})
+	filter := notes.AnswerCorpusFilter{Program: program, Branch: branch, Labels: labels, CacheDir: root}
+	cut, err := client.OpenAnswerCorpus(ctx, filter)
 	if err != nil {
 		return err
 	}
@@ -403,5 +404,5 @@ func nativeMatchFixtureSession(ctx context.Context, config nativeMatchFixtureCon
 		}
 		return ids, nil
 	}
-	return answerMatchSession(ctx, os.Stdin, nativeMatchFixtureOutput{metrics}, cut, root, k, search)
+	return answerMatchSession(ctx, os.Stdin, nativeMatchFixtureOutput{metrics}, cut, filter, k, search)
 }

@@ -34,6 +34,7 @@ type OwnedAnswerWork struct {
 
 // OwnedAnswerIndex owns a read-only generation mapping; Close ends every borrowed view.
 type OwnedAnswerIndex struct {
+	Binding    string
 	Generation string
 	Reindexed  int
 	TotalFiles int

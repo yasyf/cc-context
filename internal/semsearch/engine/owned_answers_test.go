@@ -134,4 +134,27 @@ func TestMatchAnswersPublished(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(got, []string{"bbbbbbb"}) {
 		t.Fatalf("after-delete MatchAnswersPublished = (%v, %v), want [bbbbbbb]", got, err)
 	}
+
+	movedBinding := index.OwnedAnswerCorpus{
+		Binding:    "published-only-next",
+		Generation: "gen-1",
+		Documents:  []index.OwnedAnswerDocument{corpus.Documents[1]},
+		Source:     source,
+	}
+	got, err = MatchAnswersPublished(t.Context(), matchAnswerEmbedder{}, movedBinding, root, "alpha", nil, 5)
+	if err != nil || !reflect.DeepEqual(got, []string{"bbbbbbb"}) {
+		t.Fatalf("moved-binding MatchAnswersPublished = (%v, %v), want [bbbbbbb]", got, err)
+	}
+
+	otherFilter := index.OwnedAnswerCorpus{
+		Binding:    "published-only-next",
+		Filter:     `{"labels":["scope:other"]}`,
+		Generation: "gen-4",
+		Documents:  corpus.Documents,
+		Source:     source,
+	}
+	got, err = MatchAnswersPublished(t.Context(), failOnEncodeEmbedder{}, otherFilter, root, "alpha", nil, 5)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("other-filter MatchAnswersPublished = (%v, %v), want (nil, nil)", got, err)
+	}
 }

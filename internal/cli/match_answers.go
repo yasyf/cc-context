@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -96,12 +97,27 @@ func validateAnswerCorpusFilter(filter notes.AnswerCorpusFilter) error {
 	return nil
 }
 
-func ownedAnswerCorpusFromCut(cut *notes.AnswerCorpusCut) index.OwnedAnswerCorpus {
+func answerCorpusFilterKey(filter notes.AnswerCorpusFilter) string {
+	labels := slices.Clone(filter.Labels)
+	slices.Sort(labels)
+	labels = slices.Compact(labels)
+	data, err := json.Marshal(struct {
+		Program string   `json:"program,omitempty"`
+		Branch  string   `json:"branch,omitempty"`
+		Labels  []string `json:"labels,omitempty"`
+	}{Program: filter.Program, Branch: filter.Branch, Labels: labels})
+	if err != nil {
+		panic(err)
+	}
+	return string(data)
+}
+
+func ownedAnswerCorpusFromCut(cut *notes.AnswerCorpusCut, filter notes.AnswerCorpusFilter) index.OwnedAnswerCorpus {
 	docs := make([]index.OwnedAnswerDocument, len(cut.Records))
 	for i, record := range cut.Records {
 		docs[i] = index.OwnedAnswerDocument{ID: record.ShortID, Path: record.Path, TextDigest: record.TextDigest}
 	}
-	return index.OwnedAnswerCorpus{Binding: cut.Binding, Generation: cut.Generation, Documents: docs, Source: cut}
+	return index.OwnedAnswerCorpus{Binding: cut.Binding, Filter: answerCorpusFilterKey(filter), Generation: cut.Generation, Documents: docs, Source: cut}
 }
 
 func runAnswerMatch(ctx context.Context, input io.Reader, output io.Writer, repo string, filter notes.AnswerCorpusFilter, k int) error {
@@ -122,7 +138,7 @@ func runAnswerMatchWith(ctx context.Context, input io.Reader, output io.Writer, 
 		return err
 	}
 	defer func() { err = errors.Join(err, cut.Close()) }()
-	return answerMatchSession(ctx, input, output, cut, filter.CacheDir, k, search)
+	return answerMatchSession(ctx, input, output, cut, filter, k, search)
 }
 
 func runAnswerBuildWith(ctx context.Context, repo string, filter notes.AnswerCorpusFilter, build answerMatchBuilder) (err error) {
@@ -139,14 +155,14 @@ func runAnswerBuildWith(ctx context.Context, repo string, filter notes.AnswerCor
 		return err
 	}
 	defer func() { err = errors.Join(err, cut.Close()) }()
-	corpus := ownedAnswerCorpusFromCut(cut)
+	corpus := ownedAnswerCorpusFromCut(cut, filter)
 	if len(corpus.Documents) == 0 {
 		return nil
 	}
 	return build(ctx, corpus, filter.CacheDir)
 }
 
-func answerMatchSession(ctx context.Context, input io.Reader, output io.Writer, cut *notes.AnswerCorpusCut, root string, k int, search answerMatchSearcher) error {
+func answerMatchSession(ctx context.Context, input io.Reader, output io.Writer, cut *notes.AnswerCorpusCut, filter notes.AnswerCorpusFilter, k int, search answerMatchSearcher) error {
 	encoder := json.NewEncoder(output)
 	if err := encoder.Encode(struct {
 		Type     string `json:"type"`
@@ -175,7 +191,7 @@ func answerMatchSession(ctx context.Context, input io.Reader, output io.Writer, 
 	for _, id := range request.Exclude {
 		excluded[id] = true
 	}
-	corpus := ownedAnswerCorpusFromCut(cut)
+	corpus := ownedAnswerCorpusFromCut(cut, filter)
 	candidate := false
 	for _, record := range cut.Records {
 		if !excluded[record.ShortID] {
@@ -187,7 +203,7 @@ func answerMatchSession(ctx context.Context, input io.Reader, output io.Writer, 
 	if !candidate || strings.TrimSpace(*request.Query) == "" {
 		return encoder.Encode(result)
 	}
-	ids, err := search(ctx, corpus, root, *request.Query, request.Exclude, k)
+	ids, err := search(ctx, corpus, filter.CacheDir, *request.Query, request.Exclude, k)
 	if err != nil {
 		return err
 	}

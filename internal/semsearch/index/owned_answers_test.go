@@ -280,6 +280,56 @@ func TestLoadPublishedOwnedAnswers(t *testing.T) {
 	if source.reads.Load() != 0 || chunker.calls.Load() != 0 {
 		t.Fatalf("LoadPublishedOwnedAnswers rebuilt: reads=%d chunks=%d", source.reads.Load(), chunker.calls.Load())
 	}
+
+	movedBinding := corpus
+	movedBinding.Binding = "records-epoch-B"
+	movedBinding.Generation = "generation-C"
+	movedIdx, found, err := LoadPublishedOwnedAnswers(t.Context(), movedBinding, root, chunker, "test-model", 8)
+	if err != nil || !found {
+		t.Fatalf("moved-binding LoadPublishedOwnedAnswers: found=%v err=%v", found, err)
+	}
+	if movedIdx.Binding != "records-epoch-A" || movedIdx.Generation != builtGeneration || movedIdx.TotalFiles != 32 {
+		t.Fatalf("moved-binding=(%q, %q, %d), want (%q, %q, 32)", movedIdx.Binding, movedIdx.Generation, movedIdx.TotalFiles, "records-epoch-A", builtGeneration)
+	}
+	if err := movedIdx.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if source.reads.Load() != 0 || chunker.calls.Load() != 0 {
+		t.Fatalf("moved-binding LoadPublishedOwnedAnswers rebuilt: reads=%d chunks=%d", source.reads.Load(), chunker.calls.Load())
+	}
+	_, movedDir := ownedAnswerDir(root, movedBinding.Binding, movedBinding.Filter, "test-model", chunker, 8)
+	if _, err := os.Stat(movedDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("moved-binding LoadPublishedOwnedAnswers created dir %s: %v", movedDir, err)
+	}
+
+	otherFilter := movedBinding
+	otherFilter.Filter = `{"labels":["scope:other"]}`
+	otherIdx, found, err := LoadPublishedOwnedAnswers(t.Context(), otherFilter, root, chunker, "test-model", 8)
+	if err != nil || found || otherIdx != nil {
+		t.Fatalf("other-filter LoadPublishedOwnedAnswers=(%v, %v, %v), want (nil, false, nil)", otherIdx, found, err)
+	}
+
+	if err := BuildOwnedAnswers(t.Context(), &countingEmbedder{}, movedBinding, root, chunker, "test-model"); err != nil {
+		t.Fatal(err)
+	}
+	source.reads.Store(0)
+	chunker.calls.Store(0)
+	thirdBinding := movedBinding
+	thirdBinding.Binding = "records-epoch-C"
+	thirdBinding.Generation = "generation-D"
+	newestIdx, found, err := LoadPublishedOwnedAnswers(t.Context(), thirdBinding, root, chunker, "test-model", 8)
+	if err != nil || !found {
+		t.Fatalf("newest LoadPublishedOwnedAnswers: found=%v err=%v", found, err)
+	}
+	if newestIdx.Binding != "records-epoch-B" || newestIdx.Generation != "generation-C" || newestIdx.TotalFiles != 33 {
+		t.Fatalf("newest=(%q, %q, %d), want (%q, %q, 33)", newestIdx.Binding, newestIdx.Generation, newestIdx.TotalFiles, "records-epoch-B", "generation-C")
+	}
+	if err := newestIdx.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if source.reads.Load() != 0 || chunker.calls.Load() != 0 {
+		t.Fatalf("newest LoadPublishedOwnedAnswers rebuilt: reads=%d chunks=%d", source.reads.Load(), chunker.calls.Load())
+	}
 }
 
 func TestOwnedAnswersHeldReaderAllowsGenerationAdvance(t *testing.T) {

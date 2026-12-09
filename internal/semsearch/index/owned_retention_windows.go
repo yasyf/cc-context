@@ -15,7 +15,7 @@ func mapRetainedOwnedAnswers(ctx context.Context, path, identity, generation str
 	return mapOwnedAnswers(ctx, path, identity, generation, documents, dims)
 }
 
-func publishRetainedOwnedAnswers(ctx context.Context, path, identity, generation string, documents, dims int, data []byte) (*OwnedAnswerIndex, bool, error) {
+func publishRetainedOwnedAnswers(ctx context.Context, path, latestPath, identity, binding, generation string, documents, dims int, data []byte) (*OwnedAnswerIndex, bool, error) {
 	var idx *OwnedAnswerIndex
 	var found bool
 	dir := filepath.Dir(path)
@@ -45,6 +45,13 @@ func publishRetainedOwnedAnswers(ctx context.Context, path, identity, generation
 			found = false
 			return errors.Join(err, closeErr)
 		}
+		if err := storeOwnedAnswerLatest(latestPath, binding, generation); err != nil {
+			closeErr := idx.Close()
+			idx = nil
+			found = false
+			return errors.Join(err, closeErr)
+		}
+		idx.Binding = binding
 		return nil
 	})
 	return idx, found, err
