@@ -39,6 +39,7 @@ type cachedOnlineStore struct {
 	writer        *onlineAnswerStore
 	readerDB      *sql.DB
 	readerConn    *sql.Conn
+	fileInfo      os.FileInfo
 	storedVersion int64
 	storedDocs    map[string]storedOnlineDoc
 	snap          *cachedOnlineSnapshot
@@ -114,10 +115,11 @@ func (c *OnlineAnswerCache) storeFor(path string) (*cachedOnlineStore, error) {
 	return s, nil
 }
 
-func (s *cachedOnlineStore) close() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.closed = true
+func (s *cachedOnlineStore) statPath() (os.FileInfo, error) {
+	return os.Stat(s.path) // #nosec G703 -- fixed SQLite file in the configured cache's SHA-256 namespace
+}
+
+func (s *cachedOnlineStore) closeHandlesLocked() error {
 	var errs []error
 	if s.readerConn != nil {
 		errs = append(errs, s.readerConn.Close())
@@ -131,10 +133,37 @@ func (s *cachedOnlineStore) close() error {
 		errs = append(errs, s.writer.close())
 		s.writer = nil
 	}
+	s.fileInfo = nil
 	s.storedDocs = nil
 	s.storedVersion = 0
 	s.snap = nil
 	return errors.Join(errs...)
+}
+
+func (s *cachedOnlineStore) dropIfReplacedLocked() error {
+	if s.writer == nil && s.readerDB == nil && s.readerConn == nil {
+		return nil
+	}
+	info, err := s.statPath()
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			_ = s.closeHandlesLocked()
+			return nil
+		}
+		return err
+	}
+	if s.fileInfo != nil && os.SameFile(s.fileInfo, info) {
+		return nil
+	}
+	_ = s.closeHandlesLocked()
+	return nil
+}
+
+func (s *cachedOnlineStore) close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closed = true
+	return s.closeHandlesLocked()
 }
 
 func (s *cachedOnlineStore) resetReader() {
@@ -156,7 +185,13 @@ func (s *cachedOnlineStore) ensureHandles(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		info, err := s.statPath()
+		if err != nil {
+			_ = w.close()
+			return err
+		}
 		s.writer = w
+		s.fileInfo = info
 	}
 	if s.readerDB == nil {
 		dsn, err := onlineAnswerReaderDSN(s.path)
@@ -196,8 +231,12 @@ func (s *cachedOnlineStore) syncCapped(ctx context.Context, emb Embedder, corpus
 		s.mu.Unlock()
 		return sql.ErrConnDone
 	}
+	if err := s.dropIfReplacedLocked(); err != nil {
+		s.mu.Unlock()
+		return err
+	}
 	if s.writer == nil {
-		_, statErr := os.Stat(s.path) // #nosec G703 -- fixed SQLite file in the configured cache's SHA-256 namespace
+		_, statErr := s.statPath()
 		if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
 			s.mu.Unlock()
 			return statErr
@@ -217,6 +256,9 @@ func (s *cachedOnlineStore) syncCapped(ctx context.Context, emb Embedder, corpus
 			}
 			s.mu.Lock()
 			defer s.mu.Unlock()
+			if err := s.dropIfReplacedLocked(); err != nil {
+				return err
+			}
 			if err := s.ensureHandles(ctx); err != nil {
 				return err
 			}
@@ -241,6 +283,9 @@ func (s *cachedOnlineStore) syncCapped(ctx context.Context, emb Embedder, corpus
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.dropIfReplacedLocked(); err != nil {
+		return err
+	}
 	if err := s.ensureHandles(ctx); err != nil {
 		return err
 	}
@@ -259,8 +304,12 @@ func (s *cachedOnlineStore) load(ctx context.Context, emb Embedder, corpus Owned
 		s.mu.Unlock()
 		return nil, sql.ErrConnDone
 	}
+	if err := s.dropIfReplacedLocked(); err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
 	if s.writer == nil {
-		_, statErr := os.Stat(s.path) // #nosec G703 -- fixed SQLite file in the configured cache's SHA-256 namespace
+		_, statErr := s.statPath()
 		if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
 			s.mu.Unlock()
 			return nil, statErr
@@ -280,6 +329,9 @@ func (s *cachedOnlineStore) load(ctx context.Context, emb Embedder, corpus Owned
 			}
 			s.mu.Lock()
 			defer s.mu.Unlock()
+			if err := s.dropIfReplacedLocked(); err != nil {
+				return nil, err
+			}
 			if err := s.ensureHandles(ctx); err != nil {
 				return nil, err
 			}
@@ -307,6 +359,9 @@ func (s *cachedOnlineStore) load(ctx context.Context, emb Embedder, corpus Owned
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.dropIfReplacedLocked(); err != nil {
+		return nil, err
+	}
 	if err := s.ensureHandles(ctx); err != nil {
 		return nil, err
 	}

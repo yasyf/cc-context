@@ -2,7 +2,9 @@ package index
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
+	"os"
 	"reflect"
 	"slices"
 	"sync/atomic"
@@ -516,4 +518,180 @@ func TestOnlineAnswerCacheParityWithOneShotAcrossChurn(t *testing.T) {
 	filtered := corpus
 	filtered.Documents = slices.Clone(corpus.Documents[:4])
 	assertParity("after-overcap-filter", filtered, 1)
+}
+
+func makeOnlineAnswerCorpus(docs map[string]string) OwnedAnswerCorpus {
+	source := &onlineAnswerTexts{texts: docs}
+	ids := make([]string, 0, len(docs))
+	for id := range docs {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	out := make([]OwnedAnswerDocument, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, OwnedAnswerDocument{
+			ID:         id,
+			Path:       id + ".md",
+			TextDigest: contentHash(docs[id]),
+		})
+	}
+	return OwnedAnswerCorpus{Binding: "records-epoch-A", Generation: "generation-A", Documents: out, Source: source}
+}
+
+func removeSQLiteFiles(t *testing.T, dbPath string) {
+	t.Helper()
+	for _, p := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestOnlineAnswerCacheReopensReplacedOrDeletedStore(t *testing.T) {
+	corpus1 := makeOnlineAnswerCorpus(map[string]string{
+		"old0001": "# Old One\n\nalpha store_one_only first",
+		"old0002": "# Old Two\n\nalpha store_one_only second",
+	})
+	corpus2 := makeOnlineAnswerCorpus(map[string]string{
+		"new0001": "# New One\n\nalpha store_two_only first",
+		"new0002": "# New Two\n\nalpha store_two_only second",
+		"new0003": "# New Three\n\nalpha store_two_only third",
+	})
+
+	t.Run("deleted and rebuilt at same path", func(t *testing.T) {
+		chunker := &onlineAnswerChunker{}
+		root := t.TempDir()
+		cache := NewOnlineAnswerCache()
+		t.Cleanup(func() {
+			if err := cache.Close(); err != nil {
+				t.Fatal(err)
+			}
+		})
+
+		emb := &countingEmbedder{}
+		idx1, err := cache.Load(t.Context(), emb, corpus1, root, chunker, "test-model", "store_one_only", -1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if idx1.Len() != 2 {
+			t.Fatalf("initial len=%d, want 2", idx1.Len())
+		}
+
+		dbPath := onlineAnswerPath(root, corpus1.Filter, "test-model", chunker, emb.Dims())
+		removeSQLiteFiles(t, dbPath)
+		if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, corpus2, root, chunker, "test-model"); err != nil {
+			t.Fatal(err)
+		}
+
+		checkEmb := &countingEmbedder{}
+		idx2, err := cache.Load(t.Context(), checkEmb, corpus2, root, chunker, "test-model", "store_two_only", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if checkEmb.encoded != 0 {
+			t.Fatalf("reopened store re-embedded docs: encoded=%d", checkEmb.encoded)
+		}
+		if idx2.Len() != 3 {
+			t.Fatalf("reopened len=%d, want 3", idx2.Len())
+		}
+		gotPaths := make([]string, idx2.Len())
+		for i := range idx2.Len() {
+			gotPaths[i] = idx2.Chunk(i).Path
+		}
+		if want := []string{"new0001.md", "new0002.md", "new0003.md"}; !slices.Equal(gotPaths, want) {
+			t.Fatalf("reopened chunk paths=%v, want %v", gotPaths, want)
+		}
+		hits := rank.Answers("store_two_only", detVec("store_two_only", checkEmb.Dims()), idx2, 5)
+		if len(hits) != 3 {
+			t.Fatalf("reopened hits=%v, want 3", hits)
+		}
+	})
+
+	t.Run("renamed into place", func(t *testing.T) {
+		chunker := &onlineAnswerChunker{}
+		root := t.TempDir()
+		cache := NewOnlineAnswerCache()
+		t.Cleanup(func() {
+			if err := cache.Close(); err != nil {
+				t.Fatal(err)
+			}
+		})
+
+		emb := &countingEmbedder{}
+		if _, err := cache.Load(t.Context(), emb, corpus1, root, chunker, "test-model", "store_one_only", -1); err != nil {
+			t.Fatal(err)
+		}
+
+		altRoot := t.TempDir()
+		if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, corpus2, altRoot, chunker, "test-model"); err != nil {
+			t.Fatal(err)
+		}
+		dbPath := onlineAnswerPath(root, corpus1.Filter, "test-model", chunker, emb.Dims())
+		altPath := onlineAnswerPath(altRoot, corpus2.Filter, "test-model", chunker, emb.Dims())
+		for _, p := range []string{dbPath + "-wal", dbPath + "-shm"} {
+			if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Rename(altPath, dbPath); err != nil {
+			t.Fatal(err)
+		}
+
+		checkEmb := &countingEmbedder{}
+		idx2, err := cache.Load(t.Context(), checkEmb, corpus2, root, chunker, "test-model", "store_two_only", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if checkEmb.encoded != 0 || idx2.Len() != 3 {
+			t.Fatalf("renamed store encoded=%d len=%d, want 0/3", checkEmb.encoded, idx2.Len())
+		}
+		gotPaths := make([]string, idx2.Len())
+		for i := range idx2.Len() {
+			gotPaths[i] = idx2.Chunk(i).Path
+		}
+		if want := []string{"new0001.md", "new0002.md", "new0003.md"}; !slices.Equal(gotPaths, want) {
+			t.Fatalf("renamed chunk paths=%v, want %v", gotPaths, want)
+		}
+	})
+
+	t.Run("deleted without replacement", func(t *testing.T) {
+		chunker := &onlineAnswerChunker{}
+		root := t.TempDir()
+		cache := NewOnlineAnswerCache()
+		t.Cleanup(func() {
+			if err := cache.Close(); err != nil {
+				t.Fatal(err)
+			}
+		})
+
+		emb := &countingEmbedder{}
+		if _, err := cache.Load(t.Context(), emb, corpus1, root, chunker, "test-model", "store_one_only", -1); err != nil {
+			t.Fatal(err)
+		}
+
+		dbPath := onlineAnswerPath(root, corpus1.Filter, "test-model", chunker, emb.Dims())
+		removeSQLiteFiles(t, dbPath)
+
+		idxMissing, err := cache.Load(t.Context(), &countingEmbedder{}, corpus1, root, chunker, "test-model", "store_one_only", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if idxMissing.Len() != 0 {
+			t.Fatalf("deleted store still returned %d chunks", idxMissing.Len())
+		}
+		if _, err := os.Stat(dbPath); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("over-cap load recreated deleted store: %v", err)
+		}
+
+		idxRebuilt, err := cache.Load(t.Context(), &countingEmbedder{}, corpus1, root, chunker, "test-model", "store_one_only", -1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if idxRebuilt.Len() != 2 {
+			t.Fatalf("rebuilt len=%d, want 2", idxRebuilt.Len())
+		}
+		if _, err := os.Stat(dbPath); err != nil {
+			t.Fatalf("rebuilt store missing on disk: %v", err)
+		}
+	})
 }
