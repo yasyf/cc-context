@@ -10,16 +10,25 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// flockExclusive acquires an exclusive advisory lock on f, retrying the
-// non-blocking flock until it succeeds or ctx is done.
+func flockTryExclusive(f *os.File) (bool, error) {
+	err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+	if err == nil {
+		return true, nil
+	}
+	if err == unix.EWOULDBLOCK {
+		return false, nil
+	}
+	return false, err
+}
+
 func flockExclusive(ctx context.Context, f *os.File) error {
 	for {
-		err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
-		if err == nil {
-			return nil
-		}
-		if err != unix.EWOULDBLOCK {
+		acquired, err := flockTryExclusive(f)
+		if err != nil {
 			return err
+		}
+		if acquired {
+			return nil
 		}
 		select {
 		case <-ctx.Done():

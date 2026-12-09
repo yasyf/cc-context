@@ -34,6 +34,7 @@ type OwnedAnswerWork struct {
 
 // OwnedAnswerIndex owns a read-only generation mapping; Close ends every borrowed view.
 type OwnedAnswerIndex struct {
+	Generation string
 	Reindexed  int
 	TotalFiles int
 	Work       OwnedAnswerWork
@@ -199,7 +200,7 @@ func decodeOwnedAnswers(data []byte, identity, generation string, documents, dim
 	if err != nil {
 		return nil, err
 	}
-	if string(data[ownedMatrixHeader:identityEnd]) != identity || string(data[identityEnd:generationEnd]) != generation || header[4] != documents || header[6] != dims {
+	if string(data[ownedMatrixHeader:identityEnd]) != identity || string(data[identityEnd:generationEnd]) != generation || header[4] <= 0 || (documents >= 0 && header[4] != documents) || header[6] != dims {
 		return nil, fmt.Errorf("owned answer matrix identity mismatch")
 	}
 	rows := header[5]
@@ -236,7 +237,8 @@ func decodeOwnedAnswers(data []byte, identity, generation string, documents, dim
 		return nil, fmt.Errorf("owned answer matrix posting extent invalid")
 	}
 	m := &OwnedAnswerIndex{
-		TotalFiles: documents,
+		Generation: generation,
+		TotalFiles: header[4],
 		Work:       OwnedAnswerWork{MappedBytes: len(data)},
 		data:       data, rows: rows, dims: dims,
 		rowOffset: header[8], termOffset: header[10], terms: header[11],

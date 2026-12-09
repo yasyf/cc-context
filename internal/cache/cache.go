@@ -116,3 +116,29 @@ func WithLock(ctx context.Context, dir, name string, fn func() error) error {
 	}()
 	return fn()
 }
+
+// TryWithLock runs fn while holding an exclusive OS advisory lock on
+// dir/.<name>.lock if it can be acquired without waiting, reporting whether fn ran.
+func TryWithLock(ctx context.Context, dir, name string, fn func() error) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	path := filepath.Join(dir, "."+name+".lock")
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // lockfile path is under the trusted cache dir
+	if err != nil {
+		return false, fmt.Errorf("open lock %q: %w", path, err)
+	}
+	acquired, err := flockTryExclusive(f)
+	if err != nil || !acquired {
+		_ = f.Close()
+		if err != nil {
+			return false, fmt.Errorf("acquire lock %q: %w", path, err)
+		}
+		return false, nil
+	}
+	defer func() {
+		_ = flockUnlock(f)
+		_ = f.Close()
+	}()
+	return true, fn()
+}

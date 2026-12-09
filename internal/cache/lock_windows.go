@@ -10,18 +10,26 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// flockExclusive acquires an exclusive byte-range lock on f via LockFileEx,
-// retrying the non-blocking lock until it succeeds or ctx is done.
+func flockTryExclusive(f *os.File) (bool, error) {
+	var overlapped windows.Overlapped
+	err := windows.LockFileEx(windows.Handle(f.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &overlapped)
+	if err == nil {
+		return true, nil
+	}
+	if err == windows.ERROR_LOCK_VIOLATION {
+		return false, nil
+	}
+	return false, err
+}
+
 func flockExclusive(ctx context.Context, f *os.File) error {
-	h := windows.Handle(f.Fd())
 	for {
-		var overlapped windows.Overlapped
-		err := windows.LockFileEx(h, windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &overlapped)
-		if err == nil {
-			return nil
-		}
-		if err != windows.ERROR_LOCK_VIOLATION {
+		acquired, err := flockTryExclusive(f)
+		if err != nil {
 			return err
+		}
+		if acquired {
+			return nil
 		}
 		select {
 		case <-ctx.Done():

@@ -252,3 +252,144 @@ func TestOwnedAnswersWarmMappingDoesNotWaitForEmbedding(t *testing.T) {
 		t.Fatal(buildErr)
 	}
 }
+
+func TestBuildOwnedAnswersSecondSameGenerationExitsEarly(t *testing.T) {
+	corpus, source := ownedAnswerFixture(32)
+	root := t.TempDir()
+	chunker := &ownedAnswerChunker{}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	started := make(chan struct{})
+	resume := make(chan struct{})
+	firstDone := make(chan struct{})
+	var firstErr error
+	go func() {
+		defer close(firstDone)
+		firstErr = BuildOwnedAnswers(ctx, &ownedRetentionBlockedEmbedder{started: started, resume: resume}, corpus, root, chunker, "build-early-exit")
+	}()
+	t.Cleanup(func() { cancel(); <-firstDone })
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first build did not reach embedding")
+	}
+
+	idx, found, err := LoadPublishedOwnedAnswers(ctx, corpus, root, chunker, "build-early-exit", 8)
+	if err != nil || found || idx != nil {
+		t.Fatalf("no-build during cold build = (%v, %v, %v), want (nil, false, nil)", idx, found, err)
+	}
+
+	secondDone := make(chan struct{})
+	var secondErr error
+	secondEmb := &countingEmbedder{}
+	go func() {
+		defer close(secondDone)
+		secondErr = BuildOwnedAnswers(ctx, secondEmb, corpus, root, chunker, "build-early-exit")
+	}()
+	t.Cleanup(func() { cancel(); <-secondDone })
+	select {
+	case <-secondDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("second same-generation build waited behind first build")
+	}
+	if secondErr != nil {
+		t.Fatalf("second build error=%v", secondErr)
+	}
+	if secondEmb.encoded != 0 {
+		t.Fatalf("second build encoded %d texts, want 0", secondEmb.encoded)
+	}
+
+	close(resume)
+	select {
+	case <-firstDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first build did not finish")
+	}
+	if firstErr != nil {
+		t.Fatalf("first build error=%v", firstErr)
+	}
+	if source.reads.Load() != 32 || chunker.calls.Load() != 32 {
+		t.Fatalf("duplicate build work: reads=%d chunks=%d", source.reads.Load(), chunker.calls.Load())
+	}
+	idx, found, err = LoadPublishedOwnedAnswers(t.Context(), corpus, root, chunker, "build-early-exit", 8)
+	if err != nil || !found {
+		t.Fatalf("published generation missing after first build: found=%v err=%v", found, err)
+	}
+	if err := idx.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBuildOwnedAnswersNewerGenerationWaitsAndPublishes(t *testing.T) {
+	corpus1, source := ownedAnswerFixture(32)
+	corpus2 := corpus1
+	corpus2.Generation = "generation-B"
+	corpus2.Documents = slices.Clone(corpus1.Documents)
+	extraID := "0000099"
+	extraText := "# Added answer\n\nnewer generation content"
+	source.texts[extraID] = extraText
+	corpus2.Documents = append(corpus2.Documents, OwnedAnswerDocument{ID: extraID, Path: extraID + ".md", TextDigest: contentHash(extraText)})
+
+	root := t.TempDir()
+	chunker := &ownedAnswerChunker{}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	started := make(chan struct{})
+	resume := make(chan struct{})
+	firstDone := make(chan struct{})
+	var firstErr error
+	go func() {
+		defer close(firstDone)
+		firstErr = BuildOwnedAnswers(ctx, &ownedRetentionBlockedEmbedder{started: started, resume: resume}, corpus1, root, chunker, "build-newer")
+	}()
+	t.Cleanup(func() { cancel(); <-firstDone })
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first build did not reach embedding")
+	}
+
+	secondDone := make(chan struct{})
+	var secondErr error
+	secondEmb := &countingEmbedder{}
+	go func() {
+		defer close(secondDone)
+		secondErr = BuildOwnedAnswers(ctx, secondEmb, corpus2, root, chunker, "build-newer")
+	}()
+	t.Cleanup(func() { cancel(); <-secondDone })
+	select {
+	case <-secondDone:
+		t.Fatal("newer-generation build exited early while older generation was still building")
+	case <-time.After(250 * time.Millisecond):
+	}
+
+	close(resume)
+	select {
+	case <-firstDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first build did not finish")
+	}
+	select {
+	case <-secondDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("second build did not finish")
+	}
+	if firstErr != nil || secondErr != nil {
+		t.Fatalf("build errors: first=%v second=%v", firstErr, secondErr)
+	}
+	if secondEmb.encoded != 1 {
+		t.Fatalf("second build encoded %d texts, want 1 incremental document", secondEmb.encoded)
+	}
+	idx, found, err := LoadPublishedOwnedAnswers(t.Context(), corpus2, root, chunker, "build-newer", 8)
+	if err != nil || !found {
+		t.Fatalf("newer generation missing: found=%v err=%v", found, err)
+	}
+	defer func() {
+		if err := idx.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	if idx.Generation != corpus2.Generation || idx.TotalFiles != 33 {
+		t.Fatalf("published generation=%q files=%d, want %q and 33", idx.Generation, idx.TotalFiles, corpus2.Generation)
+	}
+}

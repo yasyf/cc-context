@@ -76,3 +76,62 @@ func TestMatchAnswersNonPositiveKUsesExistingDefault(t *testing.T) {
 		}
 	}
 }
+
+type failOnEncodeEmbedder struct{}
+
+func (failOnEncodeEmbedder) Dims() int { return 2 }
+
+func (failOnEncodeEmbedder) Encode(context.Context, []string) ([][]float32, error) {
+	panic("Encode called when no published generation exists")
+}
+
+func TestMatchAnswersPublished(t *testing.T) {
+	source := matchAnswerTexts{}
+	corpus := index.OwnedAnswerCorpus{Binding: "published-only", Generation: "gen-1", Source: source}
+	for _, id := range []string{"aaaaaaa", "bbbbbbb"} {
+		text := "# Title\n\nalpha beta"
+		source[id] = text
+		digest := sha256.Sum256([]byte(text))
+		corpus.Documents = append(corpus.Documents, index.OwnedAnswerDocument{ID: id, Path: id + ".md", TextDigest: hex.EncodeToString(digest[:])})
+	}
+	root := t.TempDir()
+
+	got, err := MatchAnswersPublished(t.Context(), failOnEncodeEmbedder{}, corpus, root, "alpha", nil, 5)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("cold MatchAnswersPublished = (%v, %v), want (nil, nil)", got, err)
+	}
+
+	if err := BuildOwnedAnswers(t.Context(), matchAnswerEmbedder{}, corpus, root); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err = MatchAnswersPublished(t.Context(), matchAnswerEmbedder{}, corpus, root, "alpha", nil, 5)
+	if err != nil || !reflect.DeepEqual(got, []string{"aaaaaaa", "bbbbbbb"}) {
+		t.Fatalf("warm MatchAnswersPublished = (%v, %v), want [aaaaaaa bbbbbbb]", got, err)
+	}
+
+	addedText := "# Added\n\nalpha beta"
+	source["ccccccc"] = addedText
+	addedDigest := sha256.Sum256([]byte(addedText))
+	staleAfterAdd := index.OwnedAnswerCorpus{
+		Binding:    corpus.Binding,
+		Generation: "gen-2",
+		Documents:  append(append([]index.OwnedAnswerDocument(nil), corpus.Documents...), index.OwnedAnswerDocument{ID: "ccccccc", Path: "ccccccc.md", TextDigest: hex.EncodeToString(addedDigest[:])}),
+		Source:     source,
+	}
+	got, err = MatchAnswersPublished(t.Context(), matchAnswerEmbedder{}, staleAfterAdd, root, "alpha", nil, 5)
+	if err != nil || !reflect.DeepEqual(got, []string{"aaaaaaa", "bbbbbbb"}) {
+		t.Fatalf("after-add MatchAnswersPublished = (%v, %v), want [aaaaaaa bbbbbbb]", got, err)
+	}
+
+	staleAfterDelete := index.OwnedAnswerCorpus{
+		Binding:    corpus.Binding,
+		Generation: "gen-3",
+		Documents:  []index.OwnedAnswerDocument{corpus.Documents[1]},
+		Source:     source,
+	}
+	got, err = MatchAnswersPublished(t.Context(), matchAnswerEmbedder{}, staleAfterDelete, root, "alpha", nil, 5)
+	if err != nil || !reflect.DeepEqual(got, []string{"bbbbbbb"}) {
+		t.Fatalf("after-delete MatchAnswersPublished = (%v, %v), want [bbbbbbb]", got, err)
+	}
+}

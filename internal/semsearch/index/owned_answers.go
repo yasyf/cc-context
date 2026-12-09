@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	_ "modernc.org/sqlite" // Registers the SQLite driver with database/sql.
 
@@ -55,72 +57,213 @@ type ownedAnswerBuild struct {
 	chunks []semsearch.Chunk
 }
 
+func ownedAnswerDir(root, binding, model string, chunker Chunker, dims int) (string, string) {
+	var order [4]byte
+	binary.NativeEndian.PutUint32(order[:], 1)
+	identity := fmt.Sprintf("%d %q %q docs %q %d %x", ownedAnswerFormat, binding, model, chunker.ID(), dims, order)
+	return identity, filepath.Join(root, "ccx", contentHash(identity))
+}
+
+func ownedAnswerHistory(dir string) ([]string, error) {
+	data, err := os.ReadFile(filepath.Join(dir, "generations.json")) // #nosec G304 G703 -- fixed manifest in the configured cache's SHA-256 namespace
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var generations []string
+	err = json.Unmarshal(data, &generations)
+	return generations, err
+}
+
+// HasPublishedOwnedAnswers reports whether root has any published owned-answer generation manifest.
+func HasPublishedOwnedAnswers(root string) (bool, error) {
+	entries, err := os.ReadDir(filepath.Join(root, "ccx")) // #nosec G703 -- fixed child under the configured cache root
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		_, err := os.Stat(filepath.Join(root, "ccx", entry.Name(), "generations.json")) // #nosec G703 -- fixed manifest under an entry of the configured cache root
+		if err == nil {
+			return true, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return false, err
+		}
+	}
+	return false, nil
+}
+
+// LoadPublishedOwnedAnswers maps corpus.Generation if retained, else the last
+// published generation for corpus.Binding, without building or refreshing.
+func LoadPublishedOwnedAnswers(ctx context.Context, corpus OwnedAnswerCorpus, root string, chunker Chunker, model string, dims int) (*OwnedAnswerIndex, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
+	identity, dir := ownedAnswerDir(root, corpus.Binding, model, chunker, dims)
+	if _, err := os.Stat(dir); err != nil { // #nosec G703 -- configured cache root with SHA-256 child keys, not query text
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	return mapPublishedOwnedAnswers(ctx, dir, identity, corpus.Generation, len(corpus.Documents), dims)
+}
+
+func mapPublishedOwnedAnswers(ctx context.Context, dir, identity, generation string, documents, dims int) (*OwnedAnswerIndex, bool, error) {
+	var idx *OwnedAnswerIndex
+	var found bool
+	err := cache.WithLock(ctx, dir, "publication", func() error {
+		generations, err := ownedAnswerHistory(dir)
+		if err != nil || len(generations) == 0 {
+			return err
+		}
+		target := generations[0]
+		wantDocs := -1
+		if slices.Contains(generations, generation) {
+			target = generation
+			wantDocs = documents
+		}
+		path := filepath.Join(dir, contentHash(target)+".matrix")
+		idx, found, err = mapOwnedAnswers(ctx, path, identity, target, wantDocs, dims)
+		return err
+	})
+	return idx, found, err
+}
+
+// BuildOwnedAnswers builds and publishes corpus.Generation, exiting early when
+// another builder is already building or has published the same generation.
+func BuildOwnedAnswers(ctx context.Context, emb Embedder, corpus OwnedAnswerCorpus, root string, chunker Chunker, model string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if len(corpus.Documents) == 0 {
+		return nil
+	}
+	identity, dir := ownedAnswerDir(root, corpus.Binding, model, chunker, emb.Dims())
+	if err := os.MkdirAll(dir, 0o700); err != nil { // #nosec G703 -- configured cache root with SHA-256 child keys, not query text
+		return fmt.Errorf("create owned answer cache: %w", err)
+	}
+	matrixPath := filepath.Join(dir, contentHash(corpus.Generation)+".matrix")
+	idx, found, err := mapRetainedOwnedAnswers(ctx, matrixPath, identity, corpus.Generation, len(corpus.Documents), emb.Dims())
+	if err != nil {
+		return err
+	}
+	if found {
+		return idx.Close()
+	}
+	genPath := filepath.Join(dir, ".build.gen")
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var built *OwnedAnswerIndex
+		acquired, err := cache.TryWithLock(ctx, dir, "build", func() error {
+			var err error
+			built, err = buildAndPublishOwnedAnswers(ctx, dir, matrixPath, identity, emb, corpus, chunker)
+			return err
+		})
+		if err != nil {
+			return err
+		}
+		if acquired {
+			return built.Close()
+		}
+		active, err := os.ReadFile(genPath) // #nosec G304 G703 -- fixed build-generation sentinel under the configured cache identity directory
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if err == nil && string(active) == corpus.Generation {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
 // LoadOwnedAnswers maps one published immutable generation and builds only missing generations.
 func LoadOwnedAnswers(ctx context.Context, emb Embedder, corpus OwnedAnswerCorpus, root string, chunker Chunker, model string) (*OwnedAnswerIndex, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	var order [4]byte
-	binary.NativeEndian.PutUint32(order[:], 1)
-	identity := fmt.Sprintf("%d %q %q docs %q %d %x", ownedAnswerFormat, corpus.Binding, model, chunker.ID(), emb.Dims(), order)
-	dir := filepath.Join(root, "ccx", contentHash(identity))
+	identity, dir := ownedAnswerDir(root, corpus.Binding, model, chunker, emb.Dims())
 	if err := os.MkdirAll(dir, 0o700); err != nil { // #nosec G703 -- configured cache root with SHA-256 child keys, not query text
 		return nil, fmt.Errorf("create owned answer cache: %w", err)
 	}
-	path := filepath.Join(dir, "index.sqlite")
 	matrixPath := filepath.Join(dir, contentHash(corpus.Generation)+".matrix")
 	idx, found, err := mapRetainedOwnedAnswers(ctx, matrixPath, identity, corpus.Generation, len(corpus.Documents), emb.Dims())
 	if err != nil || found {
 		return idx, err
 	}
+	err = cache.WithLock(ctx, dir, "build", func() error {
+		var err error
+		idx, err = buildAndPublishOwnedAnswers(ctx, dir, matrixPath, identity, emb, corpus, chunker)
+		return err
+	})
+	return idx, err
+}
+
+func buildAndPublishOwnedAnswers(ctx context.Context, dir, matrixPath, identity string, emb Embedder, corpus OwnedAnswerCorpus, chunker Chunker) (*OwnedAnswerIndex, error) {
+	idx, found, err := mapRetainedOwnedAnswers(ctx, matrixPath, identity, corpus.Generation, len(corpus.Documents), emb.Dims())
+	if err != nil || found {
+		return idx, err
+	}
+	genPath := filepath.Join(dir, ".build.gen")
+	if err := cache.Store(genPath, []byte(corpus.Generation), 0o600); err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.Remove(genPath) }() // #nosec G703 -- fixed build-generation sentinel under the configured cache identity directory
 	members := make([]ownedAnswerMember, len(corpus.Documents))
 	for i, document := range corpus.Documents {
 		members[i] = ownedAnswerMember{OwnedAnswerDocument: document, key: contentHash(document.Path + "\x00" + document.TextDigest)}
 	}
 	slices.SortFunc(members, func(a, b ownedAnswerMember) int { return strings.Compare(a.Path, b.Path) })
-	err = cache.WithLock(ctx, dir, "build", func() error {
-		var err error
-		idx, found, err = mapRetainedOwnedAnswers(ctx, matrixPath, identity, corpus.Generation, len(members), emb.Dims())
-		if err != nil || found {
-			return err
-		}
-		materialized, found, err := readOwnedAnswers(ctx, path, identity, corpus.Generation, members, emb.Dims())
+	path := filepath.Join(dir, "index.sqlite")
+	materialized, found, err := readOwnedAnswers(ctx, path, identity, corpus.Generation, members, emb.Dims())
+	if err != nil {
+		return nil, err
+	}
+	reindexed := 0
+	if !found {
+		reindexed, err = buildOwnedAnswers(ctx, path, identity, emb, corpus, members, chunker)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		reindexed := 0
-		if !found {
-			reindexed, err = buildOwnedAnswers(ctx, path, identity, emb, corpus, members, chunker)
-			if err != nil {
-				return err
-			}
-			materialized, found, err = readOwnedAnswers(ctx, path, identity, corpus.Generation, members, emb.Dims())
-			if err != nil {
-				return err
-			}
-			if !found {
-				return fmt.Errorf("owned answer generation was not published")
-			}
-		}
-		data, err := encodeOwnedAnswers(ctx, identity, corpus.Generation, materialized, emb.Dims())
+		materialized, found, err = readOwnedAnswers(ctx, path, identity, corpus.Generation, members, emb.Dims())
 		if err != nil {
-			return err
-		}
-		idx, found, err = publishRetainedOwnedAnswers(ctx, matrixPath, identity, corpus.Generation, len(members), emb.Dims(), data)
-		if err != nil {
-			return err
+			return nil, err
 		}
 		if !found {
-			return fmt.Errorf("owned answer matrix was not published")
+			return nil, fmt.Errorf("owned answer generation was not published")
 		}
-		idx.Reindexed = reindexed
-		idx.Work.MaterializationSQLRows = materialized.work.MaterializationSQLRows
-		idx.Work.MaterializedChunks = len(materialized.index.Chunks)
-		idx.Work.DecodedValues = len(materialized.index.Chunks) * emb.Dims()
-		idx.Work.PublishedBytes = len(data)
-		return nil
-	})
-	return idx, err
+	}
+	data, err := encodeOwnedAnswers(ctx, identity, corpus.Generation, materialized, emb.Dims())
+	if err != nil {
+		return nil, err
+	}
+	idx, found, err = publishRetainedOwnedAnswers(ctx, matrixPath, identity, corpus.Generation, len(members), emb.Dims(), data)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, fmt.Errorf("owned answer matrix was not published")
+	}
+	idx.Reindexed = reindexed
+	idx.Work.MaterializationSQLRows = materialized.work.MaterializationSQLRows
+	idx.Work.MaterializedChunks = len(materialized.index.Chunks)
+	idx.Work.DecodedValues = len(materialized.index.Chunks) * emb.Dims()
+	idx.Work.PublishedBytes = len(data)
+	return idx, nil
 }
 
 func ownedAnswerDB(path, mode string) (*sql.DB, error) {
