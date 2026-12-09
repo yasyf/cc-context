@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 
@@ -10,48 +9,39 @@ import (
 	"github.com/yasyf/cc-context/internal/semsearch/rank"
 )
 
-// BuildOwnedAnswers builds and publishes one answer corpus generation without ranking a query.
-func BuildOwnedAnswers(ctx context.Context, emb index.Embedder, corpus index.OwnedAnswerCorpus, root string) error {
-	if len(corpus.Documents) == 0 {
-		return nil
-	}
-	return index.BuildOwnedAnswers(ctx, emb, corpus, root, index.DefaultChunker(), ModelID)
+// MaxNoBuildSyncDelta caps inline syncs performed under --no-build.
+const MaxNoBuildSyncDelta = 32
+
+// SyncOwnedAnswers brings the online answer index into sync with corpus without ranking a query.
+func SyncOwnedAnswers(ctx context.Context, emb index.Embedder, corpus index.OwnedAnswerCorpus, root string) error {
+	return index.SyncOnlineAnswers(ctx, emb, corpus, root, index.DefaultChunker(), ModelID)
 }
 
 // MatchAnswers preserves chunk top-k and file deduplication before answer exclusions.
-func MatchAnswers(ctx context.Context, emb index.Embedder, corpus index.OwnedAnswerCorpus, root, query string, excluded []string, k int) (ids []string, err error) {
+func MatchAnswers(ctx context.Context, emb index.Embedder, corpus index.OwnedAnswerCorpus, root, query string, excluded []string, k int) ([]string, error) {
 	if strings.TrimSpace(query) == "" {
 		return nil, nil
 	}
-	idx, err := index.LoadOwnedAnswers(ctx, emb, corpus, root, index.DefaultChunker(), ModelID)
-	if err != nil {
+	idx, err := index.LoadOnlineAnswers(ctx, emb, corpus, root, index.DefaultChunker(), ModelID, query, -1)
+	if err != nil || idx.Len() == 0 {
 		return nil, err
 	}
-	defer func() { err = errors.Join(err, idx.Close()) }()
-	return rankOwnedAnswerIndex(ctx, emb, idx, nil, query, excluded, k)
+	return rankOwnedAnswerIndex(ctx, emb, idx, query, excluded, k)
 }
 
-// MatchAnswersPublished ranks against the last published generation without building or refreshing.
-func MatchAnswersPublished(ctx context.Context, emb index.Embedder, corpus index.OwnedAnswerCorpus, root, query string, excluded []string, k int) (ids []string, err error) {
+// MatchAnswersNoBuild syncs inline up to MaxNoBuildSyncDelta changed answers, otherwise ranks stored rows filtered to current members.
+func MatchAnswersNoBuild(ctx context.Context, emb index.Embedder, corpus index.OwnedAnswerCorpus, root, query string, excluded []string, k int) ([]string, error) {
 	if strings.TrimSpace(query) == "" || len(corpus.Documents) == 0 {
 		return nil, nil
 	}
-	idx, found, err := index.LoadPublishedOwnedAnswers(ctx, corpus, root, index.DefaultChunker(), ModelID, emb.Dims())
-	if err != nil || !found {
+	idx, err := index.LoadOnlineAnswers(ctx, emb, corpus, root, index.DefaultChunker(), ModelID, query, MaxNoBuildSyncDelta)
+	if err != nil || idx.Len() == 0 {
 		return nil, err
 	}
-	defer func() { err = errors.Join(err, idx.Close()) }()
-	var allowed map[string]bool
-	if idx.Binding != corpus.Binding || idx.Generation != corpus.Generation {
-		allowed = make(map[string]bool, len(corpus.Documents))
-		for _, doc := range corpus.Documents {
-			allowed[doc.ID] = true
-		}
-	}
-	return rankOwnedAnswerIndex(ctx, emb, idx, allowed, query, excluded, k)
+	return rankOwnedAnswerIndex(ctx, emb, idx, query, excluded, k)
 }
 
-func rankOwnedAnswerIndex(ctx context.Context, emb index.Embedder, idx *index.OwnedAnswerIndex, allowed map[string]bool, query string, excluded []string, k int) ([]string, error) {
+func rankOwnedAnswerIndex(ctx context.Context, emb index.Embedder, idx *index.OnlineAnswerIndex, query string, excluded []string, k int) ([]string, error) {
 	vecs, err := emb.Encode(ctx, []string{query})
 	if err != nil {
 		return nil, fmt.Errorf("embed query: %w", err)
@@ -63,10 +53,7 @@ func rankOwnedAnswerIndex(ctx context.Context, emb index.Embedder, idx *index.Ow
 	}
 	ids := make([]string, 0, len(hits))
 	for _, hit := range hits {
-		id := strings.Clone(strings.TrimSuffix(hit.FilePath, ".md"))
-		if allowed != nil && !allowed[id] {
-			continue
-		}
+		id := strings.TrimSuffix(hit.FilePath, ".md")
 		if !seen[id] {
 			seen[id] = true
 			ids = append(ids, id)

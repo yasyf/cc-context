@@ -82,8 +82,8 @@ func newMatchAnswersCmdWith(search, searchNoBuild answerMatchSearcher, build ans
 	cmd.Flags().StringVar(&directory, "corpus-dir", "", "native-owned corpus cache root")
 	cmd.Flags().IntVarP(&k, "k", "k", 5, "maximum ranked chunks before deduplication")
 	cmd.Flags().BoolVar(&session, "json-session", false, "exchange one ready/query/result JSON session")
-	cmd.Flags().BoolVar(&buildOnly, "build-only", false, "build and publish the answer index without starting a query session")
-	cmd.Flags().BoolVar(&noBuild, "no-build", false, "rank against the last published generation without building")
+	cmd.Flags().BoolVar(&buildOnly, "build-only", false, "sync the answer index without starting a query session")
+	cmd.Flags().BoolVar(&noBuild, "no-build", false, "sync inline up to 32 changed answers, otherwise rank stored rows without backfilling")
 	for _, name := range []string{"repo", "corpus-dir"} {
 		_ = cmd.MarkFlagRequired(name)
 	}
@@ -156,9 +156,6 @@ func runAnswerBuildWith(ctx context.Context, repo string, filter notes.AnswerCor
 	}
 	defer func() { err = errors.Join(err, cut.Close()) }()
 	corpus := ownedAnswerCorpusFromCut(cut, filter)
-	if len(corpus.Documents) == 0 {
-		return nil
-	}
 	return build(ctx, corpus, filter.CacheDir)
 }
 
@@ -218,12 +215,18 @@ func answerMatchSession(ctx context.Context, input io.Reader, output io.Writer, 
 }
 
 func buildAnswerMatch(ctx context.Context, corpus index.OwnedAnswerCorpus, root string) (err error) {
+	if len(corpus.Documents) == 0 {
+		has, err := index.HasOnlineAnswers(root)
+		if err != nil || !has {
+			return err
+		}
+	}
 	emb, err := embed.New(ctx, embed.CodePin)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, emb.Close(ctx)) }()
-	return engine.BuildOwnedAnswers(ctx, emb, corpus, root)
+	return engine.SyncOwnedAnswers(ctx, emb, corpus, root)
 }
 
 func rankAnswerMatch(ctx context.Context, corpus index.OwnedAnswerCorpus, root, query string, excluded []string, k int) (ids []string, err error) {
@@ -236,14 +239,16 @@ func rankAnswerMatch(ctx context.Context, corpus index.OwnedAnswerCorpus, root, 
 }
 
 func rankAnswerMatchNoBuild(ctx context.Context, corpus index.OwnedAnswerCorpus, root, query string, excluded []string, k int) (ids []string, err error) {
-	published, err := index.HasPublishedOwnedAnswers(root)
-	if err != nil || !published {
-		return nil, err
+	if len(corpus.Documents) > engine.MaxNoBuildSyncDelta {
+		has, err := index.HasOnlineAnswers(root)
+		if err != nil || !has {
+			return nil, err
+		}
 	}
 	emb, err := embed.New(ctx, embed.CodePin)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { err = errors.Join(err, emb.Close(ctx)) }()
-	return engine.MatchAnswersPublished(ctx, emb, corpus, root, query, excluded, k)
+	return engine.MatchAnswersNoBuild(ctx, emb, corpus, root, query, excluded, k)
 }
