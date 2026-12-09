@@ -86,6 +86,26 @@ func (b *barrierEmbedder) Encode(ctx context.Context, texts []string) ([][]float
 	return out, nil
 }
 
+type hookEmbedder struct {
+	dims     int
+	onEncode func(ctx context.Context) error
+}
+
+func (h *hookEmbedder) Dims() int { return h.dims }
+
+func (h *hookEmbedder) Encode(ctx context.Context, texts []string) ([][]float32, error) {
+	if h.onEncode != nil {
+		if err := h.onEncode(ctx); err != nil {
+			return nil, err
+		}
+	}
+	out := make([][]float32, len(texts))
+	for i, text := range texts {
+		out[i] = detVec(text, h.dims)
+	}
+	return out, nil
+}
+
 func onlineAnswerFixture(n int) (OwnedAnswerCorpus, *onlineAnswerTexts) {
 	source := &onlineAnswerTexts{texts: map[string]string{}}
 	corpus := OwnedAnswerCorpus{Binding: "records-epoch-A", Generation: "generation-A", Source: source}
@@ -626,4 +646,243 @@ func TestOnlineAnswersFailureAtomicityAndCancellation(t *testing.T) {
 	if source.reads.Load() != 0 || emb.encoded != 0 || idx.Len() != 2 {
 		t.Fatalf("failed edit corrupted existing store: reads=%d embed=%d len=%d", source.reads.Load(), emb.encoded, idx.Len())
 	}
+}
+
+func TestOnlineAnswersStaleSyncDoesNotOverwriteNewerWrite(t *testing.T) {
+	t.Run("edit vs newer edit", func(t *testing.T) {
+		corpusV0, sourceV0 := onlineAnswerFixture(2)
+		targetID := corpusV0.Documents[0].ID
+		sourceV0.texts[targetID] = "# Target\n\nversion0_only alpha"
+		corpusV0.Documents[0].TextDigest = contentHash(sourceV0.texts[targetID])
+
+		chunker := &onlineAnswerChunker{}
+		root := t.TempDir()
+		if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, corpusV0, root, chunker, "test-model"); err != nil {
+			t.Fatal(err)
+		}
+
+		sourceV1 := &onlineAnswerTexts{texts: map[string]string{
+			targetID:                 "# Target\n\nversion1_only alpha",
+			corpusV0.Documents[1].ID: sourceV0.texts[corpusV0.Documents[1].ID],
+		}}
+		corpusV1 := OwnedAnswerCorpus{
+			Binding:    corpusV0.Binding,
+			Generation: "generation-v1",
+			Documents: []OwnedAnswerDocument{
+				{ID: targetID, Path: targetID + ".md", TextDigest: contentHash(sourceV1.texts[targetID])},
+				corpusV0.Documents[1],
+			},
+			Source: sourceV1,
+		}
+
+		sourceV2 := &onlineAnswerTexts{texts: map[string]string{
+			targetID:                 "# Target\n\nversion2_only alpha",
+			corpusV0.Documents[1].ID: sourceV0.texts[corpusV0.Documents[1].ID],
+		}}
+		corpusV2 := OwnedAnswerCorpus{
+			Binding:    corpusV0.Binding,
+			Generation: "generation-v2",
+			Documents: []OwnedAnswerDocument{
+				{ID: targetID, Path: targetID + ".md", TextDigest: contentHash(sourceV2.texts[targetID])},
+				corpusV0.Documents[1],
+			},
+			Source: sourceV2,
+		}
+
+		hookCalled := false
+		embA := &hookEmbedder{
+			dims: 8,
+			onEncode: func(ctx context.Context) error {
+				hookCalled = true
+				return SyncOnlineAnswers(ctx, &countingEmbedder{}, corpusV2, root, chunker, "test-model")
+			},
+		}
+		if err := SyncOnlineAnswers(t.Context(), embA, corpusV1, root, chunker, "test-model"); err != nil {
+			t.Fatal(err)
+		}
+		if !hookCalled {
+			t.Fatal("stale sync did not invoke embed hook")
+		}
+
+		dbPath := onlineAnswerPath(root, corpusV0.Filter, "test-model", chunker, 8)
+		store, err := openOnlineAnswers(t.Context(), dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stored, err := store.readDocs(t.Context())
+		if closeErr := store.close(); closeErr != nil {
+			t.Fatal(closeErr)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := stored[targetID].digest, corpusV2.Documents[0].TextDigest; got != want {
+			t.Fatalf("stored digest=%s, want v2 digest %s", got, want)
+		}
+
+		checkEmb := &countingEmbedder{}
+		sourceV2.reads.Store(0)
+		gotIdx, err := LoadOnlineAnswers(t.Context(), checkEmb, corpusV2, root, chunker, "test-model", "version2_only", -1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if checkEmb.encoded != 0 || sourceV2.reads.Load() != 0 {
+			t.Fatalf("v2 load re-embedded after stale sync: embed=%d reads=%d", checkEmb.encoded, sourceV2.reads.Load())
+		}
+		freshRoot := t.TempDir()
+		wantIdx, err := LoadOnlineAnswers(t.Context(), &countingEmbedder{}, corpusV2, freshRoot, chunker, "test-model", "version2_only", -1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		qvec := detVec("version2_only", 8)
+		if got, want := rank.Answers("version2_only", qvec, gotIdx, 5), rank.Answers("version2_only", qvec, wantIdx, 5); !reflect.DeepEqual(got, want) {
+			t.Fatalf("post-stale-sync rank differs:\ngot=%v\nwant=%v", got, want)
+		}
+	})
+
+	t.Run("edit vs concurrent delete", func(t *testing.T) {
+		corpusV0, sourceV0 := onlineAnswerFixture(2)
+		targetID := corpusV0.Documents[0].ID
+		sourceV0.texts[targetID] = "# Target\n\nversion0_only alpha"
+		corpusV0.Documents[0].TextDigest = contentHash(sourceV0.texts[targetID])
+
+		chunker := &onlineAnswerChunker{}
+		root := t.TempDir()
+		if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, corpusV0, root, chunker, "test-model"); err != nil {
+			t.Fatal(err)
+		}
+
+		sourceV1 := &onlineAnswerTexts{texts: map[string]string{
+			targetID:                 "# Target\n\nversion1_only alpha",
+			corpusV0.Documents[1].ID: sourceV0.texts[corpusV0.Documents[1].ID],
+		}}
+		corpusV1 := OwnedAnswerCorpus{
+			Binding:    corpusV0.Binding,
+			Generation: "generation-v1",
+			Documents: []OwnedAnswerDocument{
+				{ID: targetID, Path: targetID + ".md", TextDigest: contentHash(sourceV1.texts[targetID])},
+				corpusV0.Documents[1],
+			},
+			Source: sourceV1,
+		}
+		corpusDeleted := OwnedAnswerCorpus{
+			Binding:    corpusV0.Binding,
+			Generation: "generation-deleted",
+			Documents:  []OwnedAnswerDocument{corpusV0.Documents[1]},
+			Source:     sourceV0,
+		}
+
+		hookCalled := false
+		embA := &hookEmbedder{
+			dims: 8,
+			onEncode: func(ctx context.Context) error {
+				hookCalled = true
+				return SyncOnlineAnswers(ctx, &countingEmbedder{}, corpusDeleted, root, chunker, "test-model")
+			},
+		}
+		if err := SyncOnlineAnswers(t.Context(), embA, corpusV1, root, chunker, "test-model"); err != nil {
+			t.Fatal(err)
+		}
+		if !hookCalled {
+			t.Fatal("stale sync did not invoke embed hook")
+		}
+
+		dbPath := onlineAnswerPath(root, corpusV0.Filter, "test-model", chunker, 8)
+		store, err := openOnlineAnswers(t.Context(), dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stored, err := store.readDocs(t.Context())
+		if closeErr := store.close(); closeErr != nil {
+			t.Fatal(closeErr)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, resurrected := stored[targetID]; resurrected {
+			t.Fatalf("stale sync resurrected deleted doc %s: stored=%v", targetID, stored)
+		}
+		if len(stored) != 1 {
+			t.Fatalf("stored count=%d, want 1", len(stored))
+		}
+
+		checkEmb := &countingEmbedder{}
+		sourceV0.reads.Store(0)
+		gotIdx, err := LoadOnlineAnswers(t.Context(), checkEmb, corpusDeleted, root, chunker, "test-model", "alpha", -1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if checkEmb.encoded != 0 || sourceV0.reads.Load() != 0 || gotIdx.Len() != 1 {
+			t.Fatalf("post-delete load embed=%d reads=%d len=%d, want 0/0/1", checkEmb.encoded, sourceV0.reads.Load(), gotIdx.Len())
+		}
+	})
+
+	t.Run("insert vs newer insert", func(t *testing.T) {
+		base, baseSource := onlineAnswerFixture(1)
+		chunker := &onlineAnswerChunker{}
+		root := t.TempDir()
+		if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, base, root, chunker, "test-model"); err != nil {
+			t.Fatal(err)
+		}
+
+		newID := "new0001"
+		sourceV1 := &onlineAnswerTexts{texts: map[string]string{
+			base.Documents[0].ID: baseSource.texts[base.Documents[0].ID],
+			newID:                "# New\n\ninsert_v1 alpha",
+		}}
+		corpusV1 := OwnedAnswerCorpus{
+			Binding:    base.Binding,
+			Generation: "generation-v1",
+			Documents: []OwnedAnswerDocument{
+				base.Documents[0],
+				{ID: newID, Path: newID + ".md", TextDigest: contentHash(sourceV1.texts[newID])},
+			},
+			Source: sourceV1,
+		}
+
+		sourceV2 := &onlineAnswerTexts{texts: map[string]string{
+			base.Documents[0].ID: baseSource.texts[base.Documents[0].ID],
+			newID:                "# New\n\ninsert_v2 alpha",
+		}}
+		corpusV2 := OwnedAnswerCorpus{
+			Binding:    base.Binding,
+			Generation: "generation-v2",
+			Documents: []OwnedAnswerDocument{
+				base.Documents[0],
+				{ID: newID, Path: newID + ".md", TextDigest: contentHash(sourceV2.texts[newID])},
+			},
+			Source: sourceV2,
+		}
+
+		hookCalled := false
+		embA := &hookEmbedder{
+			dims: 8,
+			onEncode: func(ctx context.Context) error {
+				hookCalled = true
+				return SyncOnlineAnswers(ctx, &countingEmbedder{}, corpusV2, root, chunker, "test-model")
+			},
+		}
+		if err := SyncOnlineAnswers(t.Context(), embA, corpusV1, root, chunker, "test-model"); err != nil {
+			t.Fatal(err)
+		}
+		if !hookCalled {
+			t.Fatal("stale insert did not invoke embed hook")
+		}
+
+		dbPath := onlineAnswerPath(root, base.Filter, "test-model", chunker, 8)
+		store, err := openOnlineAnswers(t.Context(), dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stored, err := store.readDocs(t.Context())
+		if closeErr := store.close(); closeErr != nil {
+			t.Fatal(closeErr)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := stored[newID].digest, corpusV2.Documents[1].TextDigest; got != want {
+			t.Fatalf("stored digest=%s, want v2 digest %s", got, want)
+		}
+	})
 }

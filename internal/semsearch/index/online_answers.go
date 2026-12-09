@@ -91,6 +91,17 @@ type storedOnlineDoc struct {
 	digest string
 }
 
+type observedOnlineDoc struct {
+	existed bool
+	path    string
+	digest  string
+}
+
+type upsertOnlineDoc struct {
+	doc      OwnedAnswerDocument
+	observed observedOnlineDoc
+}
+
 type deleteOnlineDoc struct {
 	id     string
 	path   string
@@ -106,8 +117,9 @@ type preparedOnlineChunk struct {
 }
 
 type preparedOnlineDoc struct {
-	doc    OwnedAnswerDocument
-	chunks []preparedOnlineChunk
+	doc      OwnedAnswerDocument
+	observed observedOnlineDoc
+	chunks   []preparedOnlineChunk
 }
 
 type scannedOnlineChunks struct {
@@ -228,7 +240,8 @@ func openAndSyncOnlineAnswers(ctx context.Context, emb Embedder, corpus OwnedAns
 		if maxInlineDelta >= 0 && len(corpus.Documents) > maxInlineDelta {
 			return nil, false, nil
 		}
-		prepared, err := prepareOnlineAnswers(ctx, emb, corpus.Source, corpus.Documents, chunker)
+		toUpsert, _ := diffOnlineDocs(corpus.Documents, nil)
+		prepared, err := prepareOnlineAnswers(ctx, emb, corpus.Source, toUpsert, chunker)
 		if err != nil {
 			return nil, false, err
 		}
@@ -363,14 +376,17 @@ func (s *onlineAnswerStore) readDocs(ctx context.Context) (map[string]storedOnli
 	return docs, rows.Err()
 }
 
-func diffOnlineDocs(docs []OwnedAnswerDocument, stored map[string]storedOnlineDoc) ([]OwnedAnswerDocument, []deleteOnlineDoc) {
+func diffOnlineDocs(docs []OwnedAnswerDocument, stored map[string]storedOnlineDoc) ([]upsertOnlineDoc, []deleteOnlineDoc) {
 	desired := make(map[string]struct{}, len(docs))
-	var toUpsert []OwnedAnswerDocument
+	var toUpsert []upsertOnlineDoc
 	for _, doc := range docs {
 		desired[doc.ID] = struct{}{}
 		cur, ok := stored[doc.ID]
 		if !ok || cur.digest != doc.TextDigest || cur.path != doc.Path {
-			toUpsert = append(toUpsert, doc)
+			toUpsert = append(toUpsert, upsertOnlineDoc{
+				doc:      doc,
+				observed: observedOnlineDoc{existed: ok, path: cur.path, digest: cur.digest},
+			})
 		}
 	}
 	var toDelete []deleteOnlineDoc
@@ -385,21 +401,21 @@ func diffOnlineDocs(docs []OwnedAnswerDocument, stored map[string]storedOnlineDo
 	return toUpsert, toDelete
 }
 
-func prepareOnlineAnswers(ctx context.Context, emb Embedder, source OwnedAnswerText, docs []OwnedAnswerDocument, chunker Chunker) ([]preparedOnlineDoc, error) {
+func prepareOnlineAnswers(ctx context.Context, emb Embedder, source OwnedAnswerText, docs []upsertOnlineDoc, chunker Chunker) ([]preparedOnlineDoc, error) {
 	if len(docs) == 0 {
 		return nil, nil
 	}
 	sorted := slices.Clone(docs)
-	slices.SortFunc(sorted, func(a, b OwnedAnswerDocument) int {
-		return strings.Compare(a.Path, b.Path)
+	slices.SortFunc(sorted, func(a, b upsertOnlineDoc) int {
+		return strings.Compare(a.doc.Path, b.doc.Path)
 	})
 	raw := make([][]semsearch.Chunk, len(sorted))
 	var texts []string
-	for i, doc := range sorted {
+	for i, item := range sorted {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		chunks, err := chunkOwnedAnswer(ctx, source, doc, chunker)
+		chunks, err := chunkOwnedAnswer(ctx, source, item.doc, chunker)
 		if err != nil {
 			return nil, err
 		}
@@ -422,7 +438,7 @@ func prepareOnlineAnswers(ctx context.Context, emb Embedder, source OwnedAnswerT
 	dims := emb.Dims()
 	prepared := make([]preparedOnlineDoc, len(sorted))
 	pos := 0
-	for i, doc := range sorted {
+	for i, item := range sorted {
 		chunks := make([]preparedOnlineChunk, len(raw[i]))
 		for j, c := range raw[i] {
 			vec := vectors[pos]
@@ -439,7 +455,7 @@ func prepareOnlineAnswers(ctx context.Context, emb Embedder, source OwnedAnswerT
 				vec:       encodeVectorLE(vec),
 			}
 		}
-		prepared[i] = preparedOnlineDoc{doc: doc, chunks: chunks}
+		prepared[i] = preparedOnlineDoc{doc: item.doc, observed: item.observed, chunks: chunks}
 	}
 	return prepared, nil
 }
@@ -497,8 +513,15 @@ func (s *onlineAnswerStore) applyDelta(ctx context.Context, upserts []preparedOn
 		for _, p := range upserts {
 			var curPath, curDigest string
 			err := getDoc.QueryRowContext(ctx, p.doc.ID).Scan(&curPath, &curDigest)
-			if err == nil {
-				if curPath == p.doc.Path && curDigest == p.doc.TextDigest {
+			switch {
+			case errors.Is(err, sql.ErrNoRows):
+				if p.observed.existed {
+					continue
+				}
+			case err != nil:
+				return err
+			default:
+				if !p.observed.existed || curPath != p.observed.path || curDigest != p.observed.digest {
 					continue
 				}
 				var oldCount, oldTokens int64
@@ -513,8 +536,6 @@ func (s *onlineAnswerStore) applyDelta(ctx context.Context, upserts []preparedOn
 				if _, err := delChunks.ExecContext(ctx, p.doc.ID); err != nil {
 					return err
 				}
-			} else if !errors.Is(err, sql.ErrNoRows) {
-				return err
 			}
 			if _, err := upsertDoc.ExecContext(ctx, p.doc.ID, p.doc.Path, p.doc.TextDigest); err != nil {
 				return err
