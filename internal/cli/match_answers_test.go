@@ -859,3 +859,80 @@ func TestAnswerMatchConcurrentBuildOnly(t *testing.T) {
 		t.Fatalf("concurrent build answers=%v want=%v", gotIDs, wantIDs)
 	}
 }
+
+func TestAnswerMatchConcurrentInsertDoesNotBreakPick(t *testing.T) {
+	t.Setenv("CC_NOTES_ACTOR", "Corpus Test <corpus@example.com>")
+	f := vcstest.Repo(t)
+	writer := openAnswerWriter(t, f)
+	first, _, err := writer.CreateAnswer(t.Context(), notes.AnswerSpec{
+		Title: "Keep rule",
+		Body:  "alpha beta",
+		Tags:  []string{"scope:durable"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	root := t.TempDir()
+	_, _, err = runMatchAnswersCmdTest(t, testAnswerEmbedder{}, "", "--repo", f.Dir, "--corpus-dir", root, "--label", "scope:durable", "--build-only")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	second, _, err := writer.CreateAnswer(t.Context(), notes.AnswerSpec{
+		Title: "Second rule",
+		Body:  "alpha gamma",
+		Tags:  []string{"scope:durable"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var concurrentID string
+	var hookErr error
+	inserted := false
+	emb := testAnswerEmbedder{encode: func(texts []string) [][]float32 {
+		if !inserted {
+			inserted = true
+			created, _, createErr := writer.CreateAnswer(t.Context(), notes.AnswerSpec{
+				Title: "Concurrent rule",
+				Body:  "alpha alpha alpha alpha",
+				Tags:  []string{"scope:durable"},
+			})
+			if createErr != nil {
+				hookErr = createErr
+			} else {
+				concurrentID = string(created.ID)
+				_, _, hookErr = runMatchAnswersCmdTest(t, testAnswerEmbedder{}, "", "--repo", f.Dir, "--corpus-dir", root, "--label", "scope:durable", "--build-only")
+			}
+		}
+		vectors := make([][]float32, len(texts))
+		for i := range vectors {
+			vectors[i] = []float32{1, 0}
+		}
+		return vectors
+	}}
+
+	res, _, err := runMatchAnswersCmdTest(t, emb, "alpha",
+		"--repo", f.Dir, "--corpus-dir", root, "--label", "scope:durable", "--json-session", "-k", "5",
+	)
+	if hookErr != nil {
+		t.Fatal(hookErr)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !inserted || concurrentID == "" {
+		t.Fatal("concurrent insert hook did not run")
+	}
+	gotIDs := make([]string, len(res.Answers))
+	for i, a := range res.Answers {
+		gotIDs[i] = a.ID
+	}
+	slices.Sort(gotIDs)
+	wantIDs := []string{string(first.ID), string(second.ID)}
+	slices.Sort(wantIDs)
+	if !slices.Equal(gotIDs, wantIDs) {
+		t.Fatalf("concurrent insert ids=%v want=%v (concurrent=%s)", gotIDs, wantIDs, concurrentID)
+	}
+}

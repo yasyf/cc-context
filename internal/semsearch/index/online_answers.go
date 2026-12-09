@@ -128,6 +128,8 @@ type scannedOnlineChunks struct {
 	lengths     []int
 	cids        map[int64]int
 	totalTokens int
+	allChunks   int
+	allTokens   int
 }
 
 type queryTermRecorder struct {
@@ -197,7 +199,7 @@ func SyncOnlineAnswers(ctx context.Context, emb Embedder, corpus OwnedAnswerCorp
 		return err
 	}
 	path := onlineAnswerPath(root, corpus.Filter, model, chunker, emb.Dims())
-	store, _, err := openAndSyncOnlineAnswers(ctx, emb, corpus, path, chunker, -1)
+	store, err := openAndSyncOnlineAnswers(ctx, emb, corpus, path, chunker, -1)
 	if err != nil || store == nil {
 		return err
 	}
@@ -210,7 +212,7 @@ func LoadOnlineAnswers(ctx context.Context, emb Embedder, corpus OwnedAnswerCorp
 		return nil, err
 	}
 	path := onlineAnswerPath(root, corpus.Filter, model, chunker, emb.Dims())
-	store, synced, err := openAndSyncOnlineAnswers(ctx, emb, corpus, path, chunker, maxInlineDelta)
+	store, err := openAndSyncOnlineAnswers(ctx, emb, corpus, path, chunker, maxInlineDelta)
 	if err != nil {
 		return nil, err
 	}
@@ -218,66 +220,67 @@ func LoadOnlineAnswers(ctx context.Context, emb Embedder, corpus OwnedAnswerCorp
 		return &OnlineAnswerIndex{}, nil
 	}
 	defer func() { err = errors.Join(err, store.close()) }()
-	var allowed map[string]bool
-	if !synced {
-		allowed = make(map[string]bool, len(corpus.Documents))
-		for _, doc := range corpus.Documents {
-			allowed[doc.ID] = true
-		}
-	}
-	return store.snapshot(ctx, query, emb.Dims(), allowed)
+	return store.snapshot(ctx, query, emb.Dims(), allowedOnlineDocs(corpus.Documents))
 }
 
-func openAndSyncOnlineAnswers(ctx context.Context, emb Embedder, corpus OwnedAnswerCorpus, path string, chunker Chunker, maxInlineDelta int) (*onlineAnswerStore, bool, error) {
+func allowedOnlineDocs(docs []OwnedAnswerDocument) map[string]storedOnlineDoc {
+	allowed := make(map[string]storedOnlineDoc, len(docs))
+	for _, doc := range docs {
+		allowed[doc.ID] = storedOnlineDoc{path: doc.Path, digest: doc.TextDigest}
+	}
+	return allowed
+}
+
+func openAndSyncOnlineAnswers(ctx context.Context, emb Embedder, corpus OwnedAnswerCorpus, path string, chunker Chunker, maxInlineDelta int) (*onlineAnswerStore, error) {
 	_, statErr := os.Stat(path) // #nosec G703 -- fixed SQLite file in the configured cache's SHA-256 namespace
 	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
-		return nil, false, statErr
+		return nil, statErr
 	}
 	if errors.Is(statErr, os.ErrNotExist) {
 		if len(corpus.Documents) == 0 {
-			return nil, true, nil
+			return nil, nil
 		}
 		if maxInlineDelta >= 0 && len(corpus.Documents) > maxInlineDelta {
-			return nil, false, nil
+			return nil, nil
 		}
 		toUpsert, _ := diffOnlineDocs(corpus.Documents, nil)
 		prepared, err := prepareOnlineAnswers(ctx, emb, corpus.Source, toUpsert, chunker)
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
 		store, err := openOnlineAnswers(ctx, path)
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
 		if err := store.applyDelta(ctx, prepared, nil); err != nil {
-			return nil, false, errors.Join(err, store.close())
+			return nil, errors.Join(err, store.close())
 		}
-		return store, true, nil
+		return store, nil
 	}
 	store, err := openOnlineAnswers(ctx, path)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	stored, err := store.readDocs(ctx)
 	if err != nil {
-		return nil, false, errors.Join(err, store.close())
+		return nil, errors.Join(err, store.close())
 	}
 	toUpsert, toDelete := diffOnlineDocs(corpus.Documents, stored)
 	delta := len(toUpsert) + len(toDelete)
 	if delta == 0 {
-		return store, true, nil
+		return store, nil
 	}
 	if maxInlineDelta >= 0 && delta > maxInlineDelta {
-		return store, false, nil
+		return store, nil
 	}
 	prepared, err := prepareOnlineAnswers(ctx, emb, corpus.Source, toUpsert, chunker)
 	if err != nil {
-		return nil, false, errors.Join(err, store.close())
+		return nil, errors.Join(err, store.close())
 	}
 	if err := store.applyDelta(ctx, prepared, toDelete); err != nil {
-		return nil, false, errors.Join(err, store.close())
+		return nil, errors.Join(err, store.close())
 	}
-	return store, true, nil
+	return store, nil
 }
 
 func openOnlineAnswers(ctx context.Context, path string) (*onlineAnswerStore, error) {
@@ -595,7 +598,7 @@ func (s *onlineAnswerStore) applyDelta(ctx context.Context, upserts []preparedOn
 	})
 }
 
-func (s *onlineAnswerStore) snapshot(ctx context.Context, query string, dims int, allowed map[string]bool) (*OnlineAnswerIndex, error) {
+func (s *onlineAnswerStore) snapshot(ctx context.Context, query string, dims int, allowed map[string]storedOnlineDoc) (*OnlineAnswerIndex, error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
@@ -605,17 +608,12 @@ func (s *onlineAnswerStore) snapshot(ctx context.Context, query string, dims int
 	if err != nil {
 		return nil, err
 	}
-	var totalLen int
-	if allowed == nil {
-		var chunkCount int
-		if err := tx.QueryRowContext(ctx, `SELECT chunk_count, total_tokens FROM corpus_stats WHERE id = 1`).Scan(&chunkCount, &totalLen); err != nil {
-			return nil, err
-		}
-		if chunkCount != len(scanned.chunks) || totalLen != scanned.totalTokens {
-			return nil, fmt.Errorf("online answer corpus stats mismatch: stats=(%d,%d) actual=(%d,%d)", chunkCount, totalLen, len(scanned.chunks), scanned.totalTokens)
-		}
-	} else {
-		totalLen = scanned.totalTokens
+	var chunkCount, allTokens int
+	if err := tx.QueryRowContext(ctx, `SELECT chunk_count, total_tokens FROM corpus_stats WHERE id = 1`).Scan(&chunkCount, &allTokens); err != nil {
+		return nil, err
+	}
+	if chunkCount != scanned.allChunks || allTokens != scanned.allTokens {
+		return nil, fmt.Errorf("online answer corpus stats mismatch: stats=(%d,%d) actual=(%d,%d)", chunkCount, allTokens, scanned.allChunks, scanned.allTokens)
 	}
 	if len(scanned.chunks) == 0 {
 		return &OnlineAnswerIndex{}, nil
@@ -626,7 +624,7 @@ func (s *onlineAnswerStore) snapshot(ctx context.Context, query string, dims int
 		if _, ok := postings[term]; ok {
 			continue
 		}
-		list, err := queryOnlinePostings(ctx, tx, term, scanned.cids, allowed != nil)
+		list, err := queryOnlinePostings(ctx, tx, term, scanned.cids)
 		if err != nil {
 			return nil, err
 		}
@@ -636,13 +634,13 @@ func (s *onlineAnswerStore) snapshot(ctx context.Context, query string, dims int
 		chunks:   scanned.chunks,
 		vectors:  scanned.vectors,
 		lengths:  scanned.lengths,
-		totalLen: totalLen,
+		totalLen: scanned.totalTokens,
 		postings: postings,
 	}, nil
 }
 
-func scanOnlineChunks(ctx context.Context, tx *sql.Tx, dims int, allowed map[string]bool) (scannedOnlineChunks, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT c.cid, d.id, d.path, c.start_line, c.end_line, c.ntok, c.vec FROM chunks c JOIN docs d ON d.id = c.doc_id ORDER BY d.path, c.ordinal`)
+func scanOnlineChunks(ctx context.Context, tx *sql.Tx, dims int, allowed map[string]storedOnlineDoc) (scannedOnlineChunks, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT c.cid, d.id, d.path, d.digest, c.start_line, c.end_line, c.ntok, c.vec FROM chunks c JOIN docs d ON d.id = c.doc_id ORDER BY d.path, c.ordinal`)
 	if err != nil {
 		return scannedOnlineChunks{}, err
 	}
@@ -650,13 +648,16 @@ func scanOnlineChunks(ctx context.Context, tx *sql.Tx, dims int, allowed map[str
 	out := scannedOnlineChunks{cids: map[int64]int{}}
 	for rows.Next() {
 		var cid int64
-		var docID, path string
+		var docID, path, digest string
 		var startLine, endLine, ntok int
 		var vecBlob []byte
-		if err := rows.Scan(&cid, &docID, &path, &startLine, &endLine, &ntok, &vecBlob); err != nil {
+		if err := rows.Scan(&cid, &docID, &path, &digest, &startLine, &endLine, &ntok, &vecBlob); err != nil {
 			return scannedOnlineChunks{}, err
 		}
-		if allowed != nil && !allowed[docID] {
+		out.allChunks++
+		out.allTokens += ntok
+		want, ok := allowed[docID]
+		if !ok || digest != want.digest || path != want.path {
 			continue
 		}
 		if len(vecBlob) != dims*4 || ntok < 0 || startLine < 1 || endLine < startLine {
@@ -674,7 +675,7 @@ func scanOnlineChunks(ctx context.Context, tx *sql.Tx, dims int, allowed map[str
 	return out, nil
 }
 
-func queryOnlinePostings(ctx context.Context, tx *sql.Tx, term string, cids map[int64]int, filtered bool) ([]rank.BM25Posting, error) {
+func queryOnlinePostings(ctx context.Context, tx *sql.Tx, term string, cids map[int64]int) ([]rank.BM25Posting, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT doc, count(*) FROM fts_vocab WHERE term = ? GROUP BY doc`, term)
 	if err != nil {
 		return nil, err
@@ -689,10 +690,7 @@ func queryOnlinePostings(ctx context.Context, tx *sql.Tx, term string, cids map[
 		}
 		row, ok := cids[cid]
 		if !ok {
-			if filtered {
-				continue
-			}
-			return nil, fmt.Errorf("online answer fts row %d has no chunk", cid)
+			continue
 		}
 		list = append(list, rank.BM25Posting{Document: row, Frequency: tf})
 	}

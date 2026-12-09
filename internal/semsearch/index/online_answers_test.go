@@ -886,3 +886,166 @@ func TestOnlineAnswersStaleSyncDoesNotOverwriteNewerWrite(t *testing.T) {
 		}
 	})
 }
+
+func TestOnlineAnswersLoadRestrictsToCallerCut(t *testing.T) {
+	t.Run("concurrent insert between no-op sync and snapshot", func(t *testing.T) {
+		corpusA, source := onlineAnswerFixture(2)
+		chunker := &onlineAnswerChunker{}
+		emb := &countingEmbedder{}
+		root := t.TempDir()
+		if err := SyncOnlineAnswers(t.Context(), emb, corpusA, root, chunker, "test-model"); err != nil {
+			t.Fatal(err)
+		}
+
+		extraID := "ffff001"
+		source.texts[extraID] = "# Extra\n\nalpha alpha alpha beta extra_only_term"
+		corpusAB := corpusA
+		corpusAB.Documents = append(slices.Clone(corpusA.Documents), OwnedAnswerDocument{
+			ID:         extraID,
+			Path:       extraID + ".md",
+			TextDigest: contentHash(source.texts[extraID]),
+		})
+
+		dbPath := onlineAnswerPath(root, corpusA.Filter, "test-model", chunker, emb.Dims())
+		store, err := openAndSyncOnlineAnswers(t.Context(), emb, corpusA, dbPath, chunker, -1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, corpusAB, root, chunker, "test-model"); err != nil {
+			_ = store.close()
+			t.Fatal(err)
+		}
+		gotIdx, err := store.snapshot(t.Context(), "alpha beta", emb.Dims(), allowedOnlineDocs(corpusA.Documents))
+		if closeErr := store.close(); closeErr != nil {
+			t.Fatal(closeErr)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		freshRoot := t.TempDir()
+		wantIdx, err := LoadOnlineAnswers(t.Context(), &countingEmbedder{}, corpusA, freshRoot, chunker, "test-model", "alpha beta", -1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if gotIdx.Len() != wantIdx.Len() || gotIdx.TotalLength() != wantIdx.TotalLength() {
+			t.Fatalf("restricted snapshot len/tokens=(%d,%d), want (%d,%d)", gotIdx.Len(), gotIdx.TotalLength(), wantIdx.Len(), wantIdx.TotalLength())
+		}
+		qvec := detVec("alpha beta", emb.Dims())
+		if got, want := rank.Answers("alpha beta", qvec, gotIdx, 5), rank.Answers("alpha beta", qvec, wantIdx, 5); !reflect.DeepEqual(got, want) {
+			t.Fatalf("restricted rank differs from fresh cut:\ngot=%v\nwant=%v", got, want)
+		}
+	})
+
+	t.Run("concurrent insert during LoadOnlineAnswers sync", func(t *testing.T) {
+		base, source := onlineAnswerFixture(1)
+		chunker := &onlineAnswerChunker{}
+		root := t.TempDir()
+		if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, base, root, chunker, "test-model"); err != nil {
+			t.Fatal(err)
+		}
+
+		idA := "aaaa001"
+		source.texts[idA] = "# Cut A\n\nalpha beta"
+		corpusA := base
+		corpusA.Documents = append(slices.Clone(base.Documents), OwnedAnswerDocument{
+			ID:         idA,
+			Path:       idA + ".md",
+			TextDigest: contentHash(source.texts[idA]),
+		})
+
+		idY := "yyyy001"
+		source.texts[idY] = "# Concurrent Y\n\nalpha alpha alpha beta extra_only_term"
+		corpusB := base
+		corpusB.Documents = append(slices.Clone(base.Documents), OwnedAnswerDocument{
+			ID:         idY,
+			Path:       idY + ".md",
+			TextDigest: contentHash(source.texts[idY]),
+		})
+
+		hookCalled := false
+		embA := &hookEmbedder{
+			dims: 8,
+			onEncode: func(ctx context.Context) error {
+				hookCalled = true
+				return SyncOnlineAnswers(ctx, &countingEmbedder{}, corpusB, root, chunker, "test-model")
+			},
+		}
+		gotIdx, err := LoadOnlineAnswers(t.Context(), embA, corpusA, root, chunker, "test-model", "alpha beta", -1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !hookCalled {
+			t.Fatal("concurrent insert hook did not run")
+		}
+
+		freshRoot := t.TempDir()
+		wantIdx, err := LoadOnlineAnswers(t.Context(), &countingEmbedder{}, corpusA, freshRoot, chunker, "test-model", "alpha beta", -1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if gotIdx.Len() != wantIdx.Len() || gotIdx.TotalLength() != wantIdx.TotalLength() {
+			t.Fatalf("snapshot len/tokens=(%d,%d), want (%d,%d)", gotIdx.Len(), gotIdx.TotalLength(), wantIdx.Len(), wantIdx.TotalLength())
+		}
+		qvec := detVec("alpha beta", 8)
+		if got, want := rank.Answers("alpha beta", qvec, gotIdx, 5), rank.Answers("alpha beta", qvec, wantIdx, 5); !reflect.DeepEqual(got, want) {
+			t.Fatalf("post-concurrent-insert rank differs from fresh cut:\ngot=%v\nwant=%v", got, want)
+		}
+	})
+
+	t.Run("digest mismatch excluded from snapshot", func(t *testing.T) {
+		corpusV0, sourceV0 := onlineAnswerFixture(2)
+		targetID := corpusV0.Documents[0].ID
+		keepDoc := corpusV0.Documents[1]
+		sourceV0.texts[targetID] = "# Target\n\nversion0_only alpha"
+		corpusV0.Documents[0].TextDigest = contentHash(sourceV0.texts[targetID])
+
+		chunker := &onlineAnswerChunker{}
+		root := t.TempDir()
+		if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, corpusV0, root, chunker, "test-model"); err != nil {
+			t.Fatal(err)
+		}
+
+		sourceV1 := &onlineAnswerTexts{texts: map[string]string{
+			targetID:   "# Target\n\nversion1_only alpha",
+			keepDoc.ID: sourceV0.texts[keepDoc.ID],
+		}}
+		corpusV1 := OwnedAnswerCorpus{
+			Binding:    corpusV0.Binding,
+			Generation: "generation-v1",
+			Documents: []OwnedAnswerDocument{
+				{ID: targetID, Path: targetID + ".md", TextDigest: contentHash(sourceV1.texts[targetID])},
+				keepDoc,
+			},
+			Source: sourceV1,
+		}
+
+		sourceV2 := &onlineAnswerTexts{texts: map[string]string{
+			targetID:   "# Target\n\nversion2_only alpha",
+			keepDoc.ID: sourceV0.texts[keepDoc.ID],
+		}}
+		corpusV2 := OwnedAnswerCorpus{
+			Binding:    corpusV0.Binding,
+			Generation: "generation-v2",
+			Documents: []OwnedAnswerDocument{
+				{ID: targetID, Path: targetID + ".md", TextDigest: contentHash(sourceV2.texts[targetID])},
+				keepDoc,
+			},
+			Source: sourceV2,
+		}
+
+		embA := &hookEmbedder{
+			dims: 8,
+			onEncode: func(ctx context.Context) error {
+				return SyncOnlineAnswers(ctx, &countingEmbedder{}, corpusV2, root, chunker, "test-model")
+			},
+		}
+		gotIdx, err := LoadOnlineAnswers(t.Context(), embA, corpusV1, root, chunker, "test-model", "alpha", -1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if gotIdx.Len() != 1 || gotIdx.Chunk(0).Path != keepDoc.Path {
+			t.Fatalf("digest-mismatched row leaked: len=%d first=%v want=%s", gotIdx.Len(), gotIdx.chunks, keepDoc.Path)
+		}
+	})
+}
