@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -41,6 +42,20 @@ func openAnswerWriter(t *testing.T, f *vcstest.Fixture) *notes.Client {
 	return writer
 }
 
+func hydrateFromCut(cut *notes.AnswerCorpusCut) answerHydrator {
+	return func(ctx context.Context, ids []string) ([]answerMatchAnswer, error) {
+		answers, err := cut.Pick(ctx, ids)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]answerMatchAnswer, 0, len(answers))
+		for _, answer := range answers {
+			out = append(out, answerMatchAnswer{ID: string(answer.ID), Title: answer.Title, Body: answer.Body})
+		}
+		return out, nil
+	}
+}
+
 func TestAnswerMatchFramesBeforeSearch(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -60,7 +75,7 @@ func TestAnswerMatchFramesBeforeSearch(t *testing.T) {
 				called = true
 				return nil, nil
 			}
-			err := answerMatchSession(t.Context(), strings.NewReader(tc.input), &output, &notes.AnswerCorpusCut{}, notes.AnswerCorpusFilter{CacheDir: t.TempDir()}, 5, search)
+			err := answerMatchSession(t.Context(), strings.NewReader(tc.input), &output, index.OwnedAnswerCorpus{}, t.TempDir(), 5, search, nil)
 			if (err != nil) != tc.invalid {
 				t.Fatalf("error=%v invalid=%v", err, tc.invalid)
 			}
@@ -93,7 +108,9 @@ func TestAnswerMatchPreservesPythonPolicyInputs(t *testing.T) {
 			}
 			return nil, sentinel
 		}
-		if err := answerMatchSession(t.Context(), bytes.NewReader(input), &output, cut, notes.AnswerCorpusFilter{CacheDir: t.TempDir()}, 9, search); !errors.Is(err, sentinel) {
+		root := t.TempDir()
+		corpus := ownedAnswerCorpusFromCut(cut, notes.AnswerCorpusFilter{CacheDir: root})
+		if err := answerMatchSession(t.Context(), bytes.NewReader(input), &output, corpus, root, 9, search, nil); !errors.Is(err, sentinel) {
 			t.Fatalf("search error=%v", err)
 		}
 		if !called {
@@ -102,9 +119,24 @@ func TestAnswerMatchPreservesPythonPolicyInputs(t *testing.T) {
 	}
 }
 
+func testServerAnswerSearcher(t *testing.T, emb index.Embedder, noBuild bool) answerMatchSearcher {
+	t.Helper()
+	cache := index.NewOnlineAnswerCache()
+	t.Cleanup(func() {
+		if err := cache.Close(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	s := &answerServer{
+		embedder: &answerEmbedder{provider: func(context.Context) (index.Embedder, error) { return emb, nil }},
+		cache:    cache,
+	}
+	return s.searcher(noBuild)
+}
+
 func TestAnswerMatchSourceFailureBeforeReady(t *testing.T) {
 	var output bytes.Buffer
-	err := runAnswerMatch(t.Context(), strings.NewReader(""), &output, t.TempDir(), notes.AnswerCorpusFilter{Program: "p", CacheDir: t.TempDir()}, 5)
+	err := runAnswerMatchWith(t.Context(), strings.NewReader(""), &output, t.TempDir(), notes.AnswerCorpusFilter{Program: "p", CacheDir: t.TempDir()}, 5, testServerAnswerSearcher(t, testAnswerEmbedder{}, false))
 	if err == nil || output.Len() != 0 {
 		t.Fatalf("source failure=%v output=%q", err, output.String())
 	}
@@ -148,7 +180,7 @@ func TestAnswerMatchHeldCutOldWriter(t *testing.T) {
 		}
 		return []string{id}, nil
 	}
-	if err := answerMatchSession(t.Context(), strings.NewReader(`{"type":"query","query":"old","exclude":[]}`), &output, cut, filter, 5, search); err != nil {
+	if err := answerMatchSession(t.Context(), strings.NewReader(`{"type":"query","query":"old","exclude":[]}`), &output, ownedAnswerCorpusFromCut(cut, filter), filter.CacheDir, 5, search, hydrateFromCut(cut)); err != nil {
 		t.Fatal(err)
 	}
 	decoder := json.NewDecoder(&output)
@@ -186,8 +218,11 @@ func TestAnswerMatchNonPositiveKReachesSource(t *testing.T) {
 			var direct, output bytes.Buffer
 			repo, root := t.TempDir(), t.TempDir()
 			filter := notes.AnswerCorpusFilter{Program: "p", CacheDir: root}
-			want := runAnswerMatch(t.Context(), strings.NewReader(""), &direct, repo, filter, k)
-			cmd := newMatchAnswersCmd()
+			want := runAnswerMatchWith(t.Context(), strings.NewReader(""), &direct, repo, filter, k, testServerAnswerSearcher(t, testAnswerEmbedder{}, false))
+			runSession := func(ctx context.Context, input io.Reader, out io.Writer, r string, f notes.AnswerCorpusFilter, limit int, noBuild bool) error {
+				return runAnswerSessionOnTestServer(ctx, t, testAnswerEmbedder{}, input, out, r, f, limit, noBuild)
+			}
+			cmd := newMatchAnswersCmdWith(runSession, buildAnswerMatch)
 			cmd.SetIn(strings.NewReader(""))
 			cmd.SetOut(&output)
 			cmd.SetErr(&output)
@@ -236,16 +271,13 @@ func decodeMatchAnswersOutput(t *testing.T, output *bytes.Buffer) answerMatchRes
 
 func runMatchAnswersCmdTest(t *testing.T, emb index.Embedder, query string, args ...string) (answerMatchResult, string, error) {
 	t.Helper()
-	search := func(ctx context.Context, corpus index.OwnedAnswerCorpus, root, q string, excluded []string, k int) ([]string, error) {
-		return engine.MatchAnswers(ctx, emb, corpus, root, q, excluded, k)
-	}
-	searchNoBuild := func(ctx context.Context, corpus index.OwnedAnswerCorpus, root, q string, excluded []string, k int) ([]string, error) {
-		return engine.MatchAnswersNoBuild(ctx, emb, corpus, root, q, excluded, k)
+	runSession := func(ctx context.Context, input io.Reader, output io.Writer, repo string, filter notes.AnswerCorpusFilter, k int, noBuild bool) error {
+		return runAnswerSessionOnTestServer(ctx, t, emb, input, output, repo, filter, k, noBuild)
 	}
 	build := func(ctx context.Context, corpus index.OwnedAnswerCorpus, root string) error {
 		return engine.SyncOwnedAnswers(ctx, emb, corpus, root)
 	}
-	cmd := newMatchAnswersCmdWith(search, searchNoBuild, build)
+	cmd := newMatchAnswersCmdWith(runSession, build)
 	var stdout, stderr bytes.Buffer
 	input := ""
 	if query != "" {

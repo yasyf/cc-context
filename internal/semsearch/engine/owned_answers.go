@@ -17,21 +17,21 @@ func SyncOwnedAnswers(ctx context.Context, emb index.Embedder, corpus index.Owne
 	return index.SyncOnlineAnswers(ctx, emb, corpus, root, index.DefaultChunker(), ModelID)
 }
 
-// MatchAnswers preserves chunk top-k and file deduplication before answer exclusions.
-func MatchAnswers(ctx context.Context, emb index.Embedder, corpus index.OwnedAnswerCorpus, root, query string, excluded []string, k int) ([]string, error) {
-	return matchAnswers(ctx, emb, corpus, root, query, excluded, k, -1)
+// MatchAnswersCached preserves chunk top-k and file deduplication before answer exclusions, reusing SQLite handles and ranking snapshots from cache.
+func MatchAnswersCached(ctx context.Context, cache *index.OnlineAnswerCache, emb index.Embedder, corpus index.OwnedAnswerCorpus, root, query string, excluded []string, k int) ([]string, error) {
+	return matchAnswers(ctx, cache, emb, corpus, root, query, excluded, k, -1)
 }
 
-// MatchAnswersNoBuild syncs inline up to MaxNoBuildSyncDelta changed answers, otherwise ranks stored rows filtered to current members.
-func MatchAnswersNoBuild(ctx context.Context, emb index.Embedder, corpus index.OwnedAnswerCorpus, root, query string, excluded []string, k int) ([]string, error) {
-	return matchAnswers(ctx, emb, corpus, root, query, excluded, k, MaxNoBuildSyncDelta)
+// MatchAnswersNoBuildCached syncs inline up to MaxNoBuildSyncDelta changed answers, otherwise ranks stored rows filtered to current members, reusing SQLite handles and ranking snapshots from cache.
+func MatchAnswersNoBuildCached(ctx context.Context, cache *index.OnlineAnswerCache, emb index.Embedder, corpus index.OwnedAnswerCorpus, root, query string, excluded []string, k int) ([]string, error) {
+	return matchAnswers(ctx, cache, emb, corpus, root, query, excluded, k, MaxNoBuildSyncDelta)
 }
 
-func matchAnswers(ctx context.Context, emb index.Embedder, corpus index.OwnedAnswerCorpus, root, query string, excluded []string, k, maxInlineDelta int) ([]string, error) {
+func matchAnswers(ctx context.Context, cache *index.OnlineAnswerCache, emb index.Embedder, corpus index.OwnedAnswerCorpus, root, query string, excluded []string, k, maxInlineDelta int) ([]string, error) {
 	if strings.TrimSpace(query) == "" || !hasUnexcludedAnswer(corpus.Documents, excluded) {
-		return nil, index.SyncOnlineAnswersCapped(ctx, emb, corpus, root, index.DefaultChunker(), ModelID, maxInlineDelta)
+		return nil, cache.SyncCapped(ctx, emb, corpus, root, index.DefaultChunker(), ModelID, maxInlineDelta)
 	}
-	idx, err := index.LoadOnlineAnswers(ctx, emb, corpus, root, index.DefaultChunker(), ModelID, query, maxInlineDelta)
+	idx, err := cache.Load(ctx, emb, corpus, root, index.DefaultChunker(), ModelID, query, maxInlineDelta)
 	if err != nil || idx.Len() == 0 {
 		return nil, err
 	}

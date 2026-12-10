@@ -35,16 +35,17 @@ var onlineAnswerSchema = []string{
 
 // OnlineAnswerIndex holds one consistent snapshot of the online answer store for ranking.
 type OnlineAnswerIndex struct {
-	chunks    []semsearch.Chunk
-	vectors   [][]float32
-	lengths   []int
-	totalLen  int
-	postings  map[string][]rank.BM25Posting
-	denseOnce sync.Once
-	denseDims int
-	denseCode []int8
-	denseSc   []float32
-	denseErr  []float32
+	chunks     []semsearch.Chunk
+	vectors    [][]float32
+	lengths    []int
+	totalLen   int
+	postingsMu sync.RWMutex
+	postings   map[string][]rank.BM25Posting
+	denseOnce  sync.Once
+	denseDims  int
+	denseCode  []int8
+	denseSc    []float32
+	denseErr   []float32
 }
 
 var (
@@ -77,7 +78,38 @@ func (m *OnlineAnswerIndex) Chunk(i int) semsearch.Chunk { return m.chunks[i] }
 
 // Postings returns the sorted BM25 postings for term from the snapshot.
 func (m *OnlineAnswerIndex) Postings(term string) rank.BM25Postings {
-	return onlinePostings(m.postings[term])
+	m.postingsMu.RLock()
+	list := m.postings[term]
+	m.postingsMu.RUnlock()
+	return onlinePostings(list)
+}
+
+func (m *OnlineAnswerIndex) missingPostings(terms []string) []string {
+	m.postingsMu.RLock()
+	defer m.postingsMu.RUnlock()
+	var missing []string
+	seen := make(map[string]struct{}, len(terms))
+	for _, term := range terms {
+		if _, dup := seen[term]; dup {
+			continue
+		}
+		seen[term] = struct{}{}
+		if _, ok := m.postings[term]; !ok {
+			missing = append(missing, term)
+		}
+	}
+	return missing
+}
+
+func (m *OnlineAnswerIndex) mergePostings(loaded map[string][]rank.BM25Posting) {
+	m.postingsMu.Lock()
+	if m.postings == nil {
+		m.postings = make(map[string][]rank.BM25Posting, len(loaded))
+	}
+	for term, list := range loaded {
+		m.postings[term] = list
+	}
+	m.postingsMu.Unlock()
 }
 
 // GetScores computes ccx's BM25 scores over the snapshot's postings and lengths.
@@ -162,6 +194,14 @@ func onlineAnswerPath(root, filter, model string, chunker Chunker, dims int) str
 }
 
 func onlineAnswerDSN(path string) (string, error) {
+	return onlineAnswerDSNWith(path, []string{"busy_timeout(30000)", "synchronous(NORMAL)", "cache_size(-65536)"})
+}
+
+func onlineAnswerReaderDSN(path string) (string, error) {
+	return onlineAnswerDSNWith(path, []string{"busy_timeout(30000)", "query_only(ON)", "cache_size(-65536)"})
+}
+
+func onlineAnswerDSNWith(path string, pragmas []string) (string, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return "", err
@@ -172,7 +212,7 @@ func onlineAnswerDSN(path string) (string, error) {
 	}
 	u := url.URL{Scheme: "file", Path: slash}
 	q := url.Values{}
-	for _, pragma := range []string{"busy_timeout(30000)", "synchronous(NORMAL)", "cache_size(-65536)"} {
+	for _, pragma := range pragmas {
 		q.Add("_pragma", pragma)
 	}
 	u.RawQuery = q.Encode()
@@ -394,6 +434,19 @@ func (s *onlineAnswerStore) readDocs(ctx context.Context) (map[string]storedOnli
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
+	return scanOnlineDocs(rows)
+}
+
+func readOnlineDocsTx(ctx context.Context, tx *sql.Tx) (map[string]storedOnlineDoc, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id, path, digest FROM docs`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	return scanOnlineDocs(rows)
+}
+
+func scanOnlineDocs(rows *sql.Rows) (map[string]storedOnlineDoc, error) {
 	docs := map[string]storedOnlineDoc{}
 	for rows.Next() {
 		var id, path, digest string
