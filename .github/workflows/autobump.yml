@@ -28,7 +28,28 @@ jobs:
       guard-plugins: "cc-context"
   release:
     needs: autobump
-    uses: yasyf/cc-skills/.github/workflows/plugin-release-tag.yml@plugin-v1
+    uses: yasyf/cc-skills/.github/workflows/plugin-release-tag.yml@5ec40701541accd8637a465c7a66822a9bdcf1a1
     with:
       release-workflow: release.yml
+      script-ref: 5ec40701541accd8637a465c7a66822a9bdcf1a1
+      paths: |
+        cmd
+        internal
+        anchor
+        plugin
+        .cursor-plugin
+        .claude-plugin
+        go.mod
+        go.sum
+        .goreleaser.yaml
+        format-core
+        embed-core
+        scripts/build-wasm.sh
+        scripts/build-embed-wasm.sh
+        scripts/build-chunk-grammars.sh
+        .github/formula
+        .github/actions/release-setup
+        .github/actions/wasm
+        :(exclude)*_test.go
+        :(exclude)*/testdata/*
       dry-run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
