@@ -559,6 +559,20 @@ func TestRunVcsGhRunsTheGhThatCCXGhNames(t *testing.T) {
 	}
 }
 
+func TestRunVcsGhRunsRateLimitWithoutTheGateway(t *testing.T) {
+	cmd, out := ghGatewayFixture(t)
+	reviewsAPI = func() *ghapi.Client {
+		t.Fatal("gh api rate_limit, which spends no pool, reached the gateway")
+		return nil
+	}
+	if err := runVcsGh(cmd, []string{"api", "rate_limit", "--jq", ".resources.core.remaining"}, 0); err != nil {
+		t.Fatalf("runVcsGh(api rate_limit) = %v, want it run", err)
+	}
+	if got := out.String(); got != "1\n" {
+		t.Errorf("gh printed %q, want the stub run once", got)
+	}
+}
+
 func TestGhSweepShardRemovesOnlyOldAnswers(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

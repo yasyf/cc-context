@@ -65,7 +65,7 @@ Before a read, ccx refreshes observations older than a minute through rate_limit
 The latest response headers take precedence over differing regional windows;
 older observations remain available for accounting but do not veto a healthy
 current balance. Foreground reads on the app's token run while quota remains; reads on the
-user's token stop with a fifth of its pool left, which writes keep. No one caller may spend more than a quarter of a pool's hourly
+user's token stop with a fifth of its pool left, which writes keep. gh api rate_limit spends no pool, so no floor holds it. No one caller may spend more than a quarter of a pool's hourly
 limit: past it, its reads are refused like a spent pool's until the reset, and
 never move to another pool. A gh run view <id> --json or gh run list --commit <sha> --json read whose
 flags and fields GraphQL answers (no jobs, --log, --web, --template, or a
@@ -198,7 +198,7 @@ func runVcsGh(cmd *cobra.Command, argv []string, maxAge time.Duration) (err erro
 		out, argv = plain, ghAllowEscapes(argv)
 	}
 	dir := workingDir(ctx)
-	if ghNoRequest(argv) {
+	if ghNoRequest(argv) || ghReadsRateLimit(argv) {
 		return ghExit(ghChild(ctx, cmd, dir, argv, nil, stdin, out, cmd.ErrOrStderr()).Run())
 	}
 	ctx = render.WithSlowWriter(ctx, cmd.ErrOrStderr())
