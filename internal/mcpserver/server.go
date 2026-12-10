@@ -25,6 +25,7 @@ import (
 	"github.com/yasyf/cc-context/internal/render"
 	"github.com/yasyf/cc-context/internal/ripgrep"
 	"github.com/yasyf/cc-context/internal/search"
+	"github.com/yasyf/cc-context/internal/sessiondocs"
 	"github.com/yasyf/cc-context/internal/symbol"
 	"github.com/yasyf/cc-context/internal/vcs"
 	"github.com/yasyf/cc-context/internal/version"
@@ -260,6 +261,11 @@ type BashFormatIn struct {
 	Budget    int      `json:"budget,omitempty" jsonschema:"token budget for the output"`
 }
 
+// ListCreatedDocumentsIn is the input for list_created_documents.
+type ListCreatedDocumentsIn struct {
+	Session string `json:"session,omitempty" jsonschema:"Claude session id; defaults to CLAUDE_CODE_SESSION_ID"`
+}
+
 const serverInstructions = "Single question → the matching ccx_* tool; pipeline, filter, fan-out, or post-processed output → ccx_exec (catalog once via ccx_exec_tools). Producer outputs carry anchors (path:12#a3fk) and web refs (§2.3) — echo them into ccx_code_read or ccx_web_read to chain. Where the client defers ccx tools behind ToolSearch, load them all in one call: query `ccx`, max_results 20. Tool names may appear under a client-assigned mcp__…__ prefix; call tools exactly as listed in your client's tool inventory."
 
 // Serve creates the proxy (engines connect lazily on first use) and the
@@ -453,6 +459,14 @@ func register(s *mcp.Server, p *proxy.Proxy, eng *codeexec.Engine) {
 			"Use for JSON-emitting commands (gh --json, kubectl -o json) so raw JSON never enters context. It " +
 			"executes the command — not a passive converter; it does not take a JSON string.",
 	}, bashFormatHandler())
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name: "list_created_documents",
+		Description: "List every markdown file a Claude session wrote, newest first, with path, modified time, " +
+			"title and whether it was recorded or found beside one. Use after a compaction to find documents " +
+			"the restore did not show; the restore names the session id to pass.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+	}, listCreatedDocumentsHandler())
 }
 
 // searchHandler classifies the query through search.Route and dispatches the
@@ -833,5 +847,19 @@ func bashFormatDelimiter(name string) (format.Delimiter, error) {
 		return format.DelimiterPipe, nil
 	default:
 		return 0, fmt.Errorf("invalid delimiter %q: want comma|tab|pipe", name)
+	}
+}
+
+func listCreatedDocumentsHandler() func(context.Context, *mcp.CallToolRequest, ListCreatedDocumentsIn) (*mcp.CallToolResult, any, error) {
+	return func(ctx context.Context, req *mcp.CallToolRequest, in ListCreatedDocumentsIn) (*mcp.CallToolResult, any, error) {
+		docs, err := sessiondocs.Load(ctx, in.Session)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%s: %w", req.Params.Name, err)
+		}
+		out, err := sessiondocs.FormatJSON(docs)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%s: %w", req.Params.Name, err)
+		}
+		return textResult(out), nil, nil
 	}
 }

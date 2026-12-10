@@ -108,6 +108,7 @@ func TestRegisteredToolSurface(t *testing.T) {
 		"ccx_vcs_diff": false, "ccx_repo_overview": false,
 		"ccx_web_outline": false, "ccx_web_read": false, "ccx_web_search": false,
 		"ccx_exec": false, "ccx_exec_tools": false,
+		"list_created_documents": false,
 	}
 	res, err := cs.ListTools(t.Context(), nil)
 	if err != nil {
