@@ -37,11 +37,50 @@ type answerMatchResult struct {
 }
 
 type (
-	answerMatchSearcher func(context.Context, index.OwnedAnswerCorpus, string, string, []string, int) ([]string, error)
-	answerMatchBuilder  func(context.Context, index.OwnedAnswerCorpus, string) error
-	answerHydrator      func(context.Context, []string) ([]answerMatchAnswer, error)
+	answerMatchSearcher func(context.Context, index.OnlineAnswerFeed, string, string, []string, int) ([]index.OnlineAnswer, error)
+	answerMatchBuilder  func(context.Context, index.OnlineAnswerFeed, string) error
 	answerSessionRunner func(context.Context, io.Reader, io.Writer, string, notes.AnswerCorpusFilter, int, bool) error
 )
+
+type notesAnswerFeed struct {
+	client *notes.Client
+	filter notes.AnswerCorpusFilter
+}
+
+func (f notesAnswerFeed) AnswerChanges(ctx context.Context, since index.AnswerFeedCursor) ([]index.AnswerChange, index.AnswerFeedCursor, bool, error) {
+	raw, next, reset, err := f.client.AnswerChanges(ctx, f.filter, notes.AnswerFeedCursor{Epoch: since.Epoch, Seq: since.Seq})
+	if err != nil {
+		return nil, index.AnswerFeedCursor{}, false, err
+	}
+	changes := make([]index.AnswerChange, len(raw))
+	for i, c := range raw {
+		changes[i] = index.AnswerChange{
+			ID:         c.ID,
+			Member:     c.Member,
+			TextDigest: c.TextDigest,
+			Title:      c.Title,
+			Body:       c.Body,
+			Text:       c.Text,
+		}
+	}
+	return changes, index.AnswerFeedCursor{Epoch: next.Epoch, Seq: next.Seq}, reset, nil
+}
+
+type primedAnswerFeed struct {
+	used    bool
+	changes []index.AnswerChange
+	next    index.AnswerFeedCursor
+	reset   bool
+	source  index.AnswerFeedSource
+}
+
+func (f *primedAnswerFeed) AnswerChanges(ctx context.Context, since index.AnswerFeedCursor) ([]index.AnswerChange, index.AnswerFeedCursor, bool, error) {
+	if !f.used && since == (index.AnswerFeedCursor{}) {
+		f.used = true
+		return f.changes, f.next, f.reset, nil
+	}
+	return f.source.AnswerChanges(ctx, since)
+}
 
 func newMatchAnswersCmd() *cobra.Command {
 	return newMatchAnswersCmdWith(runAnswerMatchViaServer, buildAnswerMatch)
@@ -54,7 +93,7 @@ func newMatchAnswersCmdWith(runSession answerSessionRunner, build answerMatchBui
 	var session, buildOnly, noBuild bool
 	cmd := &cobra.Command{
 		Use:   "match-answers",
-		Short: "Rank canonical answers from one held source cut",
+		Short: "Rank canonical answers from the online answer index",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if buildOnly && session {
@@ -122,66 +161,43 @@ func answerCorpusFilterKey(filter notes.AnswerCorpusFilter) string {
 	return string(data)
 }
 
-func ownedAnswerCorpusFromCut(cut *notes.AnswerCorpusCut, filter notes.AnswerCorpusFilter) index.OwnedAnswerCorpus {
-	docs := make([]index.OwnedAnswerDocument, len(cut.Records))
-	for i, record := range cut.Records {
-		docs[i] = index.OwnedAnswerDocument{ID: record.ShortID, Path: record.Path, TextDigest: record.TextDigest}
+func openAnswerSource(ctx context.Context, repo string, filter notes.AnswerCorpusFilter) (index.OnlineAnswerFeed, func() error, error) {
+	if err := ctx.Err(); err != nil {
+		return index.OnlineAnswerFeed{}, nil, err
 	}
-	return index.OwnedAnswerCorpus{Binding: cut.Binding, Filter: answerCorpusFilterKey(filter), Generation: cut.Generation, Documents: docs, Source: cut}
-}
-
-func openAnswerSource(ctx context.Context, repo string, filter notes.AnswerCorpusFilter) (index.OwnedAnswerCorpus, answerHydrator, func() error, error) {
 	client, err := notes.Open(repo)
 	if err != nil {
-		return index.OwnedAnswerCorpus{}, nil, nil, err
+		return index.OnlineAnswerFeed{}, nil, err
 	}
-	cut, err := client.OpenAnswerCorpus(ctx, filter)
-	if err != nil {
-		return index.OwnedAnswerCorpus{}, nil, nil, errors.Join(err, client.Close())
-	}
-	corpus := ownedAnswerCorpusFromCut(cut, filter)
-	hydrate := func(ctx context.Context, ids []string) ([]answerMatchAnswer, error) {
-		answers, err := cut.Pick(ctx, ids)
-		if err != nil {
-			return nil, err
-		}
-		out := make([]answerMatchAnswer, 0, len(answers))
-		for _, answer := range answers {
-			out = append(out, answerMatchAnswer{ID: string(answer.ID), Title: answer.Title, Body: answer.Body})
-		}
-		return out, nil
-	}
-	closeSource := func() error {
-		return errors.Join(cut.Close(), client.Close())
-	}
-	return corpus, hydrate, closeSource, nil
+	feed := index.OnlineAnswerFeed{Filter: answerCorpusFilterKey(filter), Source: notesAnswerFeed{client: client, filter: filter}}
+	return feed, client.Close, nil
 }
 
 func runAnswerMatchWith(ctx context.Context, input io.Reader, output io.Writer, repo string, filter notes.AnswerCorpusFilter, k int, search answerMatchSearcher) (err error) {
 	if err = validateAnswerCorpusFilter(filter); err != nil {
 		return err
 	}
-	corpus, hydrate, closeSource, err := openAnswerSource(ctx, repo, filter)
+	feed, closeSource, err := openAnswerSource(ctx, repo, filter)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, closeSource()) }()
-	return answerMatchSession(ctx, input, output, corpus, filter.CacheDir, k, search, hydrate)
+	return answerMatchSession(ctx, input, output, feed, filter.CacheDir, k, search)
 }
 
 func runAnswerBuildWith(ctx context.Context, repo string, filter notes.AnswerCorpusFilter, build answerMatchBuilder) (err error) {
 	if err = validateAnswerCorpusFilter(filter); err != nil {
 		return err
 	}
-	corpus, _, closeSource, err := openAnswerSource(ctx, repo, filter)
+	feed, closeSource, err := openAnswerSource(ctx, repo, filter)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, closeSource()) }()
-	return build(ctx, corpus, filter.CacheDir)
+	return build(ctx, feed, filter.CacheDir)
 }
 
-func answerMatchSession(ctx context.Context, input io.Reader, output io.Writer, corpus index.OwnedAnswerCorpus, root string, k int, search answerMatchSearcher, hydrate answerHydrator) error {
+func answerMatchSession(ctx context.Context, input io.Reader, output io.Writer, feed index.OnlineAnswerFeed, root string, k int, search answerMatchSearcher) error {
 	encoder := json.NewEncoder(output)
 	if err := encoder.Encode(struct {
 		Type     string `json:"type"`
@@ -206,32 +222,48 @@ func answerMatchSession(ctx context.Context, input io.Reader, output io.Writer, 
 	if request.Type != "query" || request.Query == nil {
 		return fmt.Errorf("match-answers requires a query frame")
 	}
-	ids, err := search(ctx, corpus, root, *request.Query, request.Exclude, k)
+	answers, err := search(ctx, feed, root, *request.Query, request.Exclude, k)
 	if err != nil {
 		return err
 	}
-	result := answerMatchResult{Type: "result", Answers: []answerMatchAnswer{}}
-	if len(ids) > 0 {
-		answers, err := hydrate(ctx, ids)
-		if err != nil {
-			return err
-		}
-		result.Answers = append(result.Answers, answers...)
+	result := answerMatchResult{Type: "result", Answers: make([]answerMatchAnswer, len(answers))}
+	for i, answer := range answers {
+		result.Answers[i] = answerMatchAnswer{ID: answer.ID, Title: answer.Title, Body: answer.Body}
 	}
 	return encoder.Encode(result)
 }
 
-func buildAnswerMatch(ctx context.Context, corpus index.OwnedAnswerCorpus, root string) (err error) {
-	if len(corpus.Documents) == 0 {
-		has, err := index.HasOnlineAnswers(root)
-		if err != nil || !has {
-			return err
+func primeColdAnswerFeed(ctx context.Context, feed index.OnlineAnswerFeed, root string, maxInlineDelta int) (index.OnlineAnswerFeed, bool, error) {
+	has, err := index.HasOnlineAnswers(root)
+	if err != nil || has {
+		return feed, false, err
+	}
+	changes, next, reset, err := feed.Source.AnswerChanges(ctx, index.AnswerFeedCursor{})
+	if err != nil {
+		return feed, false, err
+	}
+	members := 0
+	for _, c := range changes {
+		if c.Member {
+			members++
 		}
+	}
+	if members == 0 || (maxInlineDelta >= 0 && members > maxInlineDelta) {
+		return feed, true, nil
+	}
+	feed.Source = &primedAnswerFeed{changes: changes, next: next, reset: reset, source: feed.Source}
+	return feed, false, nil
+}
+
+func buildAnswerMatch(ctx context.Context, feed index.OnlineAnswerFeed, root string) (err error) {
+	feed, skip, err := primeColdAnswerFeed(ctx, feed, root, -1)
+	if err != nil || skip {
+		return err
 	}
 	emb, err := embed.New(ctx, embed.CodePin)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, emb.Close(ctx)) }()
-	return engine.SyncOwnedAnswers(ctx, emb, corpus, root)
+	return engine.SyncOwnedAnswers(ctx, emb, feed, root)
 }

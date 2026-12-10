@@ -82,16 +82,24 @@ type nativeMatchFixtureMetrics struct {
 	Error                     string   `json:"error,omitempty"`
 }
 
-type nativeMatchFixtureText struct {
-	source  index.OwnedAnswerText
+type nativeMatchFixtureFeed struct {
+	source  index.AnswerFeedSource
 	metrics *nativeMatchFixtureMetrics
 }
 
-func (s nativeMatchFixtureText) Text(ctx context.Context, id string) (string, error) {
-	s.metrics.TextCalls++
-	text, err := s.source.Text(ctx, id)
-	s.metrics.TextBytes += len(text)
-	return text, err
+func (f nativeMatchFixtureFeed) AnswerChanges(ctx context.Context, since index.AnswerFeedCursor) ([]index.AnswerChange, index.AnswerFeedCursor, bool, error) {
+	changes, next, reset, err := f.source.AnswerChanges(ctx, since)
+	if err == nil {
+		f.metrics.Generation = fmt.Sprintf("%s:%d", next.Epoch, next.Seq)
+		f.metrics.SourceRecords += len(changes)
+		for _, c := range changes {
+			if c.Member {
+				f.metrics.TextCalls++
+				f.metrics.TextBytes += len(c.Text)
+			}
+		}
+	}
+	return changes, next, reset, err
 }
 
 type nativeMatchFixtureEmbedder struct{ metrics *nativeMatchFixtureMetrics }
@@ -381,16 +389,16 @@ func nativeMatchFixtureSession(ctx context.Context, config nativeMatchFixtureCon
 	}
 	defer func() { err = errors.Join(err, client.Close()) }()
 	filter := notes.AnswerCorpusFilter{Program: program, Branch: branch, Labels: labels, CacheDir: root}
-	cut, err := client.OpenAnswerCorpus(ctx, filter)
-	if err != nil {
-		return err
+	feed := index.OnlineAnswerFeed{
+		Filter: answerCorpusFilterKey(filter),
+		Source: nativeMatchFixtureFeed{
+			source:  notesAnswerFeed{client: client, filter: filter},
+			metrics: metrics,
+		},
 	}
-	defer func() { err = errors.Join(err, cut.Close()) }()
-	metrics.Generation = cut.Generation
-	metrics.SourceRecords = len(cut.Records)
 	cache := index.NewOnlineAnswerCache()
 	defer func() { err = errors.Join(err, cache.Close()) }()
-	search := func(ctx context.Context, corpus index.OwnedAnswerCorpus, root, query string, excluded []string, k int) ([]string, error) {
+	search := func(ctx context.Context, feed index.OnlineAnswerFeed, root, query string, excluded []string, k int) ([]index.OnlineAnswer, error) {
 		metrics.SearchCalls++
 		metrics.Query = query
 		metrics.Excluded = append([]string(nil), excluded...)
@@ -399,18 +407,19 @@ func nativeMatchFixtureSession(ctx context.Context, config nativeMatchFixtureCon
 				return nil, err
 			}
 		}
-		corpus.Source = nativeMatchFixtureText{source: corpus.Source, metrics: metrics}
-		ids, err := engine.MatchAnswersCached(ctx, cache, nativeMatchFixtureEmbedder{metrics}, corpus, root, query, excluded, k)
+		answers, err := engine.MatchAnswersCached(ctx, cache, nativeMatchFixtureEmbedder{metrics}, feed, root, query, excluded, k)
 		if err != nil {
 			return nil, err
 		}
-		metrics.PickRequestIDs = append(metrics.PickRequestIDs, ids...)
+		for _, a := range answers {
+			metrics.PickRequestIDs = append(metrics.PickRequestIDs, a.ID)
+		}
 		if config.Mutation != nil && config.Mutation.Timing == "after_rank" {
 			if _, err := nativeMatchFixtureTimedMutation(ctx, writer, repo, config.Mutation, metrics); err != nil {
 				return nil, err
 			}
 		}
-		return ids, nil
+		return answers, nil
 	}
-	return answerMatchSession(ctx, os.Stdin, nativeMatchFixtureOutput{metrics}, ownedAnswerCorpusFromCut(cut, filter), filter.CacheDir, k, search, hydrateFromCut(cut))
+	return answerMatchSession(ctx, os.Stdin, nativeMatchFixtureOutput{metrics}, feed, root, k, search)
 }

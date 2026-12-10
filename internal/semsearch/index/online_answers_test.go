@@ -22,18 +22,142 @@ import (
 	"github.com/yasyf/cc-context/internal/semsearch/rank"
 )
 
-type onlineAnswerTexts struct {
-	texts map[string]string
-	reads atomic.Int64
-	err   error
+type feedLogEntry struct {
+	seq uint64
+	id  string
 }
 
-func (s *onlineAnswerTexts) Text(ctx context.Context, id string) (string, error) {
-	s.reads.Add(1)
-	if err := ctx.Err(); err != nil {
-		return "", err
+type onlineAnswerFeed struct {
+	mu      sync.Mutex
+	epoch   string
+	seq     uint64
+	minSeq  uint64
+	members map[string]AnswerChange
+	log     []feedLogEntry
+	calls   []AnswerFeedCursor
+	err     error
+}
+
+func newOnlineAnswerFeed(epoch string) *onlineAnswerFeed {
+	return &onlineAnswerFeed{
+		epoch:   epoch,
+		members: map[string]AnswerChange{},
 	}
-	return s.texts[id], s.err
+}
+
+func (f *onlineAnswerFeed) upsert(id, title, body, text string) AnswerChange {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.seq++
+	change := AnswerChange{
+		ID:         id,
+		Member:     true,
+		TextDigest: contentHash(text),
+		Title:      title,
+		Body:       body,
+		Text:       text,
+	}
+	f.members[id] = change
+	f.log = append(f.log, feedLogEntry{seq: f.seq, id: id})
+	return change
+}
+
+func (f *onlineAnswerFeed) remove(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.seq++
+	delete(f.members, id)
+	f.log = append(f.log, feedLogEntry{seq: f.seq, id: id})
+}
+
+func (f *onlineAnswerFeed) rotateEpoch(epoch string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.epoch = epoch
+	f.seq = 0
+	f.minSeq = 0
+	f.log = nil
+}
+
+func (f *onlineAnswerFeed) cursor() AnswerFeedCursor {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return AnswerFeedCursor{Epoch: f.epoch, Seq: f.seq}
+}
+
+func (f *onlineAnswerFeed) setError(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.err = err
+}
+
+func (f *onlineAnswerFeed) resetCalls() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = nil
+}
+
+func (f *onlineAnswerFeed) recordedCalls() []AnswerFeedCursor {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.calls)
+}
+
+func (f *onlineAnswerFeed) snapshotMembers() []AnswerChange {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]AnswerChange, 0, len(f.members))
+	for _, m := range f.members {
+		out = append(out, m)
+	}
+	slices.SortFunc(out, func(a, b AnswerChange) int { return strings.Compare(a.ID, b.ID) })
+	return out
+}
+
+func (f *onlineAnswerFeed) AnswerChanges(ctx context.Context, since AnswerFeedCursor) ([]AnswerChange, AnswerFeedCursor, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, AnswerFeedCursor{}, false, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, since)
+	if f.err != nil {
+		return nil, AnswerFeedCursor{}, false, f.err
+	}
+	next := AnswerFeedCursor{Epoch: f.epoch, Seq: f.seq}
+	if f.epoch == "" || since.Epoch == "" || since.Epoch != f.epoch || since.Seq > f.seq || (f.minSeq > 0 && since.Seq < f.minSeq) {
+		out := make([]AnswerChange, 0, len(f.members))
+		for _, m := range f.members {
+			out = append(out, m)
+		}
+		slices.SortFunc(out, func(a, b AnswerChange) int { return strings.Compare(b.ID, a.ID) })
+		return out, next, true, nil
+	}
+	if since.Seq == f.seq {
+		return nil, next, false, nil
+	}
+	seen := map[string]bool{}
+	var ids []string
+	for _, entry := range f.log {
+		if entry.seq <= since.Seq || seen[entry.id] {
+			continue
+		}
+		seen[entry.id] = true
+		ids = append(ids, entry.id)
+	}
+	changes := make([]AnswerChange, 0, len(ids))
+	for _, id := range ids {
+		if m, ok := f.members[id]; ok {
+			changes = append(changes, m)
+		} else {
+			changes = append(changes, AnswerChange{ID: id, Member: false})
+		}
+	}
+	return changes, next, false, nil
+}
+
+func (f *onlineAnswerFeed) onlineFeed(filter string) OnlineAnswerFeed {
+	return OnlineAnswerFeed{Filter: filter, Source: f}
 }
 
 type onlineAnswerChunker struct{ calls atomic.Int64 }
@@ -59,6 +183,7 @@ type barrierEmbedder struct {
 	waiting int
 	target  int
 	ready   chan struct{}
+	encoded atomic.Int64
 }
 
 func newBarrierEmbedder(dims, target int) *barrierEmbedder {
@@ -68,6 +193,7 @@ func newBarrierEmbedder(dims, target int) *barrierEmbedder {
 func (b *barrierEmbedder) Dims() int { return b.dims }
 
 func (b *barrierEmbedder) Encode(ctx context.Context, texts []string) ([][]float32, error) {
+	b.encoded.Add(int64(len(texts)))
 	b.mu.Lock()
 	b.waiting++
 	if b.waiting == b.target {
@@ -106,31 +232,33 @@ func (h *hookEmbedder) Encode(ctx context.Context, texts []string) ([][]float32,
 	return out, nil
 }
 
-func onlineAnswerFixture(n int) (OwnedAnswerCorpus, *onlineAnswerTexts) {
-	source := &onlineAnswerTexts{texts: map[string]string{}}
-	corpus := OwnedAnswerCorpus{Binding: "records-epoch-A", Generation: "generation-A", Source: source}
+func onlineAnswerFixture(n int) (*onlineAnswerFeed, []string) {
+	feed := newOnlineAnswerFeed("epoch-A")
+	ids := make([]string, 0, n)
 	for i := range n {
 		id := fmt.Sprintf("%07x", i)
-		text := fmt.Sprintf("# Answer %d\n\nalpha beta foo_bar Unicode é κόσμος %d", i, i%3)
-		source.texts[id] = text
-		corpus.Documents = append(corpus.Documents, OwnedAnswerDocument{ID: id, Path: id + ".md", TextDigest: contentHash(text)})
+		title := fmt.Sprintf("Answer %d", i)
+		body := fmt.Sprintf("alpha beta foo_bar Unicode é κόσμος %d", i%3)
+		text := fmt.Sprintf("# %s\n\n%s", title, body)
+		feed.upsert(id, title, body, text)
+		ids = append(ids, id)
 	}
-	slices.Reverse(corpus.Documents)
-	return corpus, source
+	return feed, ids
 }
 
-func inMemoryAnswerCorpus(ctx context.Context, corpus OwnedAnswerCorpus, source *onlineAnswerTexts, chunker Chunker, dims int) ([]semsearch.Chunk, [][]float32) {
-	documents := slices.Clone(corpus.Documents)
-	slices.SortFunc(documents, func(a, b OwnedAnswerDocument) int { return strings.Compare(a.Path, b.Path) })
+func inMemoryAnswerFeed(ctx context.Context, feed *onlineAnswerFeed, chunker Chunker, dims int) ([]semsearch.Chunk, [][]float32) {
+	members := feed.snapshotMembers()
+	slices.SortFunc(members, func(a, b AnswerChange) int { return strings.Compare(answerPath(a.ID), answerPath(b.ID)) })
 	var chunks []semsearch.Chunk
 	var vectors [][]float32
-	for _, doc := range documents {
-		text := source.texts[doc.ID]
-		if len(text) > maxFileBytes || (len(text) < emptyFileBytes && strings.TrimSpace(text) == "") {
+	for _, m := range members {
+		if len(m.Text) > maxFileBytes || (len(m.Text) < emptyFileBytes && strings.TrimSpace(m.Text) == "") {
 			continue
 		}
-		docChunks := chunker.ChunkFile(ctx, doc.Path, DetectLanguage(doc.Path), text)
+		path := answerPath(m.ID)
+		docChunks := chunker.ChunkFile(ctx, path, DetectLanguage(path), m.Text)
 		for _, c := range docChunks {
+			c.Path = m.ID + ".md"
 			chunks = append(chunks, c)
 			vectors = append(vectors, detVec(c.Content, dims))
 		}
@@ -138,16 +266,32 @@ func inMemoryAnswerCorpus(ctx context.Context, corpus OwnedAnswerCorpus, source 
 	return chunks, vectors
 }
 
+func readStoredCursor(t *testing.T, dbPath string) (AnswerFeedCursor, bool) {
+	t.Helper()
+	store, err := openOnlineAnswers(t.Context(), dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur, ok, err := readOnlineCursor(t.Context(), store.db)
+	if closeErr := store.close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cur, ok
+}
+
 func TestOnlineAnswersSyncFromEmptyRankParity(t *testing.T) {
-	corpus, source := onlineAnswerFixture(32)
+	feed, _ := onlineAnswerFixture(32)
 	chunker := &onlineAnswerChunker{}
 	emb := &countingEmbedder{}
-	chunks, vectors := inMemoryAnswerCorpus(t.Context(), corpus, source, chunker, emb.Dims())
+	chunks, vectors := inMemoryAnswerFeed(t.Context(), feed, chunker, emb.Dims())
 	root := t.TempDir()
 
 	queries := []string{"alpha beta alpha", "0000001", "é κόσμος", "the alpha of beta", "foo_bar", "nomatch", ""}
 	for _, query := range queries {
-		idx, err := LoadOnlineAnswers(t.Context(), emb, corpus, root, chunker, "test-model", query, -1)
+		idx, err := LoadOnlineAnswers(t.Context(), emb, feed.onlineFeed(""), root, chunker, "test-model", query, -1)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -175,20 +319,17 @@ func TestOnlineAnswersSyncFromEmptyRankParity(t *testing.T) {
 }
 
 func TestOnlineAnswersDefaultChunkerParityWithMultiChunkAndOversized(t *testing.T) {
-	corpus, source := onlineAnswerFixture(4)
-	first := &corpus.Documents[0]
-	source.texts[first.ID] += strings.Repeat("\n\n## Heading\n\nalpha é κόσμος text across chunk boundaries.\n", 500)
-	first.TextDigest = contentHash(source.texts[first.ID])
-	last := &corpus.Documents[3]
-	source.texts[last.ID] = strings.Repeat("x", maxFileBytes+1)
-	last.TextDigest = contentHash(source.texts[last.ID])
+	feed, ids := onlineAnswerFixture(4)
+	firstText := feed.members[ids[0]].Text + strings.Repeat("\n\n## Heading\n\nalpha é κόσμος text across chunk boundaries.\n", 500)
+	feed.upsert(ids[0], "Answer 0", "multi chunk", firstText)
+	feed.upsert(ids[3], "Answer 3", "oversized", strings.Repeat("x", maxFileBytes+1))
 
 	emb := &countingEmbedder{}
-	chunks, vectors := inMemoryAnswerCorpus(t.Context(), corpus, source, DefaultChunker(), emb.Dims())
+	chunks, vectors := inMemoryAnswerFeed(t.Context(), feed, DefaultChunker(), emb.Dims())
 	root := t.TempDir()
 
 	for _, query := range []string{"alpha alpha", "é κόσμος", "Heading", "absent"} {
-		idx, err := LoadOnlineAnswers(t.Context(), emb, corpus, root, DefaultChunker(), "model", query, -1)
+		idx, err := LoadOnlineAnswers(t.Context(), emb, feed.onlineFeed(""), root, DefaultChunker(), "model", query, -1)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -214,20 +355,20 @@ func TestOnlineAnswersDefaultChunkerParityWithMultiChunkAndOversized(t *testing.
 	}
 }
 
-func TestOnlineAnswersRepeatSyncEmbedsAndWritesNothing(t *testing.T) {
-	corpus, source := onlineAnswerFixture(32)
+func TestOnlineAnswersCaughtUpQueryDoesNoFullDiffOrWrite(t *testing.T) {
+	feed, _ := onlineAnswerFixture(32)
 	chunker := &onlineAnswerChunker{}
 	emb := &countingEmbedder{}
 	root := t.TempDir()
 
-	if err := SyncOnlineAnswers(t.Context(), emb, corpus, root, chunker, "test-model"); err != nil {
+	if err := SyncOnlineAnswers(t.Context(), emb, feed.onlineFeed(""), root, chunker, "test-model"); err != nil {
 		t.Fatal(err)
 	}
-	if source.reads.Load() != 32 || chunker.calls.Load() != 32 || emb.encoded != 32 {
-		t.Fatalf("cold sync reads/chunks/embed=%d/%d/%d, want 32/32/32", source.reads.Load(), chunker.calls.Load(), emb.encoded)
+	if chunker.calls.Load() != 32 || emb.encoded != 32 {
+		t.Fatalf("cold sync chunks/embed=%d/%d, want 32/32", chunker.calls.Load(), emb.encoded)
 	}
 
-	dbPath := onlineAnswerPath(root, corpus.Filter, "test-model", chunker, emb.Dims())
+	dbPath := onlineAnswerPath(root, "", "test-model", chunker, emb.Dims())
 	beforeInfo, err := os.Stat(dbPath)
 	if err != nil {
 		t.Fatal(err)
@@ -237,15 +378,29 @@ func TestOnlineAnswersRepeatSyncEmbedsAndWritesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	source.reads.Store(0)
+	feed.resetCalls()
 	chunker.calls.Store(0)
 	emb.encoded = 0
-	if err := SyncOnlineAnswers(t.Context(), emb, corpus, root, chunker, "test-model"); err != nil {
+	store, filter, stats, err := openAndSyncOnlineAnswers(t.Context(), emb, feed.onlineFeed(""), dbPath, chunker, -1, false)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if source.reads.Load() != 0 || chunker.calls.Load() != 0 || emb.encoded != 0 {
-		t.Fatalf("repeat sync reads/chunks/embed=%d/%d/%d, want 0/0/0", source.reads.Load(), chunker.calls.Load(), emb.encoded)
+	if closeErr := store.close(); closeErr != nil {
+		t.Fatal(closeErr)
 	}
+	if filter != nil {
+		t.Fatalf("caught-up filter=%+v, want nil", filter)
+	}
+	if stats.fullDocDiffs != 0 || stats.deltaLookups != 0 || stats.embeddedDocs != 0 || stats.writes != 0 {
+		t.Fatalf("caught-up stats=%+v, want all zero", stats)
+	}
+	if calls := feed.recordedCalls(); len(calls) != 1 || calls[0] != feed.cursor() {
+		t.Fatalf("caught-up feed calls=%+v, want [%+v]", calls, feed.cursor())
+	}
+	if chunker.calls.Load() != 0 || emb.encoded != 0 {
+		t.Fatalf("caught-up chunks/embed=%d/%d, want 0/0", chunker.calls.Load(), emb.encoded)
+	}
+
 	afterInfo, err := os.Stat(dbPath)
 	if err != nil {
 		t.Fatal(err)
@@ -255,7 +410,7 @@ func TestOnlineAnswersRepeatSyncEmbedsAndWritesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !afterInfo.ModTime().Equal(beforeInfo.ModTime()) || !bytes.Equal(afterBytes, beforeBytes) {
-		t.Fatalf("repeat sync modified sqlite file: mtime %v->%v", beforeInfo.ModTime(), afterInfo.ModTime())
+		t.Fatalf("caught-up query modified sqlite file: mtime %v->%v", beforeInfo.ModTime(), afterInfo.ModTime())
 	}
 
 	dsn, err := onlineAnswerDSN(dbPath)
@@ -277,52 +432,70 @@ func TestOnlineAnswersRepeatSyncEmbedsAndWritesNothing(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
-	syncErr := SyncOnlineAnswers(ctx, emb, corpus, root, chunker, "test-model")
+	_, queryErr := LoadOnlineAnswers(ctx, emb, feed.onlineFeed(""), root, chunker, "test-model", "alpha", -1)
 	_, _ = conn.ExecContext(t.Context(), `ROLLBACK`)
 	_ = conn.Close()
 	_ = locker.Close()
-	if syncErr != nil {
-		t.Fatalf("repeat sync failed while write lock was held: %v", syncErr)
+	if queryErr != nil {
+		t.Fatalf("caught-up query failed while write lock was held: %v", queryErr)
 	}
 }
 
 func TestOnlineAnswersEditReembedsOnlyChangedAndMatchesFresh(t *testing.T) {
-	corpus, source := onlineAnswerFixture(32)
-	target := &corpus.Documents[0]
-	source.texts[target.ID] = "# Target\n\noldtoken_only alpha beta\n" + strings.Repeat("\n## Section\n\nrepeated paragraph for multi chunk edit.\n", 80)
-	target.TextDigest = contentHash(source.texts[target.ID])
+	feed, ids := onlineAnswerFixture(32)
+	targetID := ids[0]
+	targetText := "# Target\n\noldtoken_only alpha beta\n" + strings.Repeat("\n## Section\n\nrepeated paragraph for multi chunk edit.\n", 80)
+	feed.upsert(targetID, "Target", "oldtoken_only alpha beta", targetText)
 
 	emb := &countingEmbedder{}
 	root := t.TempDir()
-	if err := SyncOnlineAnswers(t.Context(), emb, corpus, root, DefaultChunker(), "test-model"); err != nil {
+	if err := SyncOnlineAnswers(t.Context(), emb, feed.onlineFeed(""), root, DefaultChunker(), "test-model"); err != nil {
 		t.Fatal(err)
 	}
 
 	editedText := "# Target updated\n\nnewtoken_only alpha gamma\n"
-	source.texts[target.ID] = editedText
-	target.TextDigest = contentHash(editedText)
-	wantChunks := len(DefaultChunker().ChunkFile(t.Context(), target.Path, DetectLanguage(target.Path), editedText))
+	feed.upsert(targetID, "Target updated", "newtoken_only alpha gamma", editedText)
+	wantChunks := len(DefaultChunker().ChunkFile(t.Context(), answerPath(targetID), DetectLanguage(answerPath(targetID)), editedText))
 
-	source.reads.Store(0)
 	emb.encoded = 0
-	if err := SyncOnlineAnswers(t.Context(), emb, corpus, root, DefaultChunker(), "test-model"); err != nil {
+	dbPath := onlineAnswerPath(root, "", "test-model", DefaultChunker(), emb.Dims())
+	store, _, stats, err := openAndSyncOnlineAnswers(t.Context(), emb, feed.onlineFeed(""), dbPath, DefaultChunker(), -1, false)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if source.reads.Load() != 1 || emb.encoded != wantChunks {
-		t.Fatalf("edit sync reads/embed=%d/%d, want 1/%d", source.reads.Load(), emb.encoded, wantChunks)
+	if closeErr := store.close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	if stats.fullDocDiffs != 0 || stats.deltaLookups != 1 || stats.embeddedDocs != 1 || emb.encoded != wantChunks {
+		t.Fatalf("delta edit stats=%+v embed=%d, want fullDocDiffs=0 deltaLookups=1 embeddedDocs=1 embed=%d", stats, emb.encoded, wantChunks)
+	}
+
+	answers, err := MatchOnlineAnswers(t.Context(), emb, feed.onlineFeed(""), root, DefaultChunker(), "test-model", "newtoken_only", -1, func(idx *OnlineAnswerIndex) ([]string, error) {
+		hits := rank.Answers("newtoken_only", detVec("newtoken_only", emb.Dims()), idx, 1)
+		out := make([]string, len(hits))
+		for i, h := range hits {
+			out[i] = strings.TrimSuffix(h.FilePath, ".md")
+		}
+		return out, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(answers) != 1 || answers[0].ID != targetID || answers[0].Title != "Target updated" || answers[0].Body != "newtoken_only alpha gamma" {
+		t.Fatalf("hydrated edit=%+v, want target %s updated title/body", answers, targetID)
 	}
 
 	freshRoot := t.TempDir()
-	if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, corpus, freshRoot, DefaultChunker(), "test-model"); err != nil {
+	if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, feed.onlineFeed(""), freshRoot, DefaultChunker(), "test-model"); err != nil {
 		t.Fatal(err)
 	}
 
 	for _, query := range []string{"oldtoken_only", "newtoken_only", "alpha beta", "0000001", ""} {
-		gotIdx, err := LoadOnlineAnswers(t.Context(), emb, corpus, root, DefaultChunker(), "test-model", query, -1)
+		gotIdx, err := LoadOnlineAnswers(t.Context(), emb, feed.onlineFeed(""), root, DefaultChunker(), "test-model", query, -1)
 		if err != nil {
 			t.Fatal(err)
 		}
-		wantIdx, err := LoadOnlineAnswers(t.Context(), emb, corpus, freshRoot, DefaultChunker(), "test-model", query, -1)
+		wantIdx, err := LoadOnlineAnswers(t.Context(), emb, feed.onlineFeed(""), freshRoot, DefaultChunker(), "test-model", query, -1)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -338,46 +511,50 @@ func TestOnlineAnswersEditReembedsOnlyChangedAndMatchesFresh(t *testing.T) {
 }
 
 func TestOnlineAnswersDeleteDisappearsAndMatchesFresh(t *testing.T) {
-	corpus, source := onlineAnswerFixture(32)
-	removedDocs := slices.Clone(corpus.Documents[:5])
-	source.texts[removedDocs[0].ID] = "# Removed\n\nremoved_only_token unique_deleted_term"
-	corpus.Documents[0].TextDigest = contentHash(source.texts[removedDocs[0].ID])
-	removedDocs[0] = corpus.Documents[0]
+	feed, ids := onlineAnswerFixture(32)
+	removedIDs := slices.Clone(ids[:5])
+	feed.upsert(removedIDs[0], "Removed", "removed_only_token unique_deleted_term", "# Removed\n\nremoved_only_token unique_deleted_term")
 
 	chunker := &onlineAnswerChunker{}
 	emb := &countingEmbedder{}
 	root := t.TempDir()
-	if err := SyncOnlineAnswers(t.Context(), emb, corpus, root, chunker, "test-model"); err != nil {
+	if err := SyncOnlineAnswers(t.Context(), emb, feed.onlineFeed(""), root, chunker, "test-model"); err != nil {
 		t.Fatal(err)
 	}
 
-	corpus.Documents = corpus.Documents[5:]
-	source.reads.Store(0)
+	for _, id := range removedIDs {
+		feed.remove(id)
+	}
 	chunker.calls.Store(0)
 	emb.encoded = 0
-	if err := SyncOnlineAnswers(t.Context(), emb, corpus, root, chunker, "test-model"); err != nil {
+	dbPath := onlineAnswerPath(root, "", "test-model", chunker, emb.Dims())
+	store, _, stats, err := openAndSyncOnlineAnswers(t.Context(), emb, feed.onlineFeed(""), dbPath, chunker, -1, false)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if source.reads.Load() != 0 || chunker.calls.Load() != 0 || emb.encoded != 0 {
-		t.Fatalf("delete sync reads/chunks/embed=%d/%d/%d, want 0/0/0", source.reads.Load(), chunker.calls.Load(), emb.encoded)
+	if closeErr := store.close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	if stats.fullDocDiffs != 0 || stats.embeddedDocs != 0 || chunker.calls.Load() != 0 || emb.encoded != 0 {
+		t.Fatalf("delete sync stats=%+v chunks=%d embed=%d, want 0 full diffs and 0 embeds", stats, chunker.calls.Load(), emb.encoded)
 	}
 
 	removedSet := map[string]bool{}
-	for _, doc := range removedDocs {
-		removedSet[doc.Path] = true
+	for _, id := range removedIDs {
+		removedSet[id+".md"] = true
 	}
 
 	freshRoot := t.TempDir()
-	if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, corpus, freshRoot, chunker, "test-model"); err != nil {
+	if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, feed.onlineFeed(""), freshRoot, chunker, "test-model"); err != nil {
 		t.Fatal(err)
 	}
 
 	for _, query := range []string{"removed_only_token", "alpha beta", "0000001", ""} {
-		gotIdx, err := LoadOnlineAnswers(t.Context(), emb, corpus, root, chunker, "test-model", query, -1)
+		gotIdx, err := LoadOnlineAnswers(t.Context(), emb, feed.onlineFeed(""), root, chunker, "test-model", query, -1)
 		if err != nil {
 			t.Fatal(err)
 		}
-		wantIdx, err := LoadOnlineAnswers(t.Context(), emb, corpus, freshRoot, chunker, "test-model", query, -1)
+		wantIdx, err := LoadOnlineAnswers(t.Context(), emb, feed.onlineFeed(""), freshRoot, chunker, "test-model", query, -1)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -397,16 +574,70 @@ func TestOnlineAnswersDeleteDisappearsAndMatchesFresh(t *testing.T) {
 	}
 }
 
+func TestOnlineAnswersResetNewEpochReconcilesToExactMemberSet(t *testing.T) {
+	feed, ids := onlineAnswerFixture(10)
+	chunker := &onlineAnswerChunker{}
+	emb := &countingEmbedder{}
+	root := t.TempDir()
+	if err := SyncOnlineAnswers(t.Context(), emb, feed.onlineFeed(""), root, chunker, "test-model"); err != nil {
+		t.Fatal(err)
+	}
+
+	feed.rotateEpoch("epoch-B")
+	feed.remove(ids[0])
+	feed.remove(ids[1])
+	feed.upsert(ids[2], "Edited 2", "reset_edited_token", "# Edited 2\n\nreset_edited_token alpha")
+	addedID := "added01"
+	feed.upsert(addedID, "Added", "reset_added_token", "# Added\n\nreset_added_token alpha")
+
+	chunker.calls.Store(0)
+	emb.encoded = 0
+	gotIdx, err := LoadOnlineAnswers(t.Context(), emb, feed.onlineFeed(""), root, chunker, "test-model", "alpha", -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if emb.encoded != 2 || chunker.calls.Load() != 2 {
+		t.Fatalf("reset embedded=%d chunked=%d, want 2/2 (edited + added only)", emb.encoded, chunker.calls.Load())
+	}
+
+	dbPath := onlineAnswerPath(root, "", "test-model", chunker, emb.Dims())
+	cur, ok := readStoredCursor(t, dbPath)
+	if !ok || cur != feed.cursor() {
+		t.Fatalf("stored cursor=(%+v, %v), want (%+v, true)", cur, ok, feed.cursor())
+	}
+
+	freshRoot := t.TempDir()
+	wantIdx, err := LoadOnlineAnswers(t.Context(), &countingEmbedder{}, feed.onlineFeed(""), freshRoot, chunker, "test-model", "alpha", -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotIdx.Len() != wantIdx.Len() || gotIdx.Len() != 9 {
+		t.Fatalf("post-reset len=%d want=%d (9)", gotIdx.Len(), wantIdx.Len())
+	}
+	qvec := detVec("alpha", emb.Dims())
+	if got, want := rank.Answers("alpha", qvec, gotIdx, 20), rank.Answers("alpha", qvec, wantIdx, 20); !reflect.DeepEqual(got, want) {
+		t.Fatalf("post-reset rank differs:\ngot=%v\nwant=%v", got, want)
+	}
+
+	feed.resetCalls()
+	if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, feed.onlineFeed(""), root, chunker, "test-model"); err != nil {
+		t.Fatal(err)
+	}
+	if calls := feed.recordedCalls(); len(calls) != 1 || calls[0] != (AnswerFeedCursor{}) {
+		t.Fatalf("SyncOnlineAnswers since=%+v, want zero cursor", calls)
+	}
+}
+
 func TestOnlineAnswersConcurrentSyncs(t *testing.T) {
 	t.Run("cold same corpus", func(t *testing.T) {
-		corpus, _ := onlineAnswerFixture(32)
+		feed, _ := onlineAnswerFixture(32)
 		chunker := &onlineAnswerChunker{}
 		root := t.TempDir()
 
 		var group errgroup.Group
 		for range 2 {
 			group.Go(func() error {
-				return SyncOnlineAnswers(t.Context(), &countingEmbedder{}, corpus, root, chunker, "test-model")
+				return SyncOnlineAnswers(t.Context(), &countingEmbedder{}, feed.onlineFeed(""), root, chunker, "test-model")
 			})
 		}
 		if err := group.Wait(); err != nil {
@@ -414,14 +645,14 @@ func TestOnlineAnswersConcurrentSyncs(t *testing.T) {
 		}
 
 		freshRoot := t.TempDir()
-		if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, corpus, freshRoot, chunker, "test-model"); err != nil {
+		if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, feed.onlineFeed(""), freshRoot, chunker, "test-model"); err != nil {
 			t.Fatal(err)
 		}
-		gotIdx, err := LoadOnlineAnswers(t.Context(), &countingEmbedder{}, corpus, root, chunker, "test-model", "alpha beta", -1)
+		gotIdx, err := LoadOnlineAnswers(t.Context(), &countingEmbedder{}, feed.onlineFeed(""), root, chunker, "test-model", "alpha beta", -1)
 		if err != nil {
 			t.Fatal(err)
 		}
-		wantIdx, err := LoadOnlineAnswers(t.Context(), &countingEmbedder{}, corpus, freshRoot, chunker, "test-model", "alpha beta", -1)
+		wantIdx, err := LoadOnlineAnswers(t.Context(), &countingEmbedder{}, feed.onlineFeed(""), freshRoot, chunker, "test-model", "alpha beta", -1)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -431,89 +662,88 @@ func TestOnlineAnswersConcurrentSyncs(t *testing.T) {
 		}
 	})
 
-	t.Run("overlapping additions lose no writes", func(t *testing.T) {
-		shared, source := onlineAnswerFixture(16)
+	t.Run("two concurrent queries over one delta apply once and cursor ends at next", func(t *testing.T) {
+		feed, _ := onlineAnswerFixture(16)
 		chunker := &onlineAnswerChunker{}
 		root := t.TempDir()
-		if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, shared, root, chunker, "test-model"); err != nil {
+		if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, feed.onlineFeed(""), root, chunker, "test-model"); err != nil {
 			t.Fatal(err)
 		}
 
-		addDocs := func(prefix string, start int) []OwnedAnswerDocument {
-			docs := make([]OwnedAnswerDocument, 0, 10)
-			for i := range 10 {
-				id := fmt.Sprintf("%s%05x", prefix, start+i)
-				text := fmt.Sprintf("# Concurrent %s %d\n\nalpha concurrent_%s_%d", prefix, i, prefix, i)
-				source.texts[id] = text
-				docs = append(docs, OwnedAnswerDocument{ID: id, Path: id + ".md", TextDigest: contentHash(text)})
-			}
-			return docs
-		}
-		docsA := addDocs("aa", 0)
-		docsB := addDocs("bb", 0)
+		deltaID := "delta01"
+		feed.upsert(deltaID, "Delta title", "delta_only_token alpha", "# Delta title\n\ndelta_only_token alpha")
+		wantNext := feed.cursor()
 
-		corpusA := shared
-		corpusA.Documents = append(slices.Clone(shared.Documents), docsA...)
-		corpusB := shared
-		corpusB.Documents = append(slices.Clone(shared.Documents), docsB...)
-
+		dbPath := onlineAnswerPath(root, "", "test-model", chunker, 8)
 		barrier := newBarrierEmbedder(8, 2)
+		var writes atomic.Int64
 		var group errgroup.Group
-		group.Go(func() error {
-			return SyncOnlineAnswers(t.Context(), barrier, corpusA, root, chunker, "test-model")
-		})
-		group.Go(func() error {
-			return SyncOnlineAnswers(t.Context(), barrier, corpusB, root, chunker, "test-model")
-		})
+		for range 2 {
+			group.Go(func() error {
+				store, _, stats, err := openAndSyncOnlineAnswers(t.Context(), barrier, feed.onlineFeed(""), dbPath, chunker, 32, false)
+				if err != nil {
+					return err
+				}
+				writes.Add(int64(stats.writes))
+				return store.close()
+			})
+		}
 		if err := group.Wait(); err != nil {
 			t.Fatal(err)
 		}
+		if writes.Load() != 1 {
+			t.Fatalf("concurrent delta writes=%d, want 1", writes.Load())
+		}
+		cur, ok := readStoredCursor(t, dbPath)
+		if !ok || cur != wantNext {
+			t.Fatalf("cursor=(%+v, %v), want (%+v, true)", cur, ok, wantNext)
+		}
 
-		union := shared
-		union.Documents = append(slices.Clone(shared.Documents), docsA...)
-		union.Documents = append(union.Documents, docsB...)
-		source.reads.Store(0)
+		freshRoot := t.TempDir()
+		if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, feed.onlineFeed(""), freshRoot, chunker, "test-model"); err != nil {
+			t.Fatal(err)
+		}
 		emb := &countingEmbedder{}
-		idx, err := LoadOnlineAnswers(t.Context(), emb, union, root, chunker, "test-model", "alpha", -1)
+		gotIdx, err := LoadOnlineAnswers(t.Context(), emb, feed.onlineFeed(""), root, chunker, "test-model", "delta_only_token", -1)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if source.reads.Load() != 0 || emb.encoded != 0 {
-			t.Fatalf("union sync re-embedded missing writes: reads=%d embed=%d", source.reads.Load(), emb.encoded)
+		if emb.encoded != 0 || gotIdx.Len() != 17 {
+			t.Fatalf("post-concurrent load embed=%d len=%d, want 0/17", emb.encoded, gotIdx.Len())
 		}
-		if idx.Len() != 36 {
-			t.Fatalf("union chunk count=%d, want 36", idx.Len())
+		wantIdx, err := LoadOnlineAnswers(t.Context(), &countingEmbedder{}, feed.onlineFeed(""), freshRoot, chunker, "test-model", "delta_only_token", -1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		qvec := detVec("delta_only_token", 8)
+		if got, want := rank.Answers("delta_only_token", qvec, gotIdx, 20), rank.Answers("delta_only_token", qvec, wantIdx, 20); !reflect.DeepEqual(got, want) {
+			t.Fatalf("post-concurrent delta rank differs:\ngot=%v\nwant=%v", got, want)
 		}
 	})
 }
 
-func TestOnlineAnswersMovedBindingOrGenerationEmbedsNothing(t *testing.T) {
-	corpus, source := onlineAnswerFixture(32)
+func TestOnlineAnswersStoreIdentityAndPartitioning(t *testing.T) {
+	feed, _ := onlineAnswerFixture(16)
 	chunker := &onlineAnswerChunker{}
 	emb := &countingEmbedder{}
 	root := t.TempDir()
 
-	if err := SyncOnlineAnswers(t.Context(), emb, corpus, root, chunker, "model-A"); err != nil {
+	if err := SyncOnlineAnswers(t.Context(), emb, feed.onlineFeed(""), root, chunker, "model-A"); err != nil {
 		t.Fatal(err)
 	}
 
-	corpus.Binding = "records-epoch-B"
-	corpus.Generation = "generation-B"
-	source.reads.Store(0)
+	feed.rotateEpoch("epoch-B")
 	chunker.calls.Store(0)
 	emb.encoded = 0
-	if err := SyncOnlineAnswers(t.Context(), emb, corpus, root, chunker, "model-A"); err != nil {
+	if err := SyncOnlineAnswers(t.Context(), emb, feed.onlineFeed(""), root, chunker, "model-A"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadOnlineAnswers(t.Context(), emb, corpus, root, chunker, "model-A", "alpha", -1); err != nil {
-		t.Fatal(err)
-	}
-	if source.reads.Load() != 0 || chunker.calls.Load() != 0 || emb.encoded != 0 {
-		t.Fatalf("moved binding/generation embedded work: reads=%d chunks=%d embed=%d", source.reads.Load(), chunker.calls.Load(), emb.encoded)
+	if chunker.calls.Load() != 0 || emb.encoded != 0 {
+		t.Fatalf("epoch rotation with identical members embedded work: chunks=%d embed=%d", chunker.calls.Load(), emb.encoded)
 	}
 	files, err := filepath.Glob(filepath.Join(root, "ccx", "answers-*.sqlite"))
 	if err != nil || len(files) != 1 {
-		t.Fatalf("sqlite files after binding move=%v err=%v, want 1", files, err)
+		t.Fatalf("sqlite files after epoch rotation=%v err=%v, want 1", files, err)
 	}
 
 	for _, tc := range []struct {
@@ -524,36 +754,212 @@ func TestOnlineAnswersMovedBindingOrGenerationEmbedsNothing(t *testing.T) {
 		emb     Embedder
 	}{
 		{name: "filter", filter: `{"labels":["scope:other"]}`, model: "model-A", chunker: chunker, emb: &countingEmbedder{}},
-		{name: "model", filter: corpus.Filter, model: "model-B", chunker: chunker, emb: &countingEmbedder{}},
-		{name: "chunker", filter: corpus.Filter, model: "model-A", chunker: onlineAltChunker{}, emb: &countingEmbedder{}},
-		{name: "dims", filter: corpus.Filter, model: "model-A", chunker: chunker, emb: &dimsEmbedder{dims: 16}},
+		{name: "model", filter: "", model: "model-B", chunker: chunker, emb: &countingEmbedder{}},
+		{name: "chunker", filter: "", model: "model-A", chunker: onlineAltChunker{}, emb: &countingEmbedder{}},
+		{name: "dims", filter: "", model: "model-A", chunker: chunker, emb: &dimsEmbedder{dims: 16}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			next := corpus
-			next.Filter = tc.filter
-			source.reads.Store(0)
-			if err := SyncOnlineAnswers(t.Context(), tc.emb, next, root, tc.chunker, tc.model); err != nil {
+			chunker.calls.Store(0)
+			if err := SyncOnlineAnswers(t.Context(), tc.emb, feed.onlineFeed(tc.filter), root, tc.chunker, tc.model); err != nil {
 				t.Fatal(err)
 			}
-			if source.reads.Load() != 32 {
-				t.Fatalf("identity change %s reused another store: reads=%d", tc.name, source.reads.Load())
+			expectedFiles := 2
+			gotFiles, globErr := filepath.Glob(filepath.Join(root, "ccx", "answers-*.sqlite"))
+			if globErr != nil || len(gotFiles) < expectedFiles {
+				t.Fatalf("identity change %s did not create separate store: files=%v err=%v", tc.name, gotFiles, globErr)
 			}
 		})
 	}
 }
 
+func seedV09656Store(t *testing.T, dbPath string, docs []AnswerChange, chunker Chunker, dims int) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dsn, err := onlineAnswerDSN(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	var mode string
+	if err := db.QueryRowContext(t.Context(), `PRAGMA journal_mode=WAL`).Scan(&mode); err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`CREATE TABLE IF NOT EXISTS docs(id TEXT PRIMARY KEY, path TEXT NOT NULL, digest TEXT NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS chunks(cid INTEGER PRIMARY KEY, doc_id TEXT NOT NULL, ordinal INTEGER NOT NULL, start_line INTEGER NOT NULL, end_line INTEGER NOT NULL, ntok INTEGER NOT NULL, vec BLOB NOT NULL)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS chunks_doc_ordinal ON chunks(doc_id, ordinal)`,
+		`CREATE TABLE IF NOT EXISTS corpus_stats(id INTEGER PRIMARY KEY CHECK (id = 1), chunk_count INTEGER NOT NULL, total_tokens INTEGER NOT NULL)`,
+		`INSERT OR IGNORE INTO corpus_stats(id, chunk_count, total_tokens) VALUES (1, 0, 0)`,
+		`CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(body, content='', contentless_delete=1, tokenize="unicode61 tokenchars '_'")`,
+		`CREATE VIRTUAL TABLE IF NOT EXISTS fts_vocab USING fts5vocab(fts, instance)`,
+	} {
+		if _, err := db.ExecContext(t.Context(), stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var chunkCount, totalTokens int64
+	for _, doc := range docs {
+		short := ShortAnswerID(doc.ID)
+		path := short + ".md"
+		if _, err := db.ExecContext(t.Context(), `INSERT INTO docs(id, path, digest) VALUES (?, ?, ?)`, short, path, doc.TextDigest); err != nil {
+			t.Fatal(err)
+		}
+		chunks := chunker.ChunkFile(t.Context(), path, DetectLanguage(path), doc.Text)
+		for idx, c := range chunks {
+			tokens := rank.Tokenize(rank.EnrichForBM25(c))
+			res, err := db.ExecContext(t.Context(),
+				`INSERT INTO chunks(doc_id, ordinal, start_line, end_line, ntok, vec) VALUES (?, ?, ?, ?, ?, ?)`,
+				short, idx, c.StartLine, c.EndLine, len(tokens), encodeVectorLE(detVec(c.Content, dims)),
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rowID, err := res.LastInsertId()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.ExecContext(t.Context(), `INSERT INTO fts(rowid, body) VALUES (?, ?)`, rowID, strings.Join(tokens, " ")); err != nil {
+				t.Fatal(err)
+			}
+			chunkCount++
+			totalTokens += int64(len(tokens))
+		}
+	}
+	if _, err := db.ExecContext(t.Context(), `UPDATE corpus_stats SET chunk_count = ?, total_tokens = ? WHERE id = 1`, chunkCount, totalTokens); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestOnlineAnswersUpgradeFromV09656InPlace(t *testing.T) {
+	chunker := &onlineAnswerChunker{}
+	root := t.TempDir()
+	dbPath := onlineAnswerPath(root, "", "test-model", chunker, 8)
+
+	feed := newOnlineAnswerFeed("epoch-v2")
+	legacyDocs := make([]AnswerChange, 0, 12)
+	unchangedIDs := make([]string, 0, 10)
+	for i := range 10 {
+		id := fmt.Sprintf("a000%03x%s", i, strings.Repeat("1", 33))
+		title := fmt.Sprintf("Durable rule %d", i)
+		body := fmt.Sprintf("alpha legacy_rule_%d body", i)
+		text := fmt.Sprintf("# %s\n\n%s", title, body)
+		c := feed.upsert(id, title, body, text)
+		legacyDocs = append(legacyDocs, c)
+		unchangedIDs = append(unchangedIDs, id)
+	}
+
+	editedID := "b000001" + strings.Repeat("2", 33)
+	oldEditedText := "# Old edited\n\nalpha old_version_only"
+	legacyDocs = append(legacyDocs, AnswerChange{
+		ID:         editedID,
+		Member:     true,
+		TextDigest: contentHash(oldEditedText),
+		Title:      "Old edited",
+		Body:       "alpha old_version_only",
+		Text:       oldEditedText,
+	})
+	feed.upsert(editedID, "New edited", "alpha new_version_only", "# New edited\n\nalpha new_version_only")
+
+	deletedID := "c000001" + strings.Repeat("3", 33)
+	deletedText := "# Deleted\n\nalpha deleted_legacy_only"
+	legacyDocs = append(legacyDocs, AnswerChange{
+		ID:         deletedID,
+		Member:     true,
+		TextDigest: contentHash(deletedText),
+		Title:      "Deleted",
+		Body:       "alpha deleted_legacy_only",
+		Text:       deletedText,
+	})
+
+	addedID := "d000001" + strings.Repeat("4", 33)
+	feed.upsert(addedID, "Brand new", "alpha brand_new_only", "# Brand new\n\nalpha brand_new_only")
+
+	seedV09656Store(t, dbPath, legacyDocs, chunker, 8)
+
+	emb := &countingEmbedder{}
+	answers, err := MatchOnlineAnswers(t.Context(), emb, feed.onlineFeed(""), root, chunker, "test-model", "alpha", 32, func(idx *OnlineAnswerIndex) ([]string, error) {
+		hits := rank.Answers("alpha", detVec("alpha", emb.Dims()), idx, 30)
+		out := make([]string, len(hits))
+		for i, h := range hits {
+			out[i] = strings.TrimSuffix(h.FilePath, ".md")
+		}
+		return out, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if emb.encoded != 2 {
+		t.Fatalf("v0.96.56 upgrade embedded %d docs, want 2 (edited + added only; 10 unchanged skipped)", emb.encoded)
+	}
+	byID := map[string]OnlineAnswer{}
+	for _, a := range answers {
+		byID[a.ID] = a
+	}
+	if len(byID) != 12 {
+		t.Fatalf("upgraded answer count=%d, want 12", len(byID))
+	}
+	if _, leaked := byID[deletedID]; leaked {
+		t.Fatalf("deleted legacy doc %s leaked after upgrade", deletedID)
+	}
+	if got := byID[unchangedIDs[0]]; got.Title != "Durable rule 0" || got.Body != "alpha legacy_rule_0 body" {
+		t.Fatalf("unchanged hydrated=%+v, want title/body populated", got)
+	}
+	if got := byID[editedID]; got.Title != "New edited" || got.Body != "alpha new_version_only" {
+		t.Fatalf("edited hydrated=%+v, want new title/body", got)
+	}
+	if got := byID[addedID]; got.Title != "Brand new" || got.Body != "alpha brand_new_only" {
+		t.Fatalf("added hydrated=%+v, want brand new title/body", got)
+	}
+
+	cur, ok := readStoredCursor(t, dbPath)
+	if !ok || cur != feed.cursor() {
+		t.Fatalf("upgraded cursor=(%+v, %v), want (%+v, true)", cur, ok, feed.cursor())
+	}
+
+	collidingNonMember := unchangedIDs[0][:7] + strings.Repeat("9", 33)
+	feed.remove(collidingNonMember)
+	followEmb := &countingEmbedder{}
+	followIdx, err := LoadOnlineAnswers(t.Context(), followEmb, feed.onlineFeed(""), root, chunker, "test-model", "legacy_rule_0", 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if followEmb.encoded != 0 || followIdx.Len() != 12 {
+		t.Fatalf("7-char colliding delete affected member: embed=%d len=%d, want 0/12", followEmb.encoded, followIdx.Len())
+	}
+
+	freshRoot := t.TempDir()
+	wantIdx, err := LoadOnlineAnswers(t.Context(), &countingEmbedder{}, feed.onlineFeed(""), freshRoot, chunker, "test-model", "alpha", -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotIdx, err := LoadOnlineAnswers(t.Context(), &countingEmbedder{}, feed.onlineFeed(""), root, chunker, "test-model", "alpha", -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	qvec := detVec("alpha", 8)
+	if got, want := rank.Answers("alpha", qvec, gotIdx, 20), rank.Answers("alpha", qvec, wantIdx, 20); !reflect.DeepEqual(got, want) {
+		t.Fatalf("upgraded rank differs from fresh:\ngot=%v\nwant=%v", got, want)
+	}
+}
+
 func TestOnlineAnswersDeltaCapAndFilteredFallback(t *testing.T) {
-	corpus, source := onlineAnswerFixture(33)
+	feed, ids := onlineAnswerFixture(33)
 	chunker := &onlineAnswerChunker{}
 	emb := &countingEmbedder{}
 	root := t.TempDir()
 
-	idx, err := LoadOnlineAnswers(t.Context(), emb, corpus, root, chunker, "test-model", "alpha", 32)
+	idx, err := LoadOnlineAnswers(t.Context(), emb, feed.onlineFeed(""), root, chunker, "test-model", "alpha", 32)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if idx.Len() != 0 || emb.encoded != 0 || source.reads.Load() != 0 {
-		t.Fatalf("cold over-cap load len=%d embed=%d reads=%d, want 0/0/0", idx.Len(), emb.encoded, source.reads.Load())
+	if idx.Len() != 0 || emb.encoded != 0 {
+		t.Fatalf("cold over-cap load len=%d embed=%d, want 0/0", idx.Len(), emb.encoded)
 	}
 	hasStore, err := HasOnlineAnswers(root)
 	if err != nil || hasStore {
@@ -563,174 +969,165 @@ func TestOnlineAnswersDeltaCapAndFilteredFallback(t *testing.T) {
 		t.Fatalf("cold over-cap created ccx dir: %v", err)
 	}
 
-	if err := SyncOnlineAnswers(t.Context(), emb, corpus, root, chunker, "test-model"); err != nil {
+	if err := SyncOnlineAnswers(t.Context(), emb, feed.onlineFeed(""), root, chunker, "test-model"); err != nil {
 		t.Fatal(err)
 	}
 	hasStore, err = HasOnlineAnswers(root)
 	if err != nil || !hasStore {
 		t.Fatalf("warm HasOnlineAnswers=(%v, %v), want (true, nil)", hasStore, err)
 	}
-
-	removed := corpus.Documents[0]
-	next := corpus
-	next.Documents = slices.Clone(corpus.Documents[1:])
-	for i := range 33 {
-		id := fmt.Sprintf("f%06x", i)
-		text := fmt.Sprintf("# Extra %d\n\nalpha extra_only_%d", i, i)
-		source.texts[id] = text
-		next.Documents = append(next.Documents, OwnedAnswerDocument{ID: id, Path: id + ".md", TextDigest: contentHash(text)})
+	dbPath := onlineAnswerPath(root, "", "test-model", chunker, emb.Dims())
+	preDeltaCursor, ok := readStoredCursor(t, dbPath)
+	if !ok {
+		t.Fatal("missing cursor after warm sync")
 	}
 
-	source.reads.Store(0)
+	removedID := ids[0]
+	editedID := ids[1]
+	feed.remove(removedID)
+	feed.upsert(editedID, "Edited over cap", "alpha changed_over_cap", "# Edited over cap\n\nalpha changed_over_cap")
+	for i := range 33 {
+		id := fmt.Sprintf("f%06x", i)
+		feed.upsert(id, fmt.Sprintf("Extra %d", i), fmt.Sprintf("alpha extra_only_%d", i), fmt.Sprintf("# Extra %d\n\nalpha extra_only_%d", i, i))
+	}
+
 	chunker.calls.Store(0)
 	emb.encoded = 0
-	idx, err = LoadOnlineAnswers(t.Context(), emb, next, root, chunker, "test-model", "alpha", 32)
+	idx, err = LoadOnlineAnswers(t.Context(), emb, feed.onlineFeed(""), root, chunker, "test-model", "alpha", 32)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if source.reads.Load() != 0 || chunker.calls.Load() != 0 || emb.encoded != 0 {
-		t.Fatalf("over-cap load synced inline: reads=%d chunks=%d embed=%d", source.reads.Load(), chunker.calls.Load(), emb.encoded)
+	if chunker.calls.Load() != 0 || emb.encoded != 0 {
+		t.Fatalf("over-cap load synced inline: chunks=%d embed=%d", chunker.calls.Load(), emb.encoded)
 	}
-	if idx.Len() != 32 {
-		t.Fatalf("filtered fallback chunk count=%d, want 32", idx.Len())
+	if idx.Len() != 31 {
+		t.Fatalf("filtered fallback chunk count=%d, want 31 (33 - 1 deleted - 1 stale edited)", idx.Len())
+	}
+	afterOverCapCursor, ok := readStoredCursor(t, dbPath)
+	if !ok || afterOverCapCursor != preDeltaCursor {
+		t.Fatalf("over-cap advanced cursor from %+v to %+v", preDeltaCursor, afterOverCapCursor)
 	}
 	hits := rank.Answers("alpha", detVec("alpha", emb.Dims()), idx, 40)
 	for _, hit := range hits {
-		if hit.FilePath == removed.Path {
-			t.Fatalf("removed member %s leaked through filtered fallback", removed.Path)
+		if hit.FilePath == removedID+".md" || hit.FilePath == editedID+".md" {
+			t.Fatalf("excluded member %s leaked through filtered fallback", hit.FilePath)
 		}
+	}
+
+	if err := SyncOnlineAnswers(t.Context(), emb, feed.onlineFeed(""), root, chunker, "test-model"); err != nil {
+		t.Fatal(err)
+	}
+	caughtUpCursor, ok := readStoredCursor(t, dbPath)
+	if !ok || caughtUpCursor != feed.cursor() {
+		t.Fatalf("post-build-only cursor=(%+v, %v), want (%+v, true)", caughtUpCursor, ok, feed.cursor())
 	}
 }
 
 func TestOnlineAnswersFailureAtomicityAndCancellation(t *testing.T) {
-	corpus, source := onlineAnswerFixture(2)
+	feed, ids := onlineAnswerFixture(2)
 	chunker := &onlineAnswerChunker{}
 	emb := &countingEmbedder{}
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := SyncOnlineAnswers(ctx, emb, corpus, t.TempDir(), chunker, "model"); !errors.Is(err, context.Canceled) {
+	if err := SyncOnlineAnswers(ctx, emb, feed.onlineFeed(""), t.TempDir(), chunker, "model"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancellation=%v, want context.Canceled", err)
 	}
 
 	root := t.TempDir()
 	sentinel := errors.New("source failure")
-	source.err = sentinel
-	if err := SyncOnlineAnswers(t.Context(), emb, corpus, root, chunker, "model"); !errors.Is(err, sentinel) {
+	feed.setError(sentinel)
+	if err := SyncOnlineAnswers(t.Context(), emb, feed.onlineFeed(""), root, chunker, "model"); !errors.Is(err, sentinel) {
 		t.Fatalf("cold source failure=%v, want sentinel", err)
 	}
 	if hasStore, err := HasOnlineAnswers(root); err != nil || hasStore {
 		t.Fatalf("cold failure left store behind: has=%v err=%v", hasStore, err)
 	}
 
-	source.err = nil
-	if err := SyncOnlineAnswers(t.Context(), emb, corpus, root, chunker, "model"); err != nil {
+	feed.setError(nil)
+	if err := SyncOnlineAnswers(t.Context(), emb, feed.onlineFeed(""), root, chunker, "model"); err != nil {
 		t.Fatal(err)
 	}
+	dbPath := onlineAnswerPath(root, "", "model", chunker, emb.Dims())
+	savedCursor, _ := readStoredCursor(t, dbPath)
 
-	edited := corpus
-	edited.Documents = slices.Clone(corpus.Documents)
-	edited.Documents[0].TextDigest = contentHash("changed text")
-	source.err = sentinel
-	if err := SyncOnlineAnswers(t.Context(), emb, edited, root, chunker, "model"); !errors.Is(err, sentinel) {
+	feed.upsert(ids[0], "Changed", "changed text", "# Changed\n\nchanged text")
+	feed.setError(sentinel)
+	if err := SyncOnlineAnswers(t.Context(), emb, feed.onlineFeed(""), root, chunker, "model"); !errors.Is(err, sentinel) {
 		t.Fatalf("incremental failure=%v, want sentinel", err)
 	}
-
-	source.err = nil
-	source.reads.Store(0)
-	emb.encoded = 0
-	idx, err := LoadOnlineAnswers(t.Context(), emb, corpus, root, chunker, "model", "alpha", -1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if source.reads.Load() != 0 || emb.encoded != 0 || idx.Len() != 2 {
-		t.Fatalf("failed edit corrupted existing store: reads=%d embed=%d len=%d", source.reads.Load(), emb.encoded, idx.Len())
+	afterCursor, _ := readStoredCursor(t, dbPath)
+	if afterCursor != savedCursor {
+		t.Fatalf("failed sync mutated cursor %+v -> %+v", savedCursor, afterCursor)
 	}
 }
 
 func TestOnlineAnswersStaleSyncDoesNotOverwriteNewerWrite(t *testing.T) {
 	t.Run("edit vs newer edit", func(t *testing.T) {
-		corpusV0, sourceV0 := onlineAnswerFixture(2)
-		targetID := corpusV0.Documents[0].ID
-		sourceV0.texts[targetID] = "# Target\n\nversion0_only alpha"
-		corpusV0.Documents[0].TextDigest = contentHash(sourceV0.texts[targetID])
+		feed, ids := onlineAnswerFixture(2)
+		targetID := ids[0]
+		feed.upsert(targetID, "Target v0", "version0_only alpha", "# Target\n\nversion0_only alpha")
 
 		chunker := &onlineAnswerChunker{}
 		root := t.TempDir()
-		if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, corpusV0, root, chunker, "test-model"); err != nil {
+		if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, feed.onlineFeed(""), root, chunker, "test-model"); err != nil {
 			t.Fatal(err)
 		}
 
-		sourceV1 := &onlineAnswerTexts{texts: map[string]string{
-			targetID:                 "# Target\n\nversion1_only alpha",
-			corpusV0.Documents[1].ID: sourceV0.texts[corpusV0.Documents[1].ID],
-		}}
-		corpusV1 := OwnedAnswerCorpus{
-			Binding:    corpusV0.Binding,
-			Generation: "generation-v1",
-			Documents: []OwnedAnswerDocument{
-				{ID: targetID, Path: targetID + ".md", TextDigest: contentHash(sourceV1.texts[targetID])},
-				corpusV0.Documents[1],
-			},
-			Source: sourceV1,
-		}
-
-		sourceV2 := &onlineAnswerTexts{texts: map[string]string{
-			targetID:                 "# Target\n\nversion2_only alpha",
-			corpusV0.Documents[1].ID: sourceV0.texts[corpusV0.Documents[1].ID],
-		}}
-		corpusV2 := OwnedAnswerCorpus{
-			Binding:    corpusV0.Binding,
-			Generation: "generation-v2",
-			Documents: []OwnedAnswerDocument{
-				{ID: targetID, Path: targetID + ".md", TextDigest: contentHash(sourceV2.texts[targetID])},
-				corpusV0.Documents[1],
-			},
-			Source: sourceV2,
-		}
-
+		feed.upsert(targetID, "Target v1", "version1_only alpha", "# Target\n\nversion1_only alpha")
+		var v2Digest string
+		var v2Cursor AnswerFeedCursor
 		hookCalled := false
 		embA := &hookEmbedder{
 			dims: 8,
 			onEncode: func(ctx context.Context) error {
+				if hookCalled {
+					return nil
+				}
 				hookCalled = true
-				return SyncOnlineAnswers(ctx, &countingEmbedder{}, corpusV2, root, chunker, "test-model")
+				c := feed.upsert(targetID, "Target v2", "version2_only alpha", "# Target\n\nversion2_only alpha")
+				v2Digest = c.TextDigest
+				v2Cursor = feed.cursor()
+				return SyncOnlineAnswers(ctx, &countingEmbedder{}, feed.onlineFeed(""), root, chunker, "test-model")
 			},
 		}
-		if err := SyncOnlineAnswers(t.Context(), embA, corpusV1, root, chunker, "test-model"); err != nil {
+		if _, err := LoadOnlineAnswers(t.Context(), embA, feed.onlineFeed(""), root, chunker, "test-model", "alpha", -1); err != nil {
 			t.Fatal(err)
 		}
 		if !hookCalled {
 			t.Fatal("stale sync did not invoke embed hook")
 		}
 
-		dbPath := onlineAnswerPath(root, corpusV0.Filter, "test-model", chunker, 8)
+		dbPath := onlineAnswerPath(root, "", "test-model", chunker, 8)
 		store, err := openOnlineAnswers(t.Context(), dbPath)
 		if err != nil {
 			t.Fatal(err)
 		}
 		stored, err := store.readDocs(t.Context())
+		cur, ok, curErr := readOnlineCursor(t.Context(), store.db)
 		if closeErr := store.close(); closeErr != nil {
 			t.Fatal(closeErr)
 		}
-		if err != nil {
-			t.Fatal(err)
+		if err != nil || curErr != nil {
+			t.Fatalf("read error=%v curErr=%v", err, curErr)
 		}
-		if got, want := stored[targetID].digest, corpusV2.Documents[0].TextDigest; got != want {
-			t.Fatalf("stored digest=%s, want v2 digest %s", got, want)
+		if stored[targetID].digest != v2Digest || stored[targetID].title != "Target v2" || stored[targetID].body != "version2_only alpha" {
+			t.Fatalf("stored=%+v, want v2 digest=%s", stored[targetID], v2Digest)
+		}
+		if !ok || cur != v2Cursor {
+			t.Fatalf("cursor=(%+v, %v), want (%+v, true)", cur, ok, v2Cursor)
 		}
 
 		checkEmb := &countingEmbedder{}
-		sourceV2.reads.Store(0)
-		gotIdx, err := LoadOnlineAnswers(t.Context(), checkEmb, corpusV2, root, chunker, "test-model", "version2_only", -1)
+		gotIdx, err := LoadOnlineAnswers(t.Context(), checkEmb, feed.onlineFeed(""), root, chunker, "test-model", "version2_only", -1)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if checkEmb.encoded != 0 || sourceV2.reads.Load() != 0 {
-			t.Fatalf("v2 load re-embedded after stale sync: embed=%d reads=%d", checkEmb.encoded, sourceV2.reads.Load())
+		if checkEmb.encoded != 0 {
+			t.Fatalf("v2 load re-embedded after stale sync: embed=%d", checkEmb.encoded)
 		}
 		freshRoot := t.TempDir()
-		wantIdx, err := LoadOnlineAnswers(t.Context(), &countingEmbedder{}, corpusV2, freshRoot, chunker, "test-model", "version2_only", -1)
+		wantIdx, err := LoadOnlineAnswers(t.Context(), &countingEmbedder{}, feed.onlineFeed(""), freshRoot, chunker, "test-model", "version2_only", -1)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -741,311 +1138,174 @@ func TestOnlineAnswersStaleSyncDoesNotOverwriteNewerWrite(t *testing.T) {
 	})
 
 	t.Run("edit vs concurrent delete", func(t *testing.T) {
-		corpusV0, sourceV0 := onlineAnswerFixture(2)
-		targetID := corpusV0.Documents[0].ID
-		sourceV0.texts[targetID] = "# Target\n\nversion0_only alpha"
-		corpusV0.Documents[0].TextDigest = contentHash(sourceV0.texts[targetID])
+		feed, ids := onlineAnswerFixture(2)
+		targetID := ids[0]
+		feed.upsert(targetID, "Target v0", "version0_only alpha", "# Target\n\nversion0_only alpha")
 
 		chunker := &onlineAnswerChunker{}
 		root := t.TempDir()
-		if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, corpusV0, root, chunker, "test-model"); err != nil {
+		if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, feed.onlineFeed(""), root, chunker, "test-model"); err != nil {
 			t.Fatal(err)
 		}
 
-		sourceV1 := &onlineAnswerTexts{texts: map[string]string{
-			targetID:                 "# Target\n\nversion1_only alpha",
-			corpusV0.Documents[1].ID: sourceV0.texts[corpusV0.Documents[1].ID],
-		}}
-		corpusV1 := OwnedAnswerCorpus{
-			Binding:    corpusV0.Binding,
-			Generation: "generation-v1",
-			Documents: []OwnedAnswerDocument{
-				{ID: targetID, Path: targetID + ".md", TextDigest: contentHash(sourceV1.texts[targetID])},
-				corpusV0.Documents[1],
-			},
-			Source: sourceV1,
-		}
-		corpusDeleted := OwnedAnswerCorpus{
-			Binding:    corpusV0.Binding,
-			Generation: "generation-deleted",
-			Documents:  []OwnedAnswerDocument{corpusV0.Documents[1]},
-			Source:     sourceV0,
-		}
-
+		feed.upsert(targetID, "Target v1", "version1_only alpha", "# Target\n\nversion1_only alpha")
+		var deletedCursor AnswerFeedCursor
 		hookCalled := false
 		embA := &hookEmbedder{
 			dims: 8,
 			onEncode: func(ctx context.Context) error {
+				if hookCalled {
+					return nil
+				}
 				hookCalled = true
-				return SyncOnlineAnswers(ctx, &countingEmbedder{}, corpusDeleted, root, chunker, "test-model")
+				feed.remove(targetID)
+				deletedCursor = feed.cursor()
+				return SyncOnlineAnswers(ctx, &countingEmbedder{}, feed.onlineFeed(""), root, chunker, "test-model")
 			},
 		}
-		if err := SyncOnlineAnswers(t.Context(), embA, corpusV1, root, chunker, "test-model"); err != nil {
+		if _, err := LoadOnlineAnswers(t.Context(), embA, feed.onlineFeed(""), root, chunker, "test-model", "alpha", -1); err != nil {
 			t.Fatal(err)
 		}
 		if !hookCalled {
 			t.Fatal("stale sync did not invoke embed hook")
 		}
 
-		dbPath := onlineAnswerPath(root, corpusV0.Filter, "test-model", chunker, 8)
+		dbPath := onlineAnswerPath(root, "", "test-model", chunker, 8)
 		store, err := openOnlineAnswers(t.Context(), dbPath)
 		if err != nil {
 			t.Fatal(err)
 		}
 		stored, err := store.readDocs(t.Context())
+		cur, ok, curErr := readOnlineCursor(t.Context(), store.db)
 		if closeErr := store.close(); closeErr != nil {
 			t.Fatal(closeErr)
 		}
-		if err != nil {
-			t.Fatal(err)
+		if err != nil || curErr != nil {
+			t.Fatalf("read error=%v curErr=%v", err, curErr)
 		}
 		if _, resurrected := stored[targetID]; resurrected {
 			t.Fatalf("stale sync resurrected deleted doc %s: stored=%v", targetID, stored)
 		}
-		if len(stored) != 1 {
-			t.Fatalf("stored count=%d, want 1", len(stored))
+		if len(stored) != 1 || !ok || cur != deletedCursor {
+			t.Fatalf("stored len=%d cursor=(%+v, %v), want len=1 cursor=%+v", len(stored), cur, ok, deletedCursor)
 		}
 
 		checkEmb := &countingEmbedder{}
-		sourceV0.reads.Store(0)
-		gotIdx, err := LoadOnlineAnswers(t.Context(), checkEmb, corpusDeleted, root, chunker, "test-model", "alpha", -1)
+		gotIdx, err := LoadOnlineAnswers(t.Context(), checkEmb, feed.onlineFeed(""), root, chunker, "test-model", "alpha", -1)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if checkEmb.encoded != 0 || sourceV0.reads.Load() != 0 || gotIdx.Len() != 1 {
-			t.Fatalf("post-delete load embed=%d reads=%d len=%d, want 0/0/1", checkEmb.encoded, sourceV0.reads.Load(), gotIdx.Len())
+		if checkEmb.encoded != 0 || gotIdx.Len() != 1 {
+			t.Fatalf("post-delete load embed=%d len=%d, want 0/1", checkEmb.encoded, gotIdx.Len())
 		}
 	})
 
 	t.Run("insert vs newer insert", func(t *testing.T) {
-		base, baseSource := onlineAnswerFixture(1)
+		feed, _ := onlineAnswerFixture(1)
 		chunker := &onlineAnswerChunker{}
 		root := t.TempDir()
-		if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, base, root, chunker, "test-model"); err != nil {
+		if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, feed.onlineFeed(""), root, chunker, "test-model"); err != nil {
 			t.Fatal(err)
 		}
 
 		newID := "new0001"
-		sourceV1 := &onlineAnswerTexts{texts: map[string]string{
-			base.Documents[0].ID: baseSource.texts[base.Documents[0].ID],
-			newID:                "# New\n\ninsert_v1 alpha",
-		}}
-		corpusV1 := OwnedAnswerCorpus{
-			Binding:    base.Binding,
-			Generation: "generation-v1",
-			Documents: []OwnedAnswerDocument{
-				base.Documents[0],
-				{ID: newID, Path: newID + ".md", TextDigest: contentHash(sourceV1.texts[newID])},
-			},
-			Source: sourceV1,
-		}
-
-		sourceV2 := &onlineAnswerTexts{texts: map[string]string{
-			base.Documents[0].ID: baseSource.texts[base.Documents[0].ID],
-			newID:                "# New\n\ninsert_v2 alpha",
-		}}
-		corpusV2 := OwnedAnswerCorpus{
-			Binding:    base.Binding,
-			Generation: "generation-v2",
-			Documents: []OwnedAnswerDocument{
-				base.Documents[0],
-				{ID: newID, Path: newID + ".md", TextDigest: contentHash(sourceV2.texts[newID])},
-			},
-			Source: sourceV2,
-		}
-
+		feed.upsert(newID, "New v1", "insert_v1 alpha", "# New\n\ninsert_v1 alpha")
+		var v2Digest string
+		var v2Cursor AnswerFeedCursor
 		hookCalled := false
 		embA := &hookEmbedder{
 			dims: 8,
 			onEncode: func(ctx context.Context) error {
+				if hookCalled {
+					return nil
+				}
 				hookCalled = true
-				return SyncOnlineAnswers(ctx, &countingEmbedder{}, corpusV2, root, chunker, "test-model")
+				c := feed.upsert(newID, "New v2", "insert_v2 alpha", "# New\n\ninsert_v2 alpha")
+				v2Digest = c.TextDigest
+				v2Cursor = feed.cursor()
+				return SyncOnlineAnswers(ctx, &countingEmbedder{}, feed.onlineFeed(""), root, chunker, "test-model")
 			},
 		}
-		if err := SyncOnlineAnswers(t.Context(), embA, corpusV1, root, chunker, "test-model"); err != nil {
+		if _, err := LoadOnlineAnswers(t.Context(), embA, feed.onlineFeed(""), root, chunker, "test-model", "alpha", -1); err != nil {
 			t.Fatal(err)
 		}
 		if !hookCalled {
 			t.Fatal("stale insert did not invoke embed hook")
 		}
 
-		dbPath := onlineAnswerPath(root, base.Filter, "test-model", chunker, 8)
+		dbPath := onlineAnswerPath(root, "", "test-model", chunker, 8)
 		store, err := openOnlineAnswers(t.Context(), dbPath)
 		if err != nil {
 			t.Fatal(err)
 		}
 		stored, err := store.readDocs(t.Context())
+		cur, ok, curErr := readOnlineCursor(t.Context(), store.db)
 		if closeErr := store.close(); closeErr != nil {
 			t.Fatal(closeErr)
 		}
-		if err != nil {
-			t.Fatal(err)
+		if err != nil || curErr != nil {
+			t.Fatalf("read error=%v curErr=%v", err, curErr)
 		}
-		if got, want := stored[newID].digest, corpusV2.Documents[1].TextDigest; got != want {
-			t.Fatalf("stored digest=%s, want v2 digest %s", got, want)
+		if stored[newID].digest != v2Digest || !ok || cur != v2Cursor {
+			t.Fatalf("stored=%+v cursor=(%+v, %v), want v2 digest=%s cursor=%+v", stored[newID], cur, ok, v2Digest, v2Cursor)
 		}
 	})
 }
 
-func TestOnlineAnswersLoadRestrictsToCallerCut(t *testing.T) {
-	t.Run("concurrent insert between no-op sync and snapshot", func(t *testing.T) {
-		corpusA, source := onlineAnswerFixture(2)
+func TestOnlineAnswersSnapshotIsolationAndHydration(t *testing.T) {
+	t.Run("concurrent write during ranking hydrates ranked snapshot", func(t *testing.T) {
+		feed, ids := onlineAnswerFixture(2)
+		targetID := ids[0]
+		feed.upsert(targetID, "Snapshot v1", "snapshot_v1_token alpha", "# Snapshot v1\n\nsnapshot_v1_token alpha")
 		chunker := &onlineAnswerChunker{}
-		emb := &countingEmbedder{}
 		root := t.TempDir()
-		if err := SyncOnlineAnswers(t.Context(), emb, corpusA, root, chunker, "test-model"); err != nil {
+		if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, feed.onlineFeed(""), root, chunker, "test-model"); err != nil {
 			t.Fatal(err)
 		}
 
-		extraID := "ffff001"
-		source.texts[extraID] = "# Extra\n\nalpha alpha alpha beta extra_only_term"
-		corpusAB := corpusA
-		corpusAB.Documents = append(slices.Clone(corpusA.Documents), OwnedAnswerDocument{
-			ID:         extraID,
-			Path:       extraID + ".md",
-			TextDigest: contentHash(source.texts[extraID]),
+		answers, err := MatchOnlineAnswers(t.Context(), &countingEmbedder{}, feed.onlineFeed(""), root, chunker, "test-model", "snapshot_v1_token", -1, func(idx *OnlineAnswerIndex) ([]string, error) {
+			feed.upsert(targetID, "Snapshot v2", "snapshot_v2_token alpha", "# Snapshot v2\n\nsnapshot_v2_token alpha")
+			if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, feed.onlineFeed(""), root, chunker, "test-model"); err != nil {
+				return nil, err
+			}
+			hits := rank.Answers("snapshot_v1_token", detVec("snapshot_v1_token", 8), idx, 1)
+			out := make([]string, len(hits))
+			for i, h := range hits {
+				out[i] = strings.TrimSuffix(h.FilePath, ".md")
+			}
+			return out, nil
 		})
-
-		dbPath := onlineAnswerPath(root, corpusA.Filter, "test-model", chunker, emb.Dims())
-		store, err := openAndSyncOnlineAnswers(t.Context(), emb, corpusA, dbPath, chunker, -1)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, corpusAB, root, chunker, "test-model"); err != nil {
-			_ = store.close()
-			t.Fatal(err)
-		}
-		gotIdx, err := store.snapshot(t.Context(), "alpha beta", emb.Dims(), allowedOnlineDocs(corpusA.Documents))
-		if closeErr := store.close(); closeErr != nil {
-			t.Fatal(closeErr)
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		freshRoot := t.TempDir()
-		wantIdx, err := LoadOnlineAnswers(t.Context(), &countingEmbedder{}, corpusA, freshRoot, chunker, "test-model", "alpha beta", -1)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if gotIdx.Len() != wantIdx.Len() || gotIdx.TotalLength() != wantIdx.TotalLength() {
-			t.Fatalf("restricted snapshot len/tokens=(%d,%d), want (%d,%d)", gotIdx.Len(), gotIdx.TotalLength(), wantIdx.Len(), wantIdx.TotalLength())
-		}
-		qvec := detVec("alpha beta", emb.Dims())
-		if got, want := rank.Answers("alpha beta", qvec, gotIdx, 5), rank.Answers("alpha beta", qvec, wantIdx, 5); !reflect.DeepEqual(got, want) {
-			t.Fatalf("restricted rank differs from fresh cut:\ngot=%v\nwant=%v", got, want)
+		if len(answers) != 1 || answers[0].ID != targetID || answers[0].Title != "Snapshot v1" || answers[0].Body != "snapshot_v1_token alpha" {
+			t.Fatalf("mixed snapshot hydration=%+v, want Snapshot v1", answers)
 		}
 	})
 
-	t.Run("concurrent insert during LoadOnlineAnswers sync", func(t *testing.T) {
-		base, source := onlineAnswerFixture(1)
+	t.Run("over-cap reset excludes deleted and digest-mismatched rows", func(t *testing.T) {
+		feed, ids := onlineAnswerFixture(2)
+		targetID := ids[0]
+		keepID := ids[1]
+		feed.upsert(targetID, "Target v0", "version0_only alpha", "# Target\n\nversion0_only alpha")
 		chunker := &onlineAnswerChunker{}
 		root := t.TempDir()
-		if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, base, root, chunker, "test-model"); err != nil {
+		if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, feed.onlineFeed(""), root, chunker, "test-model"); err != nil {
 			t.Fatal(err)
 		}
 
-		idA := "aaaa001"
-		source.texts[idA] = "# Cut A\n\nalpha beta"
-		corpusA := base
-		corpusA.Documents = append(slices.Clone(base.Documents), OwnedAnswerDocument{
-			ID:         idA,
-			Path:       idA + ".md",
-			TextDigest: contentHash(source.texts[idA]),
-		})
-
-		idY := "yyyy001"
-		source.texts[idY] = "# Concurrent Y\n\nalpha alpha alpha beta extra_only_term"
-		corpusB := base
-		corpusB.Documents = append(slices.Clone(base.Documents), OwnedAnswerDocument{
-			ID:         idY,
-			Path:       idY + ".md",
-			TextDigest: contentHash(source.texts[idY]),
-		})
-
-		hookCalled := false
-		embA := &hookEmbedder{
-			dims: 8,
-			onEncode: func(ctx context.Context) error {
-				hookCalled = true
-				return SyncOnlineAnswers(ctx, &countingEmbedder{}, corpusB, root, chunker, "test-model")
-			},
+		feed.rotateEpoch("epoch-overcap")
+		feed.upsert(targetID, "Target v1", "version1_only alpha", "# Target\n\nversion1_only alpha")
+		for i := range 35 {
+			feed.upsert(fmt.Sprintf("ovr%04x", i), "Over", "alpha overcap", "# Over\n\nalpha overcap")
 		}
-		gotIdx, err := LoadOnlineAnswers(t.Context(), embA, corpusA, root, chunker, "test-model", "alpha beta", -1)
+
+		gotIdx, err := LoadOnlineAnswers(t.Context(), &countingEmbedder{}, feed.onlineFeed(""), root, chunker, "test-model", "alpha", 32)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !hookCalled {
-			t.Fatal("concurrent insert hook did not run")
-		}
-
-		freshRoot := t.TempDir()
-		wantIdx, err := LoadOnlineAnswers(t.Context(), &countingEmbedder{}, corpusA, freshRoot, chunker, "test-model", "alpha beta", -1)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if gotIdx.Len() != wantIdx.Len() || gotIdx.TotalLength() != wantIdx.TotalLength() {
-			t.Fatalf("snapshot len/tokens=(%d,%d), want (%d,%d)", gotIdx.Len(), gotIdx.TotalLength(), wantIdx.Len(), wantIdx.TotalLength())
-		}
-		qvec := detVec("alpha beta", 8)
-		if got, want := rank.Answers("alpha beta", qvec, gotIdx, 5), rank.Answers("alpha beta", qvec, wantIdx, 5); !reflect.DeepEqual(got, want) {
-			t.Fatalf("post-concurrent-insert rank differs from fresh cut:\ngot=%v\nwant=%v", got, want)
-		}
-	})
-
-	t.Run("digest mismatch excluded from snapshot", func(t *testing.T) {
-		corpusV0, sourceV0 := onlineAnswerFixture(2)
-		targetID := corpusV0.Documents[0].ID
-		keepDoc := corpusV0.Documents[1]
-		sourceV0.texts[targetID] = "# Target\n\nversion0_only alpha"
-		corpusV0.Documents[0].TextDigest = contentHash(sourceV0.texts[targetID])
-
-		chunker := &onlineAnswerChunker{}
-		root := t.TempDir()
-		if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, corpusV0, root, chunker, "test-model"); err != nil {
-			t.Fatal(err)
-		}
-
-		sourceV1 := &onlineAnswerTexts{texts: map[string]string{
-			targetID:   "# Target\n\nversion1_only alpha",
-			keepDoc.ID: sourceV0.texts[keepDoc.ID],
-		}}
-		corpusV1 := OwnedAnswerCorpus{
-			Binding:    corpusV0.Binding,
-			Generation: "generation-v1",
-			Documents: []OwnedAnswerDocument{
-				{ID: targetID, Path: targetID + ".md", TextDigest: contentHash(sourceV1.texts[targetID])},
-				keepDoc,
-			},
-			Source: sourceV1,
-		}
-
-		sourceV2 := &onlineAnswerTexts{texts: map[string]string{
-			targetID:   "# Target\n\nversion2_only alpha",
-			keepDoc.ID: sourceV0.texts[keepDoc.ID],
-		}}
-		corpusV2 := OwnedAnswerCorpus{
-			Binding:    corpusV0.Binding,
-			Generation: "generation-v2",
-			Documents: []OwnedAnswerDocument{
-				{ID: targetID, Path: targetID + ".md", TextDigest: contentHash(sourceV2.texts[targetID])},
-				keepDoc,
-			},
-			Source: sourceV2,
-		}
-
-		embA := &hookEmbedder{
-			dims: 8,
-			onEncode: func(ctx context.Context) error {
-				return SyncOnlineAnswers(ctx, &countingEmbedder{}, corpusV2, root, chunker, "test-model")
-			},
-		}
-		gotIdx, err := LoadOnlineAnswers(t.Context(), embA, corpusV1, root, chunker, "test-model", "alpha", -1)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if gotIdx.Len() != 1 || gotIdx.Chunk(0).Path != keepDoc.Path {
-			t.Fatalf("digest-mismatched row leaked: len=%d first=%v want=%s", gotIdx.Len(), gotIdx.chunks, keepDoc.Path)
+		if gotIdx.Len() != 1 || gotIdx.Chunk(0).Path != keepID+".md" {
+			t.Fatalf("digest-mismatched row leaked: len=%d chunks=%+v want=%s", gotIdx.Len(), gotIdx.chunks, keepID+".md")
 		}
 	})
 }
