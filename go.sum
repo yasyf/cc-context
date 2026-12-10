@@ -123,8 +123,8 @@ github.com/tetratelabs/wazero v1.12.0 h1:DuWcpNu/FzgEXgGBDp8J1Spc+CWOvvtvVyjKlaZ
 github.com/tetratelabs/wazero v1.12.0/go.mod h1:LvKtzl2RqO4gyF27BiXU+nKAjcV8f38U+kP/q2vgxh0=
 github.com/xanzy/ssh-agent v0.3.3 h1:+/15pJfg/RsTxqYcX6fHqOXZwwMP+2VyYWJeWM2qQFM=
 github.com/xanzy/ssh-agent v0.3.3/go.mod h1:6dzNDKs0J9rVPHPhaGCukekBHKqfl+L3KghI1Bc68Uw=
-github.com/yasyf/cc-notes v0.82.10 h1:5fuo7BMZ4KgEHG3SNak0apmxAulHgOIw++Fb4O8WYKs=
-github.com/yasyf/cc-notes v0.82.10/go.mod h1:wKjAGUOI9neY9LHx/PU0BqMhaE9l3k8TouRbmh8Twxs=
+github.com/yasyf/cc-notes v0.82.13 h1:eweEUK4DlaURzPV3CrF7MjaIqBq+YjAiVDkenFQpJ9A=
+github.com/yasyf/cc-notes v0.82.13/go.mod h1:wKjAGUOI9neY9LHx/PU0BqMhaE9l3k8TouRbmh8Twxs=
 github.com/yasyf/daemonkit v0.35.2 h1:ixrfNx+CmybOEnR05s9f9zkyWD1H4o0QX1Lew0HACDY=
 github.com/yasyf/daemonkit v0.35.2/go.mod h1:hEUZvGh+jCBOJmltSQa3QZR0kqV6G/ApJoViU1aAMps=
 github.com/yasyf/fusekit v1.21.0 h1:S96E/rU2+5VNsJcIOG6JTMlrJN+LWchvGAvYC9CeNSE=
