@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	_ "modernc.org/sqlite" // Registers the SQLite driver with database/sql.
 
@@ -42,10 +43,7 @@ type OnlineAnswerIndex struct {
 	postingsMu sync.RWMutex
 	postings   map[string][]rank.BM25Posting
 	denseOnce  sync.Once
-	denseDims  int
-	denseCode  []int8
-	denseSc    []float32
-	denseErr   []float32
+	dense      atomic.Pointer[denseCodes]
 }
 
 var (

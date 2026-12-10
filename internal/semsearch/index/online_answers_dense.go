@@ -8,12 +8,21 @@ import (
 
 const denseBoundSlack = 3e-5
 
+type denseCodes struct {
+	dims   int
+	code   []int8
+	scales []float32
+	errs   []float32
+}
+
 type denseBound struct {
 	ub  float64
 	idx int
 }
 
 // DenseTop returns exact cosine hits sufficient to reproduce the top-n dense leg.
+// Until the index's int8 codes are built it scores every chunk exactly, so no
+// query pays for building them.
 func (m *OnlineAnswerIndex) DenseTop(queryVec []float32, n int) []rank.DenseHit {
 	total := len(m.vectors)
 	if n < 1 || total == 0 {
@@ -27,7 +36,8 @@ func (m *OnlineAnswerIndex) DenseTop(queryVec []float32, n int) []rank.DenseHit 
 		}
 		return hits
 	}
-	if total <= n {
+	dense := m.dense.Load()
+	if total <= n || dense == nil {
 		hits := make([]rank.DenseHit, total)
 		for i, v := range m.vectors {
 			hits[i] = rank.DenseHit{Index: i, Score: rank.Cosine(queryVec, v)}
@@ -35,16 +45,15 @@ func (m *OnlineAnswerIndex) DenseTop(queryVec []float32, n int) []rank.DenseHit 
 		return hits
 	}
 
-	m.ensureDenseCodes()
-	dims := m.denseDims
+	dims := dense.dims
 	qhat := make([]float64, dims)
 	for i, x := range queryVec {
 		qhat[i] = float64(x) / qn
 	}
 
-	codes := m.denseCode
-	scales := m.denseSc
-	errs := m.denseErr
+	codes := dense.code
+	scales := dense.scales
+	errs := dense.errs
 	ubs := make([]float64, total)
 	topUB := make([]denseBound, 0, n)
 	for i := range total {
@@ -96,14 +105,14 @@ func (m *OnlineAnswerIndex) DenseTop(queryVec []float32, n int) []rank.DenseHit 
 	return hits
 }
 
-func (m *OnlineAnswerIndex) ensureDenseCodes() {
+func (m *OnlineAnswerIndex) buildDenseCodes() {
 	m.denseOnce.Do(func() {
 		total := len(m.vectors)
+		if total == 0 {
+			return
+		}
 		dims := len(m.vectors[0])
-		m.denseDims = dims
-		m.denseCode = make([]int8, total*dims)
-		m.denseSc = make([]float32, total)
-		m.denseErr = make([]float32, total)
+		d := &denseCodes{dims: dims, code: make([]int8, total*dims), scales: make([]float32, total), errs: make([]float32, total)}
 		posInf := float32(math.Inf(1))
 		for i, v := range m.vectors {
 			nv := vectorNorm(v)
@@ -116,7 +125,7 @@ func (m *OnlineAnswerIndex) ensureDenseCodes() {
 			}
 			sc := float32((maxAbs / nv) / 127)
 			sc64 := float64(sc)
-			code := m.denseCode[i*dims : (i+1)*dims]
+			code := d.code[i*dims : (i+1)*dims]
 			var errSq float64
 			for j, x := range v {
 				w := float64(x) / nv
@@ -125,9 +134,10 @@ func (m *OnlineAnswerIndex) ensureDenseCodes() {
 				d := w - sc64*float64(c)
 				errSq += d * d
 			}
-			m.denseSc[i] = sc
-			m.denseErr[i] = math.Nextafter32(float32(math.Sqrt(errSq)), posInf)
+			d.scales[i] = sc
+			d.errs[i] = math.Nextafter32(float32(math.Sqrt(errSq)), posInf)
 		}
+		m.dense.Store(d)
 	})
 }
 

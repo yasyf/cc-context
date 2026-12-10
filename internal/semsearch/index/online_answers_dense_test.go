@@ -113,6 +113,7 @@ func fullScanDenseLeg(chunks []semsearch.Chunk, vectors [][]float32, query []flo
 
 func assertDenseTopParity(t *testing.T, idx *OnlineAnswerIndex, query []float32, n int) {
 	t.Helper()
+	idx.buildDenseCodes()
 	raw := idx.DenseTop(query, n)
 	want := fullScanDenseLeg(idx.chunks, idx.vectors, query, n)
 	if n < 1 || idx.Len() == 0 {
@@ -459,6 +460,7 @@ func TestOnlineAnswerIndexDenseTopConcurrent(t *testing.T) {
 	}
 
 	var wg sync.WaitGroup
+	wg.Go(idx.buildDenseCodes)
 	for g := range 16 {
 		wg.Add(1)
 		go func(worker int) {
@@ -480,6 +482,35 @@ func TestOnlineAnswerIndexDenseTopConcurrent(t *testing.T) {
 		}(g)
 	}
 	wg.Wait()
+	if idx.dense.Load() == nil {
+		t.Fatal("codes were not built")
+	}
+}
+
+func TestOnlineAnswerIndexDenseTopScoresExactlyUntilCodesAreBuilt(t *testing.T) {
+	rng := testRNG(4321)
+	const total, dims, n = 200, 256, 25
+	vectors := make([][]float32, total)
+	for i := range vectors {
+		vectors[i] = rng.unitVec(dims)
+	}
+	idx := &OnlineAnswerIndex{chunks: makeTestChunks(total), vectors: vectors}
+	q := rng.unitVec(dims)
+	hits := idx.DenseTop(q, n)
+	if len(hits) != total {
+		t.Fatalf("DenseTop before codes returned %d hits, want every one of %d scored exactly", len(hits), total)
+	}
+	if idx.dense.Load() != nil {
+		t.Fatal("DenseTop built the codes on the query path")
+	}
+	got, want := canonicalDenseLeg(idx.chunks, hits, n), fullScanDenseLeg(idx.chunks, idx.vectors, q, n)
+	if !slices.Equal(got, want) {
+		t.Fatalf("exact leg = %v, want %v", got, want)
+	}
+	idx.buildDenseCodes()
+	if pruned := idx.DenseTop(vectors[0], 1); len(pruned) >= total {
+		t.Fatalf("DenseTop after codes visited %d of %d, want it pruned", len(pruned), total)
+	}
 }
 
 type fullScanAnswerCorpus struct {
