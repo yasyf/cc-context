@@ -27,9 +27,11 @@ on:
         default: false
   push:
     branches: [main]
+    paths-ignore: [AGENTS.md, CLAUDE.md, README.md, CHANGELOG.md, STYLEGUIDE.md, LICENSE, 'docs/**', '.claude/fragments/**']
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, closed]
+    paths-ignore: [AGENTS.md, CLAUDE.md, README.md, CHANGELOG.md, STYLEGUIDE.md, LICENSE, 'docs/**', '.claude/fragments/**']
   schedule:
     - cron: "17 9 * * 1"
   workflow_dispatch:
