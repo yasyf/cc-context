@@ -576,5 +576,6 @@ func (s *cachedOnlineStore) snapshotInTxLocked(ctx context.Context, tx *sql.Tx, 
 		cids:        scanned.cids,
 		index:       idx,
 	}
+	go idx.buildDenseCodes()
 	return idx, nil
 }
