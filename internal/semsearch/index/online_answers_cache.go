@@ -39,6 +39,14 @@ type feedSyncPlan struct {
 	filter      *snapshotFilter
 }
 
+type deferredAnswerSync struct {
+	rev     int64
+	next    AnswerFeedCursor
+	changes []AnswerChange
+	reset   bool
+	plan    feedSyncPlan
+}
+
 type cachedOnlineStore struct {
 	path      string
 	onRebuild func(path string)
@@ -50,6 +58,7 @@ type cachedOnlineStore struct {
 	readerConn *sql.Conn
 	fileInfo   os.FileInfo
 	snap       *cachedOnlineSnapshot
+	deferred   *deferredAnswerSync
 
 	rebuilds        atomic.Int64
 	postingsQueries atomic.Int64
@@ -159,6 +168,7 @@ func (s *cachedOnlineStore) closeHandlesLocked() error {
 	}
 	s.fileInfo = nil
 	s.snap = nil
+	s.deferred = nil
 	return errors.Join(errs...)
 }
 
@@ -245,6 +255,16 @@ func (s *cachedOnlineStore) load(ctx context.Context, emb Embedder, feed OnlineA
 	return s.syncAndLoad(ctx, emb, feed, chunker, query, maxInlineDelta, true)
 }
 
+func mergeDeferredChanges(base, delta []AnswerChange, reset bool) []AnswerChange {
+	combined := make([]AnswerChange, 0, len(base)+len(delta))
+	combined = append(combined, base...)
+	combined = append(combined, delta...)
+	if reset {
+		return filterMemberChanges(combined)
+	}
+	return dedupeChanges(combined)
+}
+
 func (s *cachedOnlineStore) syncAndLoad(ctx context.Context, emb Embedder, feed OnlineAnswerFeed, chunker Chunker, query string, maxInlineDelta int, wantSnapshot bool) (*OnlineAnswerIndex, error) {
 	dims := emb.Dims()
 	coldReset := feed.ColdReset
@@ -256,7 +276,7 @@ func (s *cachedOnlineStore) syncAndLoad(ctx context.Context, emb Embedder, feed 
 		}
 		lastAttempt := attempt+1 == maxAttempts
 
-		exists, observed, err := s.observeState(ctx)
+		exists, observed, deferred, err := s.observeState(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -265,6 +285,7 @@ func (s *cachedOnlineStore) syncAndLoad(ctx context.Context, emb Embedder, feed 
 			changes []AnswerChange
 			next    AnswerFeedCursor
 			reset   bool
+			reuse   *feedSyncPlan
 		)
 		if !exists && coldReset != nil {
 			changes, next, reset = coldReset.Changes, coldReset.Next, true
@@ -273,9 +294,22 @@ func (s *cachedOnlineStore) syncAndLoad(ctx context.Context, emb Embedder, feed 
 			if exists {
 				coldReset = nil
 			}
-			changes, next, reset, err = feed.Source.AnswerChanges(ctx, observed.cursor)
+			since := observed.cursor
+			if deferred != nil {
+				since = deferred.next
+			}
+			changes, next, reset, err = feed.Source.AnswerChanges(ctx, since)
 			if err != nil {
 				return nil, err
+			}
+			if deferred != nil && !reset {
+				if len(changes) == 0 {
+					changes = deferred.changes
+					reuse = &deferred.plan
+				} else {
+					changes = mergeDeferredChanges(deferred.changes, changes, deferred.reset)
+				}
+				reset = deferred.reset
 			}
 		}
 
@@ -313,7 +347,7 @@ func (s *cachedOnlineStore) syncAndLoad(ctx context.Context, emb Embedder, feed 
 			return idx, nil
 		}
 
-		plan, idx, retry, err := s.planChanges(ctx, observed, changes, next, reset, query, dims, maxInlineDelta, wantSnapshot, lastAttempt)
+		plan, idx, retry, err := s.planChanges(ctx, observed, changes, next, reset, query, dims, maxInlineDelta, wantSnapshot, lastAttempt, reuse)
 		if err != nil {
 			return nil, err
 		}
@@ -340,34 +374,37 @@ func (s *cachedOnlineStore) syncAndLoad(ctx context.Context, emb Embedder, feed 
 	return nil, errStoreRevCASLost
 }
 
-func (s *cachedOnlineStore) observeState(ctx context.Context) (bool, onlineStoreState, error) {
+func (s *cachedOnlineStore) observeState(ctx context.Context) (bool, onlineStoreState, *deferredAnswerSync, error) {
 	if err := s.lock(ctx); err != nil {
-		return false, onlineStoreState{}, err
+		return false, onlineStoreState{}, nil, err
 	}
 	defer s.unlock()
 	if s.closed {
-		return false, onlineStoreState{}, sql.ErrConnDone
+		return false, onlineStoreState{}, nil, sql.ErrConnDone
 	}
 	if err := s.dropIfReplacedLocked(); err != nil {
-		return false, onlineStoreState{}, err
+		return false, onlineStoreState{}, nil, err
 	}
 	if s.writer == nil {
 		_, statErr := s.statPath()
 		if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
-			return false, onlineStoreState{}, statErr
+			return false, onlineStoreState{}, nil, statErr
 		}
 		if errors.Is(statErr, os.ErrNotExist) {
-			return false, onlineStoreState{}, nil
+			return false, onlineStoreState{}, nil, nil
 		}
 	}
 	if err := s.ensureHandles(ctx); err != nil {
-		return false, onlineStoreState{}, err
+		return false, onlineStoreState{}, nil, err
 	}
 	state, err := s.readStateLocked(ctx)
 	if err != nil {
-		return false, onlineStoreState{}, err
+		return false, onlineStoreState{}, nil, err
 	}
-	return true, state, nil
+	if s.deferred != nil && s.deferred.rev != state.rev {
+		s.deferred = nil
+	}
+	return true, state, s.deferred, nil
 }
 
 func (s *cachedOnlineStore) applyColdAndSnapshot(ctx context.Context, next AnswerFeedCursor, prepared []preparedOnlineDoc, query string, dims int, wantSnapshot bool) (*OnlineAnswerIndex, bool, error) {
@@ -443,6 +480,7 @@ func (s *cachedOnlineStore) planChanges(
 	maxInlineDelta int,
 	wantSnapshot bool,
 	lastAttempt bool,
+	reuse *feedSyncPlan,
 ) (plan *feedSyncPlan, idx *OnlineAnswerIndex, retry bool, err error) {
 	if err := s.lock(ctx); err != nil {
 		return nil, nil, false, err
@@ -497,7 +535,9 @@ func (s *cachedOnlineStore) planChanges(
 	}
 
 	var p feedSyncPlan
-	if reset {
+	if reuse != nil && txState.rev == observed.rev {
+		p = *reuse
+	} else if reset {
 		s.fullDocDiffs.Add(1)
 		stored, err := readOnlineDocsTx(ctx, tx)
 		if err != nil {
@@ -532,6 +572,7 @@ func (s *cachedOnlineStore) planChanges(
 	}
 
 	if maxInlineDelta >= 0 && len(p.toEmbed) > maxInlineDelta {
+		s.deferred = &deferredAnswerSync{rev: observed.rev, next: next, changes: changes, reset: reset, plan: p}
 		if !wantSnapshot {
 			return nil, nil, false, nil
 		}
@@ -546,6 +587,7 @@ func (s *cachedOnlineStore) planChanges(
 	if len(p.toEmbed) == 0 && len(p.metaUpdates) == 0 && len(p.rekeys) == 0 && len(p.toDelete) == 0 {
 		cursorUnchanged := (observed.hasCursor && observed.cursor == next) || (!observed.hasCursor && next.Epoch == "")
 		if cursorUnchanged {
+			s.deferred = nil
 			if !wantSnapshot {
 				return nil, nil, false, nil
 			}
@@ -605,6 +647,7 @@ func (s *cachedOnlineStore) applyPlanAndSnapshot(
 	if err != nil {
 		return nil, false, err
 	}
+	s.deferred = nil
 	if !wantSnapshot {
 		return nil, false, nil
 	}
