@@ -18,7 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yasyf/cc-notes/model"
 	"github.com/yasyf/cc-notes/notes"
 	"github.com/yasyf/daemonkit/durable"
 	"golang.org/x/sync/errgroup"
@@ -68,23 +67,51 @@ func testAnswerServerLayout(t *testing.T) answerServerLayout {
 
 func runAnswerSessionOnTestServer(ctx context.Context, t *testing.T, emb index.Embedder, input io.Reader, output io.Writer, repo string, filter notes.AnswerCorpusFilter, k int, noBuild bool) error {
 	t.Helper()
+	return runAnswerSessionOnTestServerWithWrap(ctx, t, emb, nil, input, output, repo, filter, k, noBuild)
+}
+
+func runAnswerSessionOnTestServerWithWrap(ctx context.Context, t *testing.T, emb index.Embedder, wrap func(index.OnlineAnswerFeed) index.OnlineAnswerFeed, input io.Reader, output io.Writer, repo string, filter notes.AnswerCorpusFilter, k int, noBuild bool) error {
+	t.Helper()
 	layout := testAnswerServerLayout(t)
 	id := answerBinaryIdentity{Path: "/test/ccx", Size: 1, MtimeNs: 1}
 	srvCtx, srvCancel := context.WithCancel(ctx)
 	started := make(chan struct{})
 	srvErr := make(chan error, 1)
-	go func() {
-		srvErr <- runAnswerServer(srvCtx, answerServerConfig{
-			layout:   layout,
-			identity: func() (answerBinaryIdentity, error) { return id, nil },
-			newEmbedder: func(context.Context) (index.Embedder, error) {
-				return emb, nil
-			},
-			lockWait:    answerServerLockWait,
-			embedIdle:   time.Hour,
-			idleExit:    time.Hour,
-			onListening: func() { close(started) },
+	cfg := answerServerConfig{
+		layout:   layout,
+		identity: func() (answerBinaryIdentity, error) { return id, nil },
+		newEmbedder: func(context.Context) (index.Embedder, error) {
+			return emb, nil
+		},
+		lockWait:    answerServerLockWait,
+		embedIdle:   time.Hour,
+		idleExit:    time.Hour,
+		onListening: func() { close(started) },
+	}
+	if wrap != nil {
+		cache := index.NewOnlineAnswerCache()
+		t.Cleanup(func() {
+			if err := cache.Close(); err != nil {
+				t.Errorf("wrapped test server cache close=%v", err)
+			}
 		})
+		cfg.search = func(ctx context.Context, feed index.OnlineAnswerFeed, root, query string, excluded []string, limit int) ([]index.OnlineAnswer, error) {
+			primed, skip, err := primeColdAnswerFeed(ctx, wrap(feed), root, -1)
+			if err != nil || skip {
+				return nil, err
+			}
+			return engine.MatchAnswersCached(ctx, cache, emb, primed, root, query, excluded, limit)
+		}
+		cfg.searchNoBld = func(ctx context.Context, feed index.OnlineAnswerFeed, root, query string, excluded []string, limit int) ([]index.OnlineAnswer, error) {
+			primed, skip, err := primeColdAnswerFeed(ctx, wrap(feed), root, engine.MaxNoBuildSyncDelta)
+			if err != nil || skip {
+				return nil, err
+			}
+			return engine.MatchAnswersNoBuildCached(ctx, cache, emb, primed, root, query, excluded, limit)
+		}
+	}
+	go func() {
+		srvErr <- runAnswerServer(srvCtx, cfg)
 	}()
 	select {
 	case <-started:
@@ -344,11 +371,11 @@ func TestAnswerServerIdentityMismatchRetiresDrainsAndRestarts(t *testing.T) {
 		srv1Done <- runAnswerServer(srv1Ctx, answerServerConfig{
 			layout:   layout,
 			identity: func() (answerBinaryIdentity, error) { return idOld, nil },
-			searchNoBld: func(ctx context.Context, _ index.OwnedAnswerCorpus, _, _ string, _ []string, _ int) ([]string, error) {
+			searchNoBld: func(ctx context.Context, _ index.OnlineAnswerFeed, _, _ string, _ []string, _ int) ([]index.OnlineAnswer, error) {
 				inFlightOnce.Do(func() { close(inFlightStarted) })
 				select {
 				case <-releaseInFlight:
-					return []string{model.EntityID(ids[0]).Short()}, nil
+					return []index.OnlineAnswer{{ID: ids[0]}}, nil
 				case <-ctx.Done():
 					return nil, ctx.Err()
 				}
@@ -414,9 +441,9 @@ func TestAnswerServerIdentityMismatchRetiresDrainsAndRestarts(t *testing.T) {
 					ch <- runAnswerServer(srv2Ctx, answerServerConfig{
 						layout:   l,
 						identity: func() (answerBinaryIdentity, error) { return idNew, nil },
-						searchNoBld: func(context.Context, index.OwnedAnswerCorpus, string, string, []string, int) ([]string, error) {
+						searchNoBld: func(context.Context, index.OnlineAnswerFeed, string, string, []string, int) ([]index.OnlineAnswer, error) {
 							srv2Served.Add(1)
-							return []string{model.EntityID(ids[1]).Short()}, nil
+							return []index.OnlineAnswer{{ID: ids[1]}}, nil
 						},
 						lockWait:  30 * time.Millisecond,
 						embedIdle: time.Hour,
@@ -547,7 +574,7 @@ func TestAnswerServerIdleReleaseAndExit(t *testing.T) {
 				layout:      layout,
 				identity:    func() (answerBinaryIdentity, error) { return id, nil },
 				newEmbedder: func(context.Context) (index.Embedder, error) { return emb, nil },
-				searchNoBld: func(ctx context.Context, corpus index.OwnedAnswerCorpus, root, query string, excluded []string, k int) ([]string, error) {
+				searchNoBld: func(ctx context.Context, feed index.OnlineAnswerFeed, root, query string, excluded []string, k int) ([]index.OnlineAnswer, error) {
 					if !slowDone.Swap(true) {
 						timer := time.NewTimer(400 * time.Millisecond)
 						defer timer.Stop()
@@ -557,7 +584,7 @@ func TestAnswerServerIdleReleaseAndExit(t *testing.T) {
 							return nil, ctx.Err()
 						}
 					}
-					return engine.MatchAnswersNoBuildCached(ctx, searchCache, emb, corpus, root, query, excluded, k)
+					return engine.MatchAnswersNoBuildCached(ctx, searchCache, emb, feed, root, query, excluded, k)
 				},
 				lockWait:    answerServerLockWait,
 				embedIdle:   80 * time.Millisecond,
@@ -631,13 +658,13 @@ func TestAnswerServerSurvivesClientKilledMidRequest(t *testing.T) {
 		srvErr <- runAnswerServer(srvCtx, answerServerConfig{
 			layout:   layout,
 			identity: func() (answerBinaryIdentity, error) { return id, nil },
-			searchNoBld: func(ctx context.Context, corpus index.OwnedAnswerCorpus, root, query string, excluded []string, k int) ([]string, error) {
+			searchNoBld: func(ctx context.Context, feed index.OnlineAnswerFeed, root, query string, excluded []string, k int) ([]index.OnlineAnswer, error) {
 				if armBlock.CompareAndSwap(true, false) {
 					close(inSearch)
 					<-releaseSearch
 					defer close(searchDone)
 				}
-				return engine.MatchAnswersNoBuildCached(ctx, searchCache, testAnswerEmbedder{}, corpus, root, query, excluded, k)
+				return engine.MatchAnswersNoBuildCached(ctx, searchCache, testAnswerEmbedder{}, feed, root, query, excluded, k)
 			},
 			lockWait:    answerServerLockWait,
 			embedIdle:   time.Hour,
@@ -1143,12 +1170,12 @@ func TestAnswerServerClientHandshakeReadDeadline(t *testing.T) {
 			srvErr <- runAnswerServer(srvCtx, answerServerConfig{
 				layout:   layout,
 				identity: func() (answerBinaryIdentity, error) { return id, nil },
-				searchNoBld: func(ctx context.Context, _ index.OwnedAnswerCorpus, _, _ string, _ []string, _ int) ([]string, error) {
+				searchNoBld: func(ctx context.Context, _ index.OnlineAnswerFeed, _, _ string, _ []string, _ int) ([]index.OnlineAnswer, error) {
 					timer := time.NewTimer(450 * time.Millisecond)
 					defer timer.Stop()
 					select {
 					case <-timer.C:
-						return []string{model.EntityID(ids[0]).Short()}, nil
+						return []index.OnlineAnswer{{ID: ids[0]}}, nil
 					case <-ctx.Done():
 						return nil, ctx.Err()
 					}
@@ -1211,11 +1238,11 @@ func TestAnswerServerRetiringReleasesLockWhileDraining(t *testing.T) {
 		srv1Done <- runAnswerServer(srv1Ctx, answerServerConfig{
 			layout:   layout,
 			identity: func() (answerBinaryIdentity, error) { return idOld, nil },
-			searchNoBld: func(ctx context.Context, _ index.OwnedAnswerCorpus, _, _ string, _ []string, _ int) ([]string, error) {
+			searchNoBld: func(ctx context.Context, _ index.OnlineAnswerFeed, _, _ string, _ []string, _ int) ([]index.OnlineAnswer, error) {
 				inFlightOnce.Do(func() { close(inFlightStarted) })
 				select {
 				case <-releaseInFlight:
-					return []string{model.EntityID(ids[0]).Short()}, nil
+					return []index.OnlineAnswer{{ID: ids[0]}}, nil
 				case <-ctx.Done():
 					return nil, ctx.Err()
 				}
@@ -1277,9 +1304,9 @@ func TestAnswerServerRetiringReleasesLockWhileDraining(t *testing.T) {
 				ch <- runAnswerServer(srv2Ctx, answerServerConfig{
 					layout:   l,
 					identity: func() (answerBinaryIdentity, error) { return idNew, nil },
-					searchNoBld: func(context.Context, index.OwnedAnswerCorpus, string, string, []string, int) ([]string, error) {
+					searchNoBld: func(context.Context, index.OnlineAnswerFeed, string, string, []string, int) ([]index.OnlineAnswer, error) {
 						srv2Served.Add(1)
-						return []string{model.EntityID(ids[1]).Short()}, nil
+						return []index.OnlineAnswer{{ID: ids[1]}}, nil
 					},
 					lockWait:  50 * time.Millisecond,
 					embedIdle: time.Hour,
@@ -1318,5 +1345,123 @@ func TestAnswerServerRetiringReleasesLockWhileDraining(t *testing.T) {
 	}
 	if err := <-srv1Done; err != nil {
 		t.Fatalf("first server exited with %v, want nil", err)
+	}
+}
+
+func TestAnswerServerWarmCaughtUpAvoidsRebuildAndLiveWriteIsFindable(t *testing.T) {
+	t.Setenv("CC_NOTES_ACTOR", "Corpus Test <corpus@example.com>")
+	f := vcstest.Repo(t)
+	writer := openAnswerWriter(t, f)
+	first, _, err := writer.CreateAnswer(t.Context(), notes.AnswerSpec{
+		Title: "Deploy freeze",
+		Body:  "freeze deploys on Friday",
+		Tags:  []string{"scope:durable"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	corpusDir := t.TempDir()
+	layout := testAnswerServerLayout(t)
+	id := answerBinaryIdentity{Path: "/test/ccx", Size: 1, MtimeNs: 1}
+
+	var mu sync.Mutex
+	var encoded []string
+	emb := testAnswerEmbedder{encode: func(texts []string) [][]float32 {
+		mu.Lock()
+		encoded = append(encoded, texts...)
+		mu.Unlock()
+		vectors := make([][]float32, len(texts))
+		for i := range vectors {
+			vectors[i] = []float32{1, 0}
+		}
+		return vectors
+	}}
+	takeEncoded := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		out := append([]string(nil), encoded...)
+		encoded = nil
+		return out
+	}
+
+	srvCtx, srvCancel := context.WithCancel(t.Context())
+	listening := make(chan struct{})
+	srvErr := make(chan error, 1)
+	go func() {
+		srvErr <- runAnswerServer(srvCtx, answerServerConfig{
+			layout:      layout,
+			identity:    func() (answerBinaryIdentity, error) { return id, nil },
+			newEmbedder: func(context.Context) (index.Embedder, error) { return emb, nil },
+			lockWait:    answerServerLockWait,
+			embedIdle:   time.Hour,
+			idleExit:    time.Hour,
+			onListening: func() { close(listening) },
+		})
+	}()
+	select {
+	case <-listening:
+	case err := <-srvErr:
+		srvCancel()
+		t.Fatalf("server failed: %v", err)
+	}
+	defer func() {
+		srvCancel()
+		if err := <-srvErr; err != nil {
+			t.Errorf("server exit=%v", err)
+		}
+	}()
+
+	clientCfg := answerClientConfig{
+		layout:      layout,
+		identity:    func() (answerBinaryIdentity, error) { return id, nil },
+		startServer: func(answerServerLayout) error { return errors.New("unexpected restart") },
+		dialTimeout: answerServerDialTimeout,
+		respawnWait: answerServerRespawnWait,
+	}
+	req := answerServerRequest{Repo: f.Dir, Labels: []string{"scope:durable"}, CorpusDir: corpusDir, K: 5, NoBuild: true}
+
+	var out1 bytes.Buffer
+	if err := runAnswerMatchClient(t.Context(), clientCfg, strings.NewReader(queryFrameLine(t, "deploy freeze Friday", nil)), &out1, req); err != nil {
+		t.Fatal(err)
+	}
+	res1 := decodeMatchAnswersOutput(t, &out1)
+	if len(res1.Answers) != 1 || res1.Answers[0].ID != string(first.ID) {
+		t.Fatalf("initial warm answers=%+v want [%s]", res1.Answers, first.ID)
+	}
+	if got := takeEncoded(); len(got) != 2 {
+		t.Fatalf("initial warm encoded=%q, want 1 doc + 1 query", got)
+	}
+
+	var out2 bytes.Buffer
+	if err := runAnswerMatchClient(t.Context(), clientCfg, strings.NewReader(queryFrameLine(t, "deploy freeze Friday", nil)), &out2, req); err != nil {
+		t.Fatal(err)
+	}
+	res2 := decodeMatchAnswersOutput(t, &out2)
+	if len(res2.Answers) != 1 || res2.Answers[0].ID != string(first.ID) {
+		t.Fatalf("caught-up warm answers=%+v want [%s]", res2.Answers, first.ID)
+	}
+	if got := takeEncoded(); len(got) != 1 || got[0] != "deploy freeze Friday" {
+		t.Fatalf("caught-up warm encoded=%q, want only query", got)
+	}
+
+	live, _, err := writer.CreateAnswer(t.Context(), notes.AnswerSpec{
+		Title: "Live rule",
+		Body:  "live_resident_token policy",
+		Tags:  []string{"scope:durable"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var out3 bytes.Buffer
+	if err := runAnswerMatchClient(t.Context(), clientCfg, strings.NewReader(queryFrameLine(t, "live_resident_token", nil)), &out3, req); err != nil {
+		t.Fatal(err)
+	}
+	res3 := decodeMatchAnswersOutput(t, &out3)
+	if len(res3.Answers) == 0 || res3.Answers[0].ID != string(live.ID) || res3.Answers[0].Title != "Live rule" || res3.Answers[0].Body != "live_resident_token policy" {
+		t.Fatalf("live-write warm answers=%+v want top %s", res3.Answers, live.ID)
+	}
+	if got := takeEncoded(); len(got) != 2 {
+		t.Fatalf("live-write warm encoded=%q, want 1 live doc + 1 query", got)
 	}
 }

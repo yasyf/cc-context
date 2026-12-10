@@ -546,7 +546,7 @@ func TestOnlineAnswersDenseEndToEndParityWithChurn(t *testing.T) {
 	for _, tc := range embedders {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			corpus, source := onlineAnswerFixture(80)
+			feed, ids := onlineAnswerFixture(80)
 			chunker := &onlineAnswerChunker{}
 			emb := tc.newEmbedder()
 			root := t.TempDir()
@@ -563,9 +563,9 @@ func TestOnlineAnswersDenseEndToEndParityWithChurn(t *testing.T) {
 
 			assertParity := func(stage string) {
 				t.Helper()
-				chunks, vectors := inMemoryAnswerCorpus(t.Context(), corpus, source, chunker, emb.Dims())
+				chunks, vectors := inMemoryAnswerFeed(t.Context(), feed, chunker, emb.Dims())
 				for _, query := range queries {
-					idx, err := LoadOnlineAnswers(t.Context(), emb, corpus, root, chunker, "test-model", query, -1)
+					idx, err := LoadOnlineAnswers(t.Context(), emb, feed.onlineFeed(""), root, chunker, "test-model", query, -1)
 					if err != nil {
 						t.Fatalf("%s query=%q: %v", stage, query, err)
 					}
@@ -595,34 +595,33 @@ func TestOnlineAnswersDenseEndToEndParityWithChurn(t *testing.T) {
 			assertParity("initial")
 
 			for i := range 3 {
-				doc := &corpus.Documents[i]
-				text := fmt.Sprintf("# Updated %d\n\nchurn_token alpha gamma %d", i, i)
-				source.texts[doc.ID] = text
-				doc.TextDigest = contentHash(text)
+				title := fmt.Sprintf("Updated %d", i)
+				body := fmt.Sprintf("churn_token alpha gamma %d", i)
+				feed.upsert(ids[i], title, body, fmt.Sprintf("# %s\n\n%s", title, body))
 			}
 			for i := range 5 {
 				id := fmt.Sprintf("add%04x", i)
-				text := fmt.Sprintf("# Inserted %d\n\nchurn_token alpha beta %d", i, i)
-				source.texts[id] = text
-				corpus.Documents = append(corpus.Documents, OwnedAnswerDocument{
-					ID:         id,
-					Path:       id + ".md",
-					TextDigest: contentHash(text),
-				})
+				title := fmt.Sprintf("Inserted %d", i)
+				body := fmt.Sprintf("churn_token alpha beta %d", i)
+				feed.upsert(id, title, body, fmt.Sprintf("# %s\n\n%s", title, body))
 			}
 			assertParity("after-upsert")
 
-			deleted := slices.Clone(corpus.Documents[5:11])
-			corpus.Documents = append(slices.Clone(corpus.Documents[:5]), corpus.Documents[11:]...)
+			deleted := make([]AnswerChange, 0, 6)
+			for _, id := range ids[5:11] {
+				deleted = append(deleted, feed.members[id])
+				feed.remove(id)
+			}
 			assertParity("after-delete")
 
 			for i, doc := range deleted {
 				if i >= 3 {
-					text := fmt.Sprintf("# Readded %d\n\nreadded_token churn_token alpha %d", i, i)
-					source.texts[doc.ID] = text
-					doc.TextDigest = contentHash(text)
+					title := fmt.Sprintf("Readded %d", i)
+					body := fmt.Sprintf("readded_token churn_token alpha %d", i)
+					feed.upsert(doc.ID, title, body, fmt.Sprintf("# %s\n\n%s", title, body))
+				} else {
+					feed.upsert(doc.ID, doc.Title, doc.Body, doc.Text)
 				}
-				corpus.Documents = append(corpus.Documents, doc)
 			}
 			assertParity("after-readd")
 		})

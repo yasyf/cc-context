@@ -8,6 +8,7 @@ import (
 	"os"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -28,8 +29,20 @@ func cachedStoreForTest(t *testing.T, cache *OnlineAnswerCache, root, filter, mo
 	return s
 }
 
+func waitForDenseCodes(t *testing.T, idx *OnlineAnswerIndex) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if idx.dense.Load() != nil {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("dense codes were not built asynchronously after snapshot install")
+}
+
 func TestOnlineAnswerCacheReusesSnapshotAndMemoizesPostings(t *testing.T) {
-	corpus, _ := onlineAnswerFixture(24)
+	feed, ids := onlineAnswerFixture(24)
 	chunker := &onlineAnswerChunker{}
 	root := t.TempDir()
 	cache := NewOnlineAnswerCache()
@@ -40,19 +53,24 @@ func TestOnlineAnswerCacheReusesSnapshotAndMemoizesPostings(t *testing.T) {
 	})
 
 	emb := &countingEmbedder{}
-	idx1, err := cache.Load(t.Context(), emb, corpus, root, chunker, "test-model", "alpha beta", -1)
+	idx1, err := cache.Load(t.Context(), emb, feed.onlineFeed(""), root, chunker, "test-model", "alpha beta", -1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := cachedStoreForTest(t, cache, root, corpus.Filter, "test-model", chunker, emb.Dims())
+	waitForDenseCodes(t, idx1)
+	store := cachedStoreForTest(t, cache, root, "", "test-model", chunker, emb.Dims())
 	if got := store.rebuilds.Load(); got != 1 {
 		t.Fatalf("cold rebuilds=%d, want 1", got)
 	}
 	if got := store.postingsQueries.Load(); got != 2 {
 		t.Fatalf("cold postingsQueries=%d, want 2", got)
 	}
+	hydrated, err := idx1.Hydrate([]string{ids[0]})
+	if err != nil || len(hydrated) != 1 || hydrated[0].ID != ids[0] || hydrated[0].Title != "Answer 0" {
+		t.Fatalf("cold hydrate=(%+v, %v), want Answer 0", hydrated, err)
+	}
 
-	idx2, err := cache.Load(t.Context(), emb, corpus, root, chunker, "test-model", "alpha beta", -1)
+	idx2, err := cache.Load(t.Context(), emb, feed.onlineFeed(""), root, chunker, "test-model", "alpha beta", -1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,8 +83,11 @@ func TestOnlineAnswerCacheReusesSnapshotAndMemoizesPostings(t *testing.T) {
 	if got := store.postingsQueries.Load(); got != 2 {
 		t.Fatalf("repeat postingsQueries=%d, want 2", got)
 	}
+	if got := store.fullDocDiffs.Load(); got != 0 {
+		t.Fatalf("repeat fullDocDiffs=%d, want 0", got)
+	}
 
-	idx3, err := cache.Load(t.Context(), emb, corpus, root, chunker, "test-model", "alpha foo_bar", -1)
+	idx3, err := cache.Load(t.Context(), emb, feed.onlineFeed(""), root, chunker, "test-model", "alpha foo_bar", -1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +101,7 @@ func TestOnlineAnswerCacheReusesSnapshotAndMemoizesPostings(t *testing.T) {
 		t.Fatalf("missing-term postingsQueries=%d, want 5", got)
 	}
 
-	idx4, err := cache.Load(t.Context(), emb, corpus, root, chunker, "test-model", "foo_bar absent_term", -1)
+	idx4, err := cache.Load(t.Context(), emb, feed.onlineFeed(""), root, chunker, "test-model", "foo_bar absent_term", -1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +112,7 @@ func TestOnlineAnswerCacheReusesSnapshotAndMemoizesPostings(t *testing.T) {
 		t.Fatalf("absent-term postingsQueries=%d, want 8", got)
 	}
 
-	idx5, err := cache.Load(t.Context(), emb, corpus, root, chunker, "test-model", "absent_term", -1)
+	idx5, err := cache.Load(t.Context(), emb, feed.onlineFeed(""), root, chunker, "test-model", "absent_term", -1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +125,7 @@ func TestOnlineAnswerCacheReusesSnapshotAndMemoizesPostings(t *testing.T) {
 	for _, q := range queries {
 		group.Go(func() error {
 			localEmb := &countingEmbedder{}
-			idx, err := cache.Load(t.Context(), localEmb, corpus, root, chunker, "test-model", q, -1)
+			idx, err := cache.Load(t.Context(), localEmb, feed.onlineFeed(""), root, chunker, "test-model", q, -1)
 			if err != nil {
 				return err
 			}
@@ -121,27 +142,30 @@ func TestOnlineAnswerCacheReusesSnapshotAndMemoizesPostings(t *testing.T) {
 	if got := store.rebuilds.Load(); got != 1 {
 		t.Fatalf("concurrent warm rebuilds=%d, want 1", got)
 	}
+	if got := store.fullDocDiffs.Load(); got != 0 {
+		t.Fatalf("caught-up fullDocDiffs=%d, want 0", got)
+	}
 }
 
 func TestOnlineAnswerCacheInvalidatesOnExternalAndInternalCommits(t *testing.T) {
 	t.Run("another sql.DB commit", func(t *testing.T) {
-		corpus, _ := onlineAnswerFixture(8)
+		feed, _ := onlineAnswerFixture(8)
 		chunker := &onlineAnswerChunker{}
 		root := t.TempDir()
 		cache := NewOnlineAnswerCache()
 		t.Cleanup(func() { _ = cache.Close() })
 
 		emb := &countingEmbedder{}
-		idx1, err := cache.Load(t.Context(), emb, corpus, root, chunker, "test-model", "alpha", -1)
+		idx1, err := cache.Load(t.Context(), emb, feed.onlineFeed(""), root, chunker, "test-model", "alpha", -1)
 		if err != nil {
 			t.Fatal(err)
 		}
-		store := cachedStoreForTest(t, cache, root, corpus.Filter, "test-model", chunker, emb.Dims())
+		store := cachedStoreForTest(t, cache, root, "", "test-model", chunker, emb.Dims())
 		if store.rebuilds.Load() != 1 {
 			t.Fatalf("initial rebuilds=%d, want 1", store.rebuilds.Load())
 		}
 
-		dbPath := onlineAnswerPath(root, corpus.Filter, "test-model", chunker, emb.Dims())
+		dbPath := onlineAnswerPath(root, "", "test-model", chunker, emb.Dims())
 		dsn, err := onlineAnswerDSN(dbPath)
 		if err != nil {
 			t.Fatal(err)
@@ -162,43 +186,38 @@ func TestOnlineAnswerCacheInvalidatesOnExternalAndInternalCommits(t *testing.T) 
 			t.Fatal(err)
 		}
 
-		idx2, err := cache.Load(t.Context(), emb, corpus, root, chunker, "test-model", "alpha", -1)
+		idx2, err := cache.Load(t.Context(), emb, feed.onlineFeed(""), root, chunker, "test-model", "alpha", -1)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if idx2 == idx1 || store.rebuilds.Load() != 2 {
 			t.Fatalf("external sql.DB commit did not invalidate snapshot: same=%v rebuilds=%d", idx2 == idx1, store.rebuilds.Load())
 		}
+		waitForDenseCodes(t, idx2)
 	})
 
 	t.Run("external one-shot SyncOnlineAnswers", func(t *testing.T) {
-		corpusV1, source := onlineAnswerFixture(8)
+		feed, _ := onlineAnswerFixture(8)
 		chunker := &onlineAnswerChunker{}
 		root := t.TempDir()
 		cache := NewOnlineAnswerCache()
 		t.Cleanup(func() { _ = cache.Close() })
 
 		emb := &countingEmbedder{}
-		idx1, err := cache.Load(t.Context(), emb, corpusV1, root, chunker, "test-model", "alpha", -1)
+		idx1, err := cache.Load(t.Context(), emb, feed.onlineFeed(""), root, chunker, "test-model", "alpha", -1)
 		if err != nil {
 			t.Fatal(err)
 		}
-		store := cachedStoreForTest(t, cache, root, corpusV1.Filter, "test-model", chunker, emb.Dims())
+		store := cachedStoreForTest(t, cache, root, "", "test-model", chunker, emb.Dims())
 
 		newID := "ext0001"
-		source.texts[newID] = "# External\n\nalpha external_only_term"
-		corpusV2 := corpusV1
-		corpusV2.Documents = append(slices.Clone(corpusV1.Documents), OwnedAnswerDocument{
-			ID:         newID,
-			Path:       newID + ".md",
-			TextDigest: contentHash(source.texts[newID]),
-		})
-		if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, corpusV2, root, chunker, "test-model"); err != nil {
+		feed.upsert(newID, "External", "alpha external_only_term", "# External\n\nalpha external_only_term")
+		if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, feed.onlineFeed(""), root, chunker, "test-model"); err != nil {
 			t.Fatal(err)
 		}
 
 		checkEmb := &countingEmbedder{}
-		idx2, err := cache.Load(t.Context(), checkEmb, corpusV2, root, chunker, "test-model", "external_only_term", -1)
+		idx2, err := cache.Load(t.Context(), checkEmb, feed.onlineFeed(""), root, chunker, "test-model", "external_only_term", -1)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -215,47 +234,43 @@ func TestOnlineAnswerCacheInvalidatesOnExternalAndInternalCommits(t *testing.T) 
 		if len(hits) == 0 || hits[0].FilePath != newID+".md" {
 			t.Fatalf("post-external-sync top hit=%v, want %s.md", hits, newID)
 		}
+		waitForDenseCodes(t, idx2)
 	})
 
 	t.Run("own cache sync via Load and SyncCapped", func(t *testing.T) {
-		corpusV1, source := onlineAnswerFixture(8)
+		feed, _ := onlineAnswerFixture(8)
 		chunker := &onlineAnswerChunker{}
 		root := t.TempDir()
 		cache := NewOnlineAnswerCache()
 		t.Cleanup(func() { _ = cache.Close() })
 
 		emb := &countingEmbedder{}
-		idx1, err := cache.Load(t.Context(), emb, corpusV1, root, chunker, "test-model", "alpha", -1)
+		idx1, err := cache.Load(t.Context(), emb, feed.onlineFeed(""), root, chunker, "test-model", "alpha", -1)
 		if err != nil {
 			t.Fatal(err)
 		}
-		store := cachedStoreForTest(t, cache, root, corpusV1.Filter, "test-model", chunker, emb.Dims())
+		store := cachedStoreForTest(t, cache, root, "", "test-model", chunker, emb.Dims())
 
 		newID := "own0001"
-		source.texts[newID] = "# Own\n\nalpha own_added_token"
-		corpusV2 := corpusV1
-		corpusV2.Documents = append(slices.Clone(corpusV1.Documents), OwnedAnswerDocument{
-			ID:         newID,
-			Path:       newID + ".md",
-			TextDigest: contentHash(source.texts[newID]),
-		})
-		idx2, err := cache.Load(t.Context(), emb, corpusV2, root, chunker, "test-model", "own_added_token", -1)
+		feed.upsert(newID, "Own", "alpha own_added_token", "# Own\n\nalpha own_added_token")
+		idx2, err := cache.Load(t.Context(), emb, feed.onlineFeed(""), root, chunker, "test-model", "own_added_token", -1)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if idx2 == idx1 || store.rebuilds.Load() != 2 || idx2.Len() != 9 {
 			t.Fatalf("own Load sync did not invalidate: same=%v rebuilds=%d len=%d", idx2 == idx1, store.rebuilds.Load(), idx2.Len())
 		}
+		if store.fullDocDiffs.Load() != 0 {
+			t.Fatalf("delta Load ran fullDocDiffs=%d, want 0", store.fullDocDiffs.Load())
+		}
+		waitForDenseCodes(t, idx2)
 
-		source.texts[newID] = "# Own edited\n\nalpha own_edited_token"
-		corpusV3 := corpusV2
-		corpusV3.Documents = slices.Clone(corpusV2.Documents)
-		corpusV3.Documents[len(corpusV3.Documents)-1].TextDigest = contentHash(source.texts[newID])
-		if err := cache.SyncCapped(t.Context(), emb, corpusV3, root, chunker, "test-model", -1); err != nil {
+		feed.upsert(newID, "Own edited", "alpha own_edited_token", "# Own edited\n\nalpha own_edited_token")
+		if err := cache.SyncCapped(t.Context(), emb, feed.onlineFeed(""), root, chunker, "test-model", -1); err != nil {
 			t.Fatal(err)
 		}
 
-		idx3, err := cache.Load(t.Context(), emb, corpusV3, root, chunker, "test-model", "own_edited_token", -1)
+		idx3, err := cache.Load(t.Context(), emb, feed.onlineFeed(""), root, chunker, "test-model", "own_edited_token", -1)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -265,72 +280,165 @@ func TestOnlineAnswerCacheInvalidatesOnExternalAndInternalCommits(t *testing.T) 
 		if hits := rank.Answers("own_edited_token", detVec("own_edited_token", emb.Dims()), idx3, 5); len(hits) == 0 || hits[0].FilePath != newID+".md" {
 			t.Fatalf("post-SyncCapped top hit=%v, want %s.md", hits, newID)
 		}
+		waitForDenseCodes(t, idx3)
+	})
+
+	t.Run("feed reset rebuilds snapshot and dense codes", func(t *testing.T) {
+		feed, ids := onlineAnswerFixture(8)
+		chunker := &onlineAnswerChunker{}
+		root := t.TempDir()
+		cache := NewOnlineAnswerCache()
+		t.Cleanup(func() { _ = cache.Close() })
+
+		emb := &countingEmbedder{}
+		idx1, err := cache.Load(t.Context(), emb, feed.onlineFeed(""), root, chunker, "test-model", "alpha", -1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitForDenseCodes(t, idx1)
+		store := cachedStoreForTest(t, cache, root, "", "test-model", chunker, emb.Dims())
+
+		feed.rotateEpoch("epoch-B")
+		feed.remove(ids[0])
+		feed.upsert("rst0001", "Reset added", "alpha reset_only_token", "# Reset added\n\nalpha reset_only_token")
+
+		resetEmb := &countingEmbedder{}
+		idx2, err := cache.Load(t.Context(), resetEmb, feed.onlineFeed(""), root, chunker, "test-model", "reset_only_token", -1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if idx2 == idx1 || store.rebuilds.Load() != 2 || store.fullDocDiffs.Load() != 1 {
+			t.Fatalf("reset rebuild same=%v rebuilds=%d fullDocDiffs=%d, want false/2/1", idx2 == idx1, store.rebuilds.Load(), store.fullDocDiffs.Load())
+		}
+		if resetEmb.encoded != 1 {
+			t.Fatalf("reset embedded %d docs, want 1", resetEmb.encoded)
+		}
+		if idx2.Len() != 8 {
+			t.Fatalf("reset len=%d, want 8", idx2.Len())
+		}
+		if hits := rank.Answers("reset_only_token", detVec("reset_only_token", resetEmb.Dims()), idx2, 5); len(hits) == 0 || hits[0].FilePath != "rst0001.md" {
+			t.Fatalf("post-reset top hit=%v, want rst0001.md", hits)
+		}
+		waitForDenseCodes(t, idx2)
 	})
 }
 
 func TestOnlineAnswerCacheInvalidatesWhenAllowedSetChanges(t *testing.T) {
-	corpus, _ := onlineAnswerFixture(40)
-	chunker := &onlineAnswerChunker{}
-	root := t.TempDir()
-	cache := NewOnlineAnswerCache()
-	t.Cleanup(func() { _ = cache.Close() })
+	t.Run("over-cap reset filter", func(t *testing.T) {
+		feed, ids := onlineAnswerFixture(10)
+		chunker := &onlineAnswerChunker{}
+		root := t.TempDir()
+		cache := NewOnlineAnswerCache()
+		t.Cleanup(func() { _ = cache.Close() })
 
-	emb := &countingEmbedder{}
-	idx1, err := cache.Load(t.Context(), emb, corpus, root, chunker, "test-model", "alpha", -1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store := cachedStoreForTest(t, cache, root, corpus.Filter, "test-model", chunker, emb.Dims())
-	if store.rebuilds.Load() != 1 || idx1.Len() != 40 {
-		t.Fatalf("initial rebuilds=%d len=%d, want 1/40", store.rebuilds.Load(), idx1.Len())
-	}
+		emb := &countingEmbedder{}
+		idx1, err := cache.Load(t.Context(), emb, feed.onlineFeed(""), root, chunker, "test-model", "alpha", -1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		store := cachedStoreForTest(t, cache, root, "", "test-model", chunker, emb.Dims())
+		if store.rebuilds.Load() != 1 || idx1.Len() != 10 {
+			t.Fatalf("initial rebuilds=%d len=%d, want 1/10", store.rebuilds.Load(), idx1.Len())
+		}
 
-	subset := corpus
-	subset.Documents = slices.Clone(corpus.Documents[:5])
-	idx2, err := cache.Load(t.Context(), emb, subset, root, chunker, "test-model", "alpha", 32)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if idx2 == idx1 || store.rebuilds.Load() != 2 || idx2.Len() != 5 {
-		t.Fatalf("membership change same=%v rebuilds=%d len=%d, want false/2/5", idx2 == idx1, store.rebuilds.Load(), idx2.Len())
-	}
+		feed.rotateEpoch("epoch-overcap")
+		for _, id := range ids[5:] {
+			feed.remove(id)
+		}
+		for i := range 35 {
+			id := fmt.Sprintf("ovr%04x", i)
+			feed.upsert(id, fmt.Sprintf("Over %d", i), "alpha overcap", fmt.Sprintf("# Over %d\n\nalpha overcap", i))
+		}
 
-	idx3, err := cache.Load(t.Context(), emb, subset, root, chunker, "test-model", "alpha", 32)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if idx3 != idx2 || store.rebuilds.Load() != 2 {
-		t.Fatalf("repeat subset did not reuse: same=%v rebuilds=%d", idx3 == idx2, store.rebuilds.Load())
-	}
+		overEmb := &countingEmbedder{}
+		idx2, err := cache.Load(t.Context(), overEmb, feed.onlineFeed(""), root, chunker, "test-model", "alpha", 32)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if idx2 == idx1 || store.rebuilds.Load() != 2 || idx2.Len() != 5 || overEmb.encoded != 0 {
+			t.Fatalf("membership change same=%v rebuilds=%d len=%d encoded=%d, want false/2/5/0", idx2 == idx1, store.rebuilds.Load(), idx2.Len(), overEmb.encoded)
+		}
 
-	digestChanged := subset
-	digestChanged.Documents = slices.Clone(subset.Documents)
-	digestChanged.Documents[0].TextDigest = contentHash("different digest")
-	idx4, err := cache.Load(t.Context(), emb, digestChanged, root, chunker, "test-model", "alpha", 32)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if idx4 == idx3 || store.rebuilds.Load() != 3 || idx4.Len() != 4 {
-		t.Fatalf("digest change same=%v rebuilds=%d len=%d, want false/3/4", idx4 == idx3, store.rebuilds.Load(), idx4.Len())
-	}
+		idx3, err := cache.Load(t.Context(), overEmb, feed.onlineFeed(""), root, chunker, "test-model", "alpha", 32)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if idx3 != idx2 || store.rebuilds.Load() != 2 {
+			t.Fatalf("repeat subset did not reuse: same=%v rebuilds=%d", idx3 == idx2, store.rebuilds.Load())
+		}
 
-	pathChanged := subset
-	pathChanged.Documents = slices.Clone(subset.Documents)
-	pathChanged.Documents[0].Path = "renamed.md"
-	idx5, err := cache.Load(t.Context(), emb, pathChanged, root, chunker, "test-model", "alpha", 32)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if idx5 == idx4 || store.rebuilds.Load() != 4 || idx5.Len() != 4 {
-		t.Fatalf("path change same=%v rebuilds=%d len=%d, want false/4/4", idx5 == idx4, store.rebuilds.Load(), idx5.Len())
-	}
+		feed.upsert(ids[0], "Answer 0", "different digest", "# Answer 0\n\ndifferent digest")
+		idx4, err := cache.Load(t.Context(), overEmb, feed.onlineFeed(""), root, chunker, "test-model", "alpha", 32)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if idx4 == idx3 || store.rebuilds.Load() != 3 || idx4.Len() != 4 {
+			t.Fatalf("digest change same=%v rebuilds=%d len=%d, want false/3/4", idx4 == idx3, store.rebuilds.Load(), idx4.Len())
+		}
+
+		sameText := feed.members[ids[1]].Text
+		feed.upsert(ids[1], "Updated Title 1", "updated body 1", sameText)
+		idx5, err := cache.Load(t.Context(), overEmb, feed.onlineFeed(""), root, chunker, "test-model", "alpha", 32)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if idx5 == idx4 || store.rebuilds.Load() != 4 || idx5.Len() != 4 {
+			t.Fatalf("metadata change same=%v rebuilds=%d len=%d, want false/4/4", idx5 == idx4, store.rebuilds.Load(), idx5.Len())
+		}
+		gotMeta, err := idx5.Hydrate([]string{ids[1]})
+		if err != nil || len(gotMeta) != 1 || gotMeta[0].Title != "Updated Title 1" || gotMeta[0].Body != "updated body 1" {
+			t.Fatalf("metadata hydrate=(%+v, %v), want updated title/body", gotMeta, err)
+		}
+	})
+
+	t.Run("over-cap delta filter", func(t *testing.T) {
+		feed, ids := onlineAnswerFixture(6)
+		chunker := &onlineAnswerChunker{}
+		root := t.TempDir()
+		cache := NewOnlineAnswerCache()
+		t.Cleanup(func() { _ = cache.Close() })
+
+		idx1, err := cache.Load(t.Context(), &countingEmbedder{}, feed.onlineFeed(""), root, chunker, "test-model", "alpha", -1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		store := cachedStoreForTest(t, cache, root, "", "test-model", chunker, 8)
+
+		feed.remove(ids[0])
+		sameText := feed.members[ids[1]].Text
+		feed.upsert(ids[1], "Overlay Title", "overlay body", sameText)
+		for i := range 35 {
+			id := fmt.Sprintf("dlt%04x", i)
+			feed.upsert(id, fmt.Sprintf("Delta %d", i), "alpha delta", fmt.Sprintf("# Delta %d\n\nalpha delta", i))
+		}
+
+		overEmb := &countingEmbedder{}
+		idx2, err := cache.Load(t.Context(), overEmb, feed.onlineFeed(""), root, chunker, "test-model", "alpha", 32)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if idx2 == idx1 || store.rebuilds.Load() != 2 || idx2.Len() != 5 || overEmb.encoded != 0 {
+			t.Fatalf("over-cap delta same=%v rebuilds=%d len=%d encoded=%d, want false/2/5/0", idx2 == idx1, store.rebuilds.Load(), idx2.Len(), overEmb.encoded)
+		}
+		gotMeta, err := idx2.Hydrate([]string{ids[1]})
+		if err != nil || len(gotMeta) != 1 || gotMeta[0].Title != "Overlay Title" || gotMeta[0].Body != "overlay body" {
+			t.Fatalf("over-cap delta overlay=(%+v, %v), want Overlay Title", gotMeta, err)
+		}
+
+		idx3, err := cache.Load(t.Context(), overEmb, feed.onlineFeed(""), root, chunker, "test-model", "alpha", 32)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if idx3 != idx2 || store.rebuilds.Load() != 2 {
+			t.Fatalf("repeat over-cap delta did not reuse: same=%v rebuilds=%d", idx3 == idx2, store.rebuilds.Load())
+		}
+	})
 }
 
 func TestOnlineAnswerCachePostingsNeverMixDatabaseStates(t *testing.T) {
-	corpusV1, source := onlineAnswerFixture(6)
-	targetID := corpusV1.Documents[0].ID
-	source.texts[targetID] = "# Target\n\nalpha old_only_term"
-	corpusV1.Documents[0].TextDigest = contentHash(source.texts[targetID])
+	feed, ids := onlineAnswerFixture(6)
+	targetID := ids[0]
+	feed.upsert(targetID, "Target", "alpha old_only_term", "# Target\n\nalpha old_only_term")
 
 	chunker := &onlineAnswerChunker{}
 	root := t.TempDir()
@@ -338,21 +446,18 @@ func TestOnlineAnswerCachePostingsNeverMixDatabaseStates(t *testing.T) {
 	t.Cleanup(func() { _ = cache.Close() })
 
 	emb := &countingEmbedder{}
-	idx1, err := cache.Load(t.Context(), emb, corpusV1, root, chunker, "test-model", "old_only_term", -1)
+	idx1, err := cache.Load(t.Context(), emb, feed.onlineFeed(""), root, chunker, "test-model", "old_only_term", -1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := cachedStoreForTest(t, cache, root, corpusV1.Filter, "test-model", chunker, emb.Dims())
+	store := cachedStoreForTest(t, cache, root, "", "test-model", chunker, emb.Dims())
 
-	corpusV2 := corpusV1
-	corpusV2.Documents = slices.Clone(corpusV1.Documents)
-	source.texts[targetID] = "# Target\n\nnew_only_term"
-	corpusV2.Documents[0].TextDigest = contentHash(source.texts[targetID])
-	if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, corpusV2, root, chunker, "test-model"); err != nil {
+	feed.upsert(targetID, "Target", "new_only_term", "# Target\n\nnew_only_term")
+	if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, feed.onlineFeed(""), root, chunker, "test-model"); err != nil {
 		t.Fatal(err)
 	}
 
-	idx2, err := cache.Load(t.Context(), emb, corpusV2, root, chunker, "test-model", "old_only_term new_only_term", -1)
+	idx2, err := cache.Load(t.Context(), emb, feed.onlineFeed(""), root, chunker, "test-model", "old_only_term new_only_term", -1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -361,7 +466,7 @@ func TestOnlineAnswerCachePostingsNeverMixDatabaseStates(t *testing.T) {
 	}
 
 	freshRoot := t.TempDir()
-	wantIdx, err := LoadOnlineAnswers(t.Context(), &countingEmbedder{}, corpusV2, freshRoot, chunker, "test-model", "old_only_term new_only_term", -1)
+	wantIdx, err := LoadOnlineAnswers(t.Context(), &countingEmbedder{}, feed.onlineFeed(""), freshRoot, chunker, "test-model", "old_only_term new_only_term", -1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -375,12 +480,12 @@ func TestOnlineAnswerCachePostingsNeverMixDatabaseStates(t *testing.T) {
 }
 
 func TestOnlineAnswerCacheOtherStoreDoesNotBlockOnRebuild(t *testing.T) {
-	corpusA, sourceA := onlineAnswerFixture(6)
-	corpusB, _ := onlineAnswerFixture(6)
+	feedA, _ := onlineAnswerFixture(6)
+	feedB, _ := onlineAnswerFixture(6)
 	chunker := &onlineAnswerChunker{}
 	rootA := t.TempDir()
 	rootB := t.TempDir()
-	pathA := onlineAnswerPath(rootA, corpusA.Filter, "test-model", chunker, 8)
+	pathA := onlineAnswerPath(rootA, "", "test-model", chunker, 8)
 
 	var armed atomic.Bool
 	rebuildingA := make(chan struct{})
@@ -395,30 +500,23 @@ func TestOnlineAnswerCacheOtherStoreDoesNotBlockOnRebuild(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = cache.Close() })
 
-	if _, err := cache.Load(t.Context(), &countingEmbedder{}, corpusA, rootA, chunker, "test-model", "alpha", -1); err != nil {
+	if _, err := cache.Load(t.Context(), &countingEmbedder{}, feedA.onlineFeed(""), rootA, chunker, "test-model", "alpha", -1); err != nil {
 		t.Fatal(err)
 	}
-	idxB1, err := cache.Load(t.Context(), &countingEmbedder{}, corpusB, rootB, chunker, "test-model", "alpha", -1)
+	idxB1, err := cache.Load(t.Context(), &countingEmbedder{}, feedB.onlineFeed(""), rootB, chunker, "test-model", "alpha", -1)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	extraID := "add0001"
-	sourceA.texts[extraID] = "# Added A\n\nalpha store_a_only"
-	corpusA2 := corpusA
-	corpusA2.Documents = append(slices.Clone(corpusA.Documents), OwnedAnswerDocument{
-		ID:         extraID,
-		Path:       extraID + ".md",
-		TextDigest: contentHash(sourceA.texts[extraID]),
-	})
-	if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, corpusA2, rootA, chunker, "test-model"); err != nil {
+	feedA.upsert("add0001", "Added A", "alpha store_a_only", "# Added A\n\nalpha store_a_only")
+	if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, feedA.onlineFeed(""), rootA, chunker, "test-model"); err != nil {
 		t.Fatal(err)
 	}
 
 	armed.Store(true)
 	errCh := make(chan error, 1)
 	go func() {
-		idxA2, err := cache.Load(t.Context(), &countingEmbedder{}, corpusA2, rootA, chunker, "test-model", "store_a_only", -1)
+		idxA2, err := cache.Load(t.Context(), &countingEmbedder{}, feedA.onlineFeed(""), rootA, chunker, "test-model", "store_a_only", -1)
 		if err == nil && idxA2.Len() != 7 {
 			err = fmt.Errorf("store A len=%d, want 7", idxA2.Len())
 		}
@@ -427,7 +525,7 @@ func TestOnlineAnswerCacheOtherStoreDoesNotBlockOnRebuild(t *testing.T) {
 
 	<-rebuildingA
 
-	idxB2, err := cache.Load(t.Context(), &countingEmbedder{}, corpusB, rootB, chunker, "test-model", "alpha", -1)
+	idxB2, err := cache.Load(t.Context(), &countingEmbedder{}, feedB.onlineFeed(""), rootB, chunker, "test-model", "alpha", -1)
 	close(releaseA)
 	if err != nil {
 		t.Fatal(err)
@@ -441,7 +539,7 @@ func TestOnlineAnswerCacheOtherStoreDoesNotBlockOnRebuild(t *testing.T) {
 }
 
 func TestOnlineAnswerCacheParityWithOneShotAcrossChurn(t *testing.T) {
-	corpus, source := onlineAnswerFixture(24)
+	feed, ids := onlineAnswerFixture(24)
 	root := t.TempDir()
 	cache := NewOnlineAnswerCache()
 	t.Cleanup(func() {
@@ -450,22 +548,22 @@ func TestOnlineAnswerCacheParityWithOneShotAcrossChurn(t *testing.T) {
 		}
 	})
 
-	queries := []string{"alpha beta alpha", "foo_bar", "é κόσμος", "added_unique", "edited_unique", "deleted_unique", "ext_unique", "nomatch", ""}
-	assertParity := func(step string, cur OwnedAnswerCorpus, maxInlineDelta int) {
+	queries := []string{"alpha beta alpha", "foo_bar", "é κόσμος", "added_unique", "edited_unique", "deleted_unique", "ext_unique", "reset_unique", "nomatch", ""}
+	assertParity := func(step string, cur *onlineAnswerFeed, seedBeforeOverCap *onlineAnswerFeed, maxInlineDelta int) {
 		t.Helper()
 		freshRoot := t.TempDir()
-		if maxInlineDelta >= 0 {
-			if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, corpus, freshRoot, DefaultChunker(), "test-model"); err != nil {
+		if seedBeforeOverCap != nil {
+			if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, seedBeforeOverCap.onlineFeed(""), freshRoot, DefaultChunker(), "test-model"); err != nil {
 				t.Fatal(err)
 			}
 		}
 		for _, query := range queries {
 			embCached := &countingEmbedder{}
-			gotIdx, err := cache.Load(t.Context(), embCached, cur, root, DefaultChunker(), "test-model", query, maxInlineDelta)
+			gotIdx, err := cache.Load(t.Context(), embCached, cur.onlineFeed(""), root, DefaultChunker(), "test-model", query, maxInlineDelta)
 			if err != nil {
 				t.Fatalf("%s cached load query=%q: %v", step, query, err)
 			}
-			wantIdx, err := LoadOnlineAnswers(t.Context(), &countingEmbedder{}, cur, freshRoot, DefaultChunker(), "test-model", query, maxInlineDelta)
+			wantIdx, err := LoadOnlineAnswers(t.Context(), &countingEmbedder{}, cur.onlineFeed(""), freshRoot, DefaultChunker(), "test-model", query, maxInlineDelta)
 			if err != nil {
 				t.Fatalf("%s fresh load query=%q: %v", step, query, err)
 			}
@@ -476,69 +574,96 @@ func TestOnlineAnswerCacheParityWithOneShotAcrossChurn(t *testing.T) {
 				if !reflect.DeepEqual(got, want) {
 					t.Fatalf("%s parity mismatch query=%q k=%d\ngot=%v\nwant=%v", step, query, k, got, want)
 				}
+				hitIDs := make([]string, 0, len(got))
+				seen := map[string]bool{}
+				for _, hit := range got {
+					id := strings.TrimSuffix(hit.FilePath, ".md")
+					if !seen[id] {
+						seen[id] = true
+						hitIDs = append(hitIDs, id)
+					}
+				}
+				gotHydrated, err := gotIdx.Hydrate(hitIDs)
+				if err != nil {
+					t.Fatalf("%s cached hydrate: %v", step, err)
+				}
+				wantHydrated, err := wantIdx.Hydrate(hitIDs)
+				if err != nil {
+					t.Fatalf("%s fresh hydrate: %v", step, err)
+				}
+				if !reflect.DeepEqual(gotHydrated, wantHydrated) {
+					t.Fatalf("%s hydrated mismatch query=%q k=%d\ngot=%+v\nwant=%+v", step, query, k, gotHydrated, wantHydrated)
+				}
 			}
 		}
 	}
 
-	assertParity("initial", corpus, -1)
+	assertParity("initial", feed, nil, -1)
 
 	for i := range 5 {
 		id := fmt.Sprintf("add%04x", i)
-		text := fmt.Sprintf("# Added %d\n\nalpha added_unique added_%d", i, i)
-		source.texts[id] = text
-		corpus.Documents = append(corpus.Documents, OwnedAnswerDocument{ID: id, Path: id + ".md", TextDigest: contentHash(text)})
+		title := fmt.Sprintf("Added %d", i)
+		body := fmt.Sprintf("alpha added_unique added_%d", i)
+		feed.upsert(id, title, body, fmt.Sprintf("# %s\n\n%s", title, body))
 	}
-	assertParity("after-add", corpus, -1)
+	assertParity("after-add", feed, nil, -1)
 
 	for i := range 3 {
-		doc := &corpus.Documents[i]
-		text := fmt.Sprintf("# Edited %d\n\nedited_unique gamma %d", i, i)
-		source.texts[doc.ID] = text
-		doc.TextDigest = contentHash(text)
+		title := fmt.Sprintf("Edited %d", i)
+		body := fmt.Sprintf("edited_unique gamma %d", i)
+		feed.upsert(ids[i], title, body, fmt.Sprintf("# %s\n\n%s", title, body))
 	}
-	assertParity("after-edit", corpus, -1)
+	assertParity("after-edit", feed, nil, -1)
 
-	delDoc := corpus.Documents[5]
-	source.texts[delDoc.ID] = "# Doomed\n\ndeleted_unique"
-	corpus.Documents[5].TextDigest = contentHash(source.texts[delDoc.ID])
-	if err := cache.SyncCapped(t.Context(), &countingEmbedder{}, corpus, root, DefaultChunker(), "test-model", -1); err != nil {
+	feed.upsert(ids[5], "Doomed", "deleted_unique", "# Doomed\n\ndeleted_unique")
+	if err := cache.SyncCapped(t.Context(), &countingEmbedder{}, feed.onlineFeed(""), root, DefaultChunker(), "test-model", -1); err != nil {
 		t.Fatal(err)
 	}
-	corpus.Documents = slices.Delete(corpus.Documents, 5, 11)
-	assertParity("after-delete", corpus, -1)
+	for _, id := range ids[5:11] {
+		feed.remove(id)
+	}
+	assertParity("after-delete", feed, nil, -1)
 
 	for i := range 4 {
 		id := fmt.Sprintf("ext%04x", i)
-		text := fmt.Sprintf("# External %d\n\next_unique alpha %d", i, i)
-		source.texts[id] = text
-		corpus.Documents = append(corpus.Documents, OwnedAnswerDocument{ID: id, Path: id + ".md", TextDigest: contentHash(text)})
+		title := fmt.Sprintf("External %d", i)
+		body := fmt.Sprintf("ext_unique alpha %d", i)
+		feed.upsert(id, title, body, fmt.Sprintf("# %s\n\n%s", title, body))
 	}
-	if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, corpus, root, DefaultChunker(), "test-model"); err != nil {
+	if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, feed.onlineFeed(""), root, DefaultChunker(), "test-model"); err != nil {
 		t.Fatal(err)
 	}
-	assertParity("after-external-sync", corpus, -1)
+	assertParity("after-external-sync", feed, nil, -1)
 
-	filtered := corpus
-	filtered.Documents = slices.Clone(corpus.Documents[:4])
-	assertParity("after-overcap-filter", filtered, 1)
+	feed.rotateEpoch("epoch-reset")
+	feed.upsert("rst0001", "Reset item", "reset_unique alpha", "# Reset item\n\nreset_unique alpha")
+	assertParity("after-reset", feed, nil, -1)
+
+	beforeOverCap := newOnlineAnswerFeed(feed.epoch)
+	for _, m := range feed.snapshotMembers() {
+		beforeOverCap.upsert(m.ID, m.Title, m.Body, m.Text)
+	}
+	beforeOverCap.seq = feed.seq
+
+	feed.remove(ids[0])
+	for i := range 3 {
+		id := fmt.Sprintf("cap%04x", i)
+		feed.upsert(id, fmt.Sprintf("Cap %d", i), "alpha overcap", fmt.Sprintf("# Cap %d\n\nalpha overcap", i))
+	}
+	assertParity("after-overcap-filter", feed, beforeOverCap, 1)
 }
 
-func makeOnlineAnswerCorpus(docs map[string]string) OwnedAnswerCorpus {
-	source := &onlineAnswerTexts{texts: docs}
+func makeOnlineAnswerFeed(epoch string, docs map[string]string) *onlineAnswerFeed {
+	feed := newOnlineAnswerFeed(epoch)
 	ids := make([]string, 0, len(docs))
 	for id := range docs {
 		ids = append(ids, id)
 	}
 	slices.Sort(ids)
-	out := make([]OwnedAnswerDocument, 0, len(ids))
 	for _, id := range ids {
-		out = append(out, OwnedAnswerDocument{
-			ID:         id,
-			Path:       id + ".md",
-			TextDigest: contentHash(docs[id]),
-		})
+		feed.upsert(id, id, docs[id], docs[id])
 	}
-	return OwnedAnswerCorpus{Binding: "records-epoch-A", Generation: "generation-A", Documents: out, Source: source}
+	return feed
 }
 
 func removeSQLiteFiles(t *testing.T, dbPath string) {
@@ -551,11 +676,11 @@ func removeSQLiteFiles(t *testing.T, dbPath string) {
 }
 
 func TestOnlineAnswerCacheReopensReplacedOrDeletedStore(t *testing.T) {
-	corpus1 := makeOnlineAnswerCorpus(map[string]string{
+	feed1 := makeOnlineAnswerFeed("epoch-1", map[string]string{
 		"old0001": "# Old One\n\nalpha store_one_only first",
 		"old0002": "# Old Two\n\nalpha store_one_only second",
 	})
-	corpus2 := makeOnlineAnswerCorpus(map[string]string{
+	feed2 := makeOnlineAnswerFeed("epoch-2", map[string]string{
 		"new0001": "# New One\n\nalpha store_two_only first",
 		"new0002": "# New Two\n\nalpha store_two_only second",
 		"new0003": "# New Three\n\nalpha store_two_only third",
@@ -572,7 +697,7 @@ func TestOnlineAnswerCacheReopensReplacedOrDeletedStore(t *testing.T) {
 		})
 
 		emb := &countingEmbedder{}
-		idx1, err := cache.Load(t.Context(), emb, corpus1, root, chunker, "test-model", "store_one_only", -1)
+		idx1, err := cache.Load(t.Context(), emb, feed1.onlineFeed(""), root, chunker, "test-model", "store_one_only", -1)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -580,14 +705,14 @@ func TestOnlineAnswerCacheReopensReplacedOrDeletedStore(t *testing.T) {
 			t.Fatalf("initial len=%d, want 2", idx1.Len())
 		}
 
-		dbPath := onlineAnswerPath(root, corpus1.Filter, "test-model", chunker, emb.Dims())
+		dbPath := onlineAnswerPath(root, "", "test-model", chunker, emb.Dims())
 		removeSQLiteFiles(t, dbPath)
-		if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, corpus2, root, chunker, "test-model"); err != nil {
+		if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, feed2.onlineFeed(""), root, chunker, "test-model"); err != nil {
 			t.Fatal(err)
 		}
 
 		checkEmb := &countingEmbedder{}
-		idx2, err := cache.Load(t.Context(), checkEmb, corpus2, root, chunker, "test-model", "store_two_only", 0)
+		idx2, err := cache.Load(t.Context(), checkEmb, feed2.onlineFeed(""), root, chunker, "test-model", "store_two_only", 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -621,16 +746,16 @@ func TestOnlineAnswerCacheReopensReplacedOrDeletedStore(t *testing.T) {
 		})
 
 		emb := &countingEmbedder{}
-		if _, err := cache.Load(t.Context(), emb, corpus1, root, chunker, "test-model", "store_one_only", -1); err != nil {
+		if _, err := cache.Load(t.Context(), emb, feed1.onlineFeed(""), root, chunker, "test-model", "store_one_only", -1); err != nil {
 			t.Fatal(err)
 		}
 
 		altRoot := t.TempDir()
-		if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, corpus2, altRoot, chunker, "test-model"); err != nil {
+		if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, feed2.onlineFeed(""), altRoot, chunker, "test-model"); err != nil {
 			t.Fatal(err)
 		}
-		dbPath := onlineAnswerPath(root, corpus1.Filter, "test-model", chunker, emb.Dims())
-		altPath := onlineAnswerPath(altRoot, corpus2.Filter, "test-model", chunker, emb.Dims())
+		dbPath := onlineAnswerPath(root, "", "test-model", chunker, emb.Dims())
+		altPath := onlineAnswerPath(altRoot, "", "test-model", chunker, emb.Dims())
 		for _, p := range []string{dbPath + "-wal", dbPath + "-shm"} {
 			if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 				t.Fatal(err)
@@ -641,7 +766,7 @@ func TestOnlineAnswerCacheReopensReplacedOrDeletedStore(t *testing.T) {
 		}
 
 		checkEmb := &countingEmbedder{}
-		idx2, err := cache.Load(t.Context(), checkEmb, corpus2, root, chunker, "test-model", "store_two_only", 0)
+		idx2, err := cache.Load(t.Context(), checkEmb, feed2.onlineFeed(""), root, chunker, "test-model", "store_two_only", 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -668,14 +793,14 @@ func TestOnlineAnswerCacheReopensReplacedOrDeletedStore(t *testing.T) {
 		})
 
 		emb := &countingEmbedder{}
-		if _, err := cache.Load(t.Context(), emb, corpus1, root, chunker, "test-model", "store_one_only", -1); err != nil {
+		if _, err := cache.Load(t.Context(), emb, feed1.onlineFeed(""), root, chunker, "test-model", "store_one_only", -1); err != nil {
 			t.Fatal(err)
 		}
 
-		dbPath := onlineAnswerPath(root, corpus1.Filter, "test-model", chunker, emb.Dims())
+		dbPath := onlineAnswerPath(root, "", "test-model", chunker, emb.Dims())
 		removeSQLiteFiles(t, dbPath)
 
-		idxMissing, err := cache.Load(t.Context(), &countingEmbedder{}, corpus1, root, chunker, "test-model", "store_one_only", 0)
+		idxMissing, err := cache.Load(t.Context(), &countingEmbedder{}, feed1.onlineFeed(""), root, chunker, "test-model", "store_one_only", 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -686,7 +811,7 @@ func TestOnlineAnswerCacheReopensReplacedOrDeletedStore(t *testing.T) {
 			t.Fatalf("over-cap load recreated deleted store: %v", err)
 		}
 
-		idxRebuilt, err := cache.Load(t.Context(), &countingEmbedder{}, corpus1, root, chunker, "test-model", "store_one_only", -1)
+		idxRebuilt, err := cache.Load(t.Context(), &countingEmbedder{}, feed1.onlineFeed(""), root, chunker, "test-model", "store_one_only", -1)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -700,7 +825,7 @@ func TestOnlineAnswerCacheReopensReplacedOrDeletedStore(t *testing.T) {
 }
 
 func TestOnlineAnswerCacheLoadCancelsWhileGateHeld(t *testing.T) {
-	corpus, _ := onlineAnswerFixture(4)
+	feed, _ := onlineAnswerFixture(4)
 	chunker := &onlineAnswerChunker{}
 	root := t.TempDir()
 
@@ -724,7 +849,7 @@ func TestOnlineAnswerCacheLoadCancelsWhileGateHeld(t *testing.T) {
 
 	holderErr := make(chan error, 1)
 	go func() {
-		_, err := cache.Load(t.Context(), &countingEmbedder{}, corpus, root, chunker, "test-model", "alpha", -1)
+		_, err := cache.Load(t.Context(), &countingEmbedder{}, feed.onlineFeed(""), root, chunker, "test-model", "alpha", -1)
 		holderErr <- err
 	}()
 	<-rebuilding
@@ -732,7 +857,7 @@ func TestOnlineAnswerCacheLoadCancelsWhileGateHeld(t *testing.T) {
 	reqCtx, cancel := context.WithCancel(t.Context())
 	waiterErr := make(chan error, 1)
 	go func() {
-		_, err := cache.Load(reqCtx, &countingEmbedder{}, corpus, root, chunker, "test-model", "alpha", -1)
+		_, err := cache.Load(reqCtx, &countingEmbedder{}, feed.onlineFeed(""), root, chunker, "test-model", "alpha", -1)
 		waiterErr <- err
 	}()
 
