@@ -37,8 +37,9 @@ and verify candidates by reading them (`--section` or `--full`), or spawn
 
 **CLI vs. MCP:** MCP tools mirror the query surface (`ccx_repo_overview`,
 `ccx_code_search`, `ccx_code_outline`, `ccx_code_read`, `ccx_code_edit`,
-`ccx_vcs_diff`, etc.), plus `ccx_exec`/`ccx_exec_tools`, `BashFormat`, and
-`ccx_web_{outline,read,search}` (clients may add an `mcp__…__` prefix).
+`ccx_vcs_diff`, etc.), plus `ccx_exec`/`ccx_exec_tools`, `BashFormat`,
+`ccx_web_{outline,read,search}`, and `list_created_documents` (mirroring
+`ccx session docs`; clients may add an `mcp__…__` prefix).
 `ccx repo locate` and the mutating/inspection VCS commands (`ship`, `hunks`,
 `show`, `history`, `reviews`, `info`, `status`, `guidelines`, `pr`, `gh`,
 `job-log`, `auth`, `quota`, `stack`, `worktree`, `cleanup`) are CLI-only.
@@ -96,6 +97,9 @@ ccx code edit internal/router/router.go --match 'return lookup(p)' --content '..
   per session) runs multi-call pipelines in a sandbox returning only the
   distilled value; `ccx format -- <cmd>` (or pipe) emits the leanest accurate
   encoding for JSON/NDJSON. Full reference: [reference/exec.md](reference/exec.md).
+- **Session documents:** `ccx session docs [<session-id>] [--json]` (MCP:
+  `list_created_documents`) lists every markdown file a Claude session wrote,
+  newest first, from captain-hook session state.
 
 ## Guarantees
 
