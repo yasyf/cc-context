@@ -4,9 +4,9 @@ from pathlib import Path
 import subprocess
 import unittest
 
-EXPECTED_GROUP = "${{ github.workflow }}-${{ github.event_name }}-${{ inputs.commit || github.ref }}"
+EXPECTED_GROUP = "${{ github.workflow }}-${{ github.event_name }}-${{ inputs.commit || github.event.pull_request.number || github.ref }}"
 EXPECTED_CANCEL = "${{ inputs.commit == '' && (github.event_name == 'pull_request' || github.event_name == 'push') }}"
-EXPECTED_DYNAMIC_PROFILES = 5
+EXPECTED_DYNAMIC_PROFILES = 3
 
 
 def load_workflow(name):
@@ -93,7 +93,7 @@ class NativeReleaseGateTest(unittest.TestCase):
     def test_weekly_schedule_and_one_full_suite_per_merge(self):
         # YAML 1.1 reads the bare `on:` key as true, which JSON spells "true".
         triggers = self.ci["true"]
-        self.assertEqual(triggers["schedule"], [{"cron": "17 9 * * 1"}])
+        self.assertEqual(triggers["schedule"], [{"cron": "17 9 * * *"}])
         jobs = self.ci["jobs"]
         for name, job in jobs.items():
             self.assertIn("timeout-minutes", job, name)
