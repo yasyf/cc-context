@@ -41,6 +41,95 @@ func waitForDenseCodes(t *testing.T, idx *OnlineAnswerIndex) {
 	t.Fatal("dense codes were not built asynchronously after snapshot install")
 }
 
+func TestOnlineAnswerCacheCursorlessOverCapReset(t *testing.T) {
+	for _, edited := range []int{0, 33} {
+		t.Run(fmt.Sprintf("edited=%d", edited), func(t *testing.T) {
+			feed, ids := onlineAnswerFixture(34)
+			chunker := &onlineAnswerChunker{}
+			root := t.TempDir()
+			if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, feed.onlineFeed(""), root, chunker, "test-model"); err != nil {
+				t.Fatal(err)
+			}
+			path := onlineAnswerPath(root, "", "test-model", chunker, 8)
+			writer, err := openOnlineAnswers(t.Context(), path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = writer.write(t.Context(), func(conn *sql.Conn) error {
+				if _, err := conn.ExecContext(t.Context(), `DELETE FROM feed_cursor`); err != nil {
+					return err
+				}
+				_, err := conn.ExecContext(t.Context(), `UPDATE corpus_stats SET rev = rev + 1 WHERE id = 1`)
+				return err
+			})
+			if err := errors.Join(err, writer.close()); err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range ids[:edited] {
+				feed.upsert(id, "Edited", "edited alpha", "# Edited\n\nedited alpha")
+			}
+			feed.resetCalls()
+			cut := feed.cursor()
+			cache := NewOnlineAnswerCache()
+			t.Cleanup(func() { _ = cache.Close() })
+			emb := &countingEmbedder{}
+			var first *OnlineAnswerIndex
+			for i := range 2 {
+				idx, err := cache.Load(t.Context(), emb, feed.onlineFeed(""), root, chunker, "test-model", "alpha", 32)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if idx.Len() != 34-edited {
+					t.Fatalf("query %d len=%d, want %d", i, idx.Len(), 34-edited)
+				}
+				if i == 0 {
+					first = idx
+				} else if idx != first {
+					t.Fatal("unchanged query rebuilt its snapshot")
+				}
+			}
+			if calls := feed.recordedCalls(); !slices.Equal(calls, []AnswerFeedCursor{{}, cut}) {
+				t.Fatalf("feed cursors=%v, want [zero %v]", calls, cut)
+			}
+			store := cachedStoreForTest(t, cache, root, "", "test-model", chunker, 8)
+			if got := store.fullDocDiffs.Load(); got != 1 {
+				t.Fatalf("full doc diffs=%d, want 1", got)
+			}
+			if emb.encoded != 0 {
+				t.Fatalf("capped queries embedded %d chunks, want 0", emb.encoded)
+			}
+			waitForDenseCodes(t, first)
+			cursor, has := readStoredCursor(t, path)
+			if edited == 0 {
+				if !has || cursor != cut {
+					t.Fatalf("matching reset cursor=(%v, %v), want (%v, true)", cursor, has, cut)
+				}
+				return
+			}
+			if has {
+				t.Fatalf("advanced applied cursor past deferred edits: %v", cursor)
+			}
+			feed.remove(ids[0])
+			feed.remove(ids[33])
+			idx, err := cache.Load(t.Context(), emb, feed.onlineFeed(""), root, chunker, "test-model", "alpha", 32)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if idx.Len() != 32 || emb.encoded != 32 {
+				t.Fatalf("merged deferred delta len=%d encoded=%d, want 32/32", idx.Len(), emb.encoded)
+			}
+			cursor, has = readStoredCursor(t, path)
+			if !has || cursor != feed.cursor() {
+				t.Fatalf("applied cursor=(%v, %v), want (%v, true)", cursor, has, feed.cursor())
+			}
+			if idx.HasUnexcluded(ids[1:33]) {
+				t.Fatal("deleted answer survived deferred delta")
+			}
+			waitForDenseCodes(t, idx)
+		})
+	}
+}
+
 func TestOnlineAnswerCacheReusesSnapshotAndMemoizesPostings(t *testing.T) {
 	feed, ids := onlineAnswerFixture(24)
 	chunker := &onlineAnswerChunker{}
