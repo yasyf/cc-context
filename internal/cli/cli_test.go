@@ -158,7 +158,7 @@ func TestRootHelpListsAllOps(t *testing.T) {
 		args []string
 		ops  []string
 	}{
-		{"root", []string{"--help"}, []string{"vcs", "code", "anchor", "repo", "web", "exec", "format"}},
+		{"root", []string{"--help"}, []string{"vcs", "code", "anchor", "repo", "web", "session", "exec", "format"}},
 		{"vcs", []string{"vcs", "--help"}, []string{"diff"}},
 		{"anchor", []string{"anchor", "--help"}, []string{"hash", "resolve"}},
 		{"code", []string{"code", "--help"}, []string{
@@ -166,6 +166,7 @@ func TestRootHelpListsAllOps(t *testing.T) {
 		}},
 		{"repo", []string{"repo", "--help"}, []string{"overview", "find"}},
 		{"web", []string{"web", "--help"}, []string{"outline", "read", "search"}},
+		{"session", []string{"session", "--help"}, []string{"docs"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -192,7 +193,7 @@ func TestRootHelpListsAllOps(t *testing.T) {
 // while a bare group invocation still prints help.
 func TestGroupCommandsRejectUnknownSubcommand(t *testing.T) {
 	t.Parallel()
-	for _, group := range []string{"code", "repo", "vcs", "web", "anchor"} {
+	for _, group := range []string{"code", "repo", "vcs", "web", "anchor", "session"} {
 		t.Run(group+" unknown subcommand errors", func(t *testing.T) {
 			var out bytes.Buffer
 			root := cli.NewRootCmd()

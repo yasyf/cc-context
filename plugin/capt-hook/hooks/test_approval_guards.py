@@ -94,6 +94,7 @@ class TestCcxReadOnlyCli:
             pytest.param('ccx repo find "*.go"', True, id="quoted_glob"),
             pytest.param("ccx vcs diff", True, id="vcs_diff"),
             pytest.param("ccx web read https://go.dev/doc --section 2", True, id="web_read"),
+            pytest.param("ccx session docs bb6d16c8 --json", True, id="session_docs"),
             pytest.param("ccx code replace 'a(x)' 'b(x)' internal/", True, id="replace_preview"),
             pytest.param("ccx code grep $(whoami)", False, id="command_substitution"),
             pytest.param("ccx code grep `whoami`", False, id="backtick_substitution"),
@@ -187,6 +188,7 @@ class TestAllowlists:
                 "ccx_web_read",
                 "ccx_web_search",
                 "ccx_exec_tools",
+                "list_created_documents",
             }
         )
 
@@ -204,6 +206,7 @@ class TestAllowlists:
                 ("repo", "overview"),
                 ("repo", "find"),
                 ("repo", "locate"),
+                ("session", "docs"),
                 ("vcs", "diff"),
                 ("vcs", "show"),
                 ("vcs", "history"),

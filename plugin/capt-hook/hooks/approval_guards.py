@@ -33,6 +33,7 @@ READ_ONLY_MCP_TOOLS = frozenset(
         "ccx_web_read",
         "ccx_web_search",
         "ccx_exec_tools",
+        "list_created_documents",
     }
 )
 
@@ -49,6 +50,7 @@ READ_ONLY_CLI_OPS = frozenset(
         ("repo", "overview"),
         ("repo", "find"),
         ("repo", "locate"),
+        ("session", "docs"),
         ("vcs", "diff"),
         ("vcs", "show"),
         ("vcs", "history"),
@@ -143,6 +145,11 @@ approve(
         Input(tool="mcp__cc-context__ccx_code_grep", tool_input={"pattern": "TODO"}): Allow(explicit=True),
         Input(tool="mcp__cc-context__ccx_vcs_diff", tool_input={}): Allow(explicit=True),
         Input(tool="mcp__cc-context__ccx_exec_tools", tool_input={}): Allow(explicit=True),
+        Input(tool="mcp__cc-context__list_created_documents", tool_input={}): Allow(explicit=True),
+        Input(
+            tool="mcp__plugin_cc-context_cc-context__list_created_documents",
+            tool_input={"session": "bb6d16c8"},
+        ): Allow(explicit=True),
         Input(tool="mcp__plugin_cc-context_cc-context__ccx_code_read", tool_input={"path": "main.go"}): Allow(
             explicit=True
         ),
@@ -199,6 +206,7 @@ approve(
         Input(command='ccx repo find "*.go"'): Allow(explicit=True),
         Input(command="ccx vcs diff"): Allow(explicit=True),
         Input(command="ccx web read https://go.dev/doc --section 2"): Allow(explicit=True),
+        Input(command="ccx session docs bb6d16c8 --json"): Allow(explicit=True),
         Input(command="ccx code read f.go"): Allow(explicit=True),
         Input(command="ccx code replace 'fmt.Println(x)' 'slog.Info(x)' internal/"): Allow(explicit=True),
         Input(command="ccx code grep $(whoami)"): Ask(),
