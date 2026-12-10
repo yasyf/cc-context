@@ -10,6 +10,7 @@ PLAN = ROOT / ".github/scripts/ci-plan.sh"
 TREE_SCRIPT = ROOT / ".github/scripts/ci-tree.sh"
 SHA = "a" * 40
 HEAD = "b" * 40
+RUN = "4242"
 TESTED = "4343"
 TREE = "c" * 40
 
@@ -27,9 +28,10 @@ sys.exit("unexpected gh call: " + endpoint)
 """
 
 
-def merged(tested=True, passed=True):
+def merged(tested=True, passed=True, run=True):
     return {
         f"repos/o/r/commits/{SHA}/pulls": f"7 {HEAD}",
+        f"repos/o/r/actions/workflows/ci.yml/runs?head_sha={HEAD}": RUN if run else "",
         f"repos/o/r/actions/artifacts?name=ci-tree-{TREE}": TESTED if tested else "",
         f"repos/o/r/actions/runs/{TESTED}": "success" if passed else "failure",
     }
@@ -84,35 +86,41 @@ class CIPlanTest(unittest.TestCase):
 
     def test_plans(self):
         for name, event, answers, full_ci, deps, tree, changed, want in [
-            ("pull request", "pull_request", None, "false", "false", TREE, (), ("true", "false", "false")),
-            ("pull request changing go.mod", "pull_request", None, "false", "true", TREE, (), ("true", "false", "true")),
-            ("labelled pull request", "pull_request", None, "true", "false", TREE, (), ("true", "true", "false")),
-            ("pull request touching cleanup", "pull_request", None, "false", "false", TREE, ("internal/cleanup/daemon/cold_startup_test.go",), ("true", "true", "false")),
-            ("pull request touching vcs", "pull_request", None, "false", "false", TREE, ("internal/vcs/coholders_cost_test.go",), ("true", "true", "false")),
-            ("pull request touching search", "pull_request", None, "false", "false", TREE, ("internal/search/query.go",), ("true", "true", "false")),
-            ("pull request touching ripgrep", "pull_request", None, "false", "false", TREE, ("internal/ripgrep/run.go",), ("true", "true", "false")),
-            ("pull request touching cli search", "pull_request", None, "false", "false", TREE, ("internal/cli/search.go",), ("true", "true", "false")),
-            ("pull request touching cli search test", "pull_request", None, "false", "false", TREE, ("internal/cli/search_scope_test.go",), ("true", "true", "false")),
-            ("pull request touching sibling cleanup dir", "pull_request", None, "false", "false", TREE, ("internal/cleanup2/foo.go",), ("true", "false", "false")),
-            ("pull request touching nested cli search", "pull_request", None, "false", "false", TREE, ("internal/cli/search/nested.go",), ("true", "false", "false")),
-            ("pull request git diff fails open", "pull_request", None, "false", "false", TREE, None, ("true", "true", "false")),
-            ("schedule", "schedule", None, "false", "false", TREE, (), ("true", "true", "true")),
-            ("exact commit", "commit", None, "false", "false", TREE, (), ("true", "true", "true")),
-            ("tested tree", "push", merged(), "false", "false", TREE, (), ("false", "false", "false")),
-            ("tested tree changing go.mod", "push", merged(), "false", "true", TREE, (), ("false", "false", "false")),
-            ("untested tree", "push", merged(tested=False), "false", "false", TREE, (), ("true", "false", "false")),
-            ("untested tree changing go.mod", "push", merged(tested=False), "false", "true", TREE, (), ("true", "false", "true")),
-            ("tree's run failed", "push", merged(passed=False), "false", "false", TREE, (), ("true", "false", "false")),
-            ("no tree", "push", merged(), "false", "false", "", (), ("true", "false", "false")),
-            ("direct push", "push", {f"repos/o/r/commits/{SHA}/pulls": ""}, "false", "false", TREE, (), ("true", "false", "false")),
-            ("direct push changing go.mod", "push", {f"repos/o/r/commits/{SHA}/pulls": ""}, "false", "true", TREE, (), ("true", "false", "true")),
-            ("pull request lookup fails", "push", {f"repos/o/r/commits/{SHA}/pulls": None}, "false", "false", TREE, (), ("true", "false", "false")),
-            ("artifact lookup fails", "push", {**merged(), f"repos/o/r/actions/artifacts?name=ci-tree-{TREE}": None}, "false", "false", TREE, (), ("true", "false", "false")),
-            ("tested run lookup fails", "push", {**merged(), f"repos/o/r/actions/runs/{TESTED}": None}, "false", "false", TREE, (), ("true", "false", "false")),
+            ("pull request", "pull_request", None, "false", "false", TREE, (), ("true", "false", "false", "false")),
+            ("pull request changing go.mod", "pull_request", None, "false", "true", TREE, (), ("true", "false", "true", "false")),
+            ("labelled pull request", "pull_request", None, "true", "false", TREE, (), ("true", "true", "false", "false")),
+            ("pull request touching cleanup", "pull_request", None, "false", "false", TREE, ("internal/cleanup/daemon/cold_startup_test.go",), ("true", "true", "false", "false")),
+            ("pull request touching vcs", "pull_request", None, "false", "false", TREE, ("internal/vcs/coholders_cost_test.go",), ("true", "true", "false", "false")),
+            ("pull request touching search", "pull_request", None, "false", "false", TREE, ("internal/search/query.go",), ("true", "true", "false", "false")),
+            ("pull request touching ripgrep", "pull_request", None, "false", "false", TREE, ("internal/ripgrep/run.go",), ("true", "true", "false", "false")),
+            ("pull request touching cli search", "pull_request", None, "false", "false", TREE, ("internal/cli/search.go",), ("true", "true", "false", "false")),
+            ("pull request touching cli search test", "pull_request", None, "false", "false", TREE, ("internal/cli/search_scope_test.go",), ("true", "true", "false", "false")),
+            ("pull request touching sibling cleanup dir", "pull_request", None, "false", "false", TREE, ("internal/cleanup2/foo.go",), ("true", "false", "false", "false")),
+            ("pull request touching nested cli search", "pull_request", None, "false", "false", TREE, ("internal/cli/search/nested.go",), ("true", "false", "false", "false")),
+            ("pull request git diff fails open", "pull_request", None, "false", "false", TREE, None, ("true", "true", "false", "false")),
+            ("schedule", "schedule", None, "false", "false", TREE, (), ("true", "true", "true", "false")),
+            ("exact commit", "commit", None, "false", "false", TREE, (), ("true", "true", "true", "false")),
+            ("tested tree", "push", merged(), "false", "false", TREE, (), ("false", "false", "false", "false")),
+            ("tested tree changing go.mod", "push", merged(), "false", "true", TREE, (), ("false", "false", "false", "false")),
+            ("tested tree when head never passed", "push", merged(run=False), "false", "false", TREE, (), ("false", "false", "false", "false")),
+            ("untested tree with passing PR head", "push", merged(tested=False), "false", "false", TREE, (), ("false", "false", "false", "true")),
+            ("untested tree with passing PR head changing go.mod", "push", merged(tested=False), "false", "true", TREE, (), ("false", "false", "false", "true")),
+            ("tree's run failed with passing PR head", "push", merged(passed=False), "false", "false", TREE, (), ("false", "false", "false", "true")),
+            ("untested tree without passing PR head", "push", merged(tested=False, run=False), "false", "false", TREE, (), ("true", "false", "false", "false")),
+            ("untested tree without passing PR head changing go.mod", "push", merged(tested=False, run=False), "false", "true", TREE, (), ("true", "false", "true", "false")),
+            ("tree's run failed without passing PR head", "push", merged(passed=False, run=False), "false", "false", TREE, (), ("true", "false", "false", "false")),
+            ("no tree", "push", merged(), "false", "false", "", (), ("true", "false", "false", "false")),
+            ("direct push", "push", {f"repos/o/r/commits/{SHA}/pulls": ""}, "false", "false", TREE, (), ("true", "false", "false", "false")),
+            ("direct push changing go.mod", "push", {f"repos/o/r/commits/{SHA}/pulls": ""}, "false", "true", TREE, (), ("true", "false", "true", "false")),
+            ("pull request lookup fails", "push", {f"repos/o/r/commits/{SHA}/pulls": None}, "false", "false", TREE, (), ("true", "false", "false", "false")),
+            ("run lookup fails on untested tree", "push", {**merged(tested=False), f"repos/o/r/actions/workflows/ci.yml/runs?head_sha={HEAD}": None}, "false", "false", TREE, (), ("true", "false", "false", "false")),
+            ("run lookup fails on tested tree", "push", {**merged(), f"repos/o/r/actions/workflows/ci.yml/runs?head_sha={HEAD}": None}, "false", "false", TREE, (), ("false", "false", "false", "false")),
+            ("artifact lookup fails", "push", {**merged(), f"repos/o/r/actions/artifacts?name=ci-tree-{TREE}": None}, "false", "false", TREE, (), ("true", "false", "false", "false")),
+            ("tested run lookup fails", "push", {**merged(), f"repos/o/r/actions/runs/{TESTED}": None}, "false", "false", TREE, (), ("true", "false", "false", "false")),
         ]:
             with self.subTest(name):
                 got = self.plan(event, answers, full_ci, deps, tree, changed)
-                self.assertEqual((got["core"], got["contracts"], got["vuln"]), want)
+                self.assertEqual((got["core"], got["contracts"], got["vuln"], got["compile"]), want)
 
 
 class CITreeTest(unittest.TestCase):

@@ -60,6 +60,7 @@ jobs:
       pull-requests: read
     outputs:
       core: ${{ steps.plan.outputs.core }}
+      compile: ${{ steps.plan.outputs.compile }}
       contracts: ${{ steps.plan.outputs.contracts }}
       vuln: ${{ steps.plan.outputs.vuln }}
       macos: ${{ steps.macos.outputs.macos }}
@@ -246,6 +247,22 @@ jobs:
           name: headlabel-caller
           path: ${{ runner.temp }}/headlabel-caller.log
           retention-days: 3
+
+  compile:
+    needs: plan
+    if: needs.plan.outputs.compile == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.commit || github.sha }}
+      - uses: ./.github/actions/go
+      - uses: ./.github/actions/wasm
+      - name: Build
+        run: go build ./...
+      - name: Vet
+        run: go vet ./...
 
   testbin:
     needs: plan
