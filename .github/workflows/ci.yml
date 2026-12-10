@@ -20,7 +20,7 @@ on:
     types: [opened, synchronize, reopened, closed]
     paths-ignore: [AGENTS.md, CLAUDE.md, README.md, CHANGELOG.md, STYLEGUIDE.md, LICENSE, 'docs/**', '.claude/fragments/**']
   schedule:
-    - cron: "17 9 * * 1"
+    - cron: "17 9 * * *"
   workflow_dispatch:
     inputs:
       commit:
@@ -64,6 +64,7 @@ jobs:
       contracts: ${{ steps.plan.outputs.contracts }}
       vuln: ${{ steps.plan.outputs.vuln }}
       macos: ${{ steps.macos.outputs.macos }}
+      tree: ${{ steps.plan.outputs.tree }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -91,7 +92,7 @@ jobs:
           ASKED: ${{ inputs.macos || contains(github.event.pull_request.labels.*.name, 'macos') }}
         run: |
           macos="$ASKED"
-          if [ "$macos" != true ] && [ "$GITHUB_EVENT_NAME" = schedule ] && [ "$((10#$(date -u +%d)))" -le 7 ]; then
+          if [ "$macos" != true ] && [ "$GITHUB_EVENT_NAME" = schedule ] && [ "$((10#$(date -u +%d)))" -le 7 ] && [ "$(date -u +%u)" = 1 ]; then
             macos=true
           fi
           echo "macos=$macos" >>"$GITHUB_OUTPUT"
@@ -158,6 +159,18 @@ jobs:
           CCX_RETIRED_CENSUS_STRACE: fixed
           CCX_RETIRED_CENSUS_STRACE_OUTPUT: ${{ runner.temp }}/contracts/coholder-path-cost/retired
         run: go test -count=1 -v -run '^Test(CoHoldersRetired.*|RetiredHoldingsRetainsUnrelatedBranches|ParseRetiredCensusCall)$' ./internal/vcs
+      - name: Record proven contracts tree
+        if: runner.os == 'Linux' && needs.plan.outputs.tree != ''
+        env:
+          SHA: ${{ inputs.commit || github.sha }}
+        run: echo "$SHA" >"$RUNNER_TEMP/ci-contracts"
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Linux' && needs.plan.outputs.tree != ''
+        with:
+          name: ci-contracts-${{ needs.plan.outputs.tree }}
+          path: ${{ runner.temp }}/ci-contracts
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
@@ -459,7 +472,7 @@ jobs:
     needs: plan
     if: needs.plan.outputs.vuln == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
         with:

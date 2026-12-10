@@ -93,7 +93,7 @@ class NativeReleaseGateTest(unittest.TestCase):
     def test_weekly_schedule_and_one_full_suite_per_merge(self):
         # YAML 1.1 reads the bare `on:` key as true, which JSON spells "true".
         triggers = self.ci["true"]
-        self.assertEqual(triggers["schedule"], [{"cron": "17 9 * * 1"}])
+        self.assertEqual(triggers["schedule"], [{"cron": "17 9 * * *"}])
         jobs = self.ci["jobs"]
         for name, job in jobs.items():
             self.assertIn("timeout-minutes", job, name)

@@ -61,6 +61,35 @@ pull_request)
 	emit true "$contracts" "$deps" false "a pull request runs core, contracts on full-ci or contract paths, and govulncheck when it changes go.mod or go.sum"
 	exit 0
 	;;
+schedule)
+	weekday="${WEEKDAY:-$(date -u +%u)}"
+	if [ "$weekday" = 1 ]; then
+		emit true true true false "Monday schedule runs the full weekly suite"
+		exit 0
+	fi
+	core=true
+	core_why="no passing run tested tree ${tree:-unknown}"
+	rc=0
+	artifact_proven "ci-tree-$tree" || rc=$?
+	if [ "$rc" -eq 0 ]; then
+		core=false
+		core_why="run $PROVEN_RUN passed tree $tree"
+	elif [ "$rc" -eq 2 ]; then
+		core_why="could not verify tree ${tree:-unknown}"
+	fi
+	contracts=true
+	contracts_why="no passing run ran contracts on tree ${tree:-unknown}"
+	rc=0
+	artifact_proven "ci-contracts-$tree" || rc=$?
+	if [ "$rc" -eq 0 ]; then
+		contracts=false
+		contracts_why="run $PROVEN_RUN ran contracts on tree $tree"
+	elif [ "$rc" -eq 2 ]; then
+		contracts_why="could not verify contracts on tree ${tree:-unknown}"
+	fi
+	emit "$core" "$contracts" true false "daily schedule: $core_why; $contracts_why"
+	exit 0
+	;;
 push) ;;
 *)
 	emit true true true false "a $EVENT run validates everything"
