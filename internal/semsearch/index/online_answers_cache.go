@@ -24,28 +24,36 @@ type OnlineAnswerCache struct {
 
 type cachedOnlineSnapshot struct {
 	dataVersion int64
+	rev         int64
 	dims        int
-	allowed     map[string]storedOnlineDoc
+	filter      *snapshotFilter
 	cids        map[int64]int
 	index       *OnlineAnswerIndex
+}
+
+type feedSyncPlan struct {
+	toEmbed     []AnswerChange
+	metaUpdates []AnswerChange
+	rekeys      []rekeyOnlineDoc
+	toDelete    []string
+	filter      *snapshotFilter
 }
 
 type cachedOnlineStore struct {
 	path      string
 	onRebuild func(path string)
 
-	gate          chan struct{}
-	closed        bool
-	writer        *onlineAnswerStore
-	readerDB      *sql.DB
-	readerConn    *sql.Conn
-	fileInfo      os.FileInfo
-	storedVersion int64
-	storedDocs    map[string]storedOnlineDoc
-	snap          *cachedOnlineSnapshot
+	gate       chan struct{}
+	closed     bool
+	writer     *onlineAnswerStore
+	readerDB   *sql.DB
+	readerConn *sql.Conn
+	fileInfo   os.FileInfo
+	snap       *cachedOnlineSnapshot
 
 	rebuilds        atomic.Int64
 	postingsQueries atomic.Int64
+	fullDocDiffs    atomic.Int64
 }
 
 // NewOnlineAnswerCache creates an empty process-scoped online answer snapshot cache.
@@ -71,30 +79,30 @@ func (c *OnlineAnswerCache) Close() error {
 	return errors.Join(errs...)
 }
 
-// SyncCapped updates the cached store in place when the delta is within maxInlineDelta (or always when negative).
-func (c *OnlineAnswerCache) SyncCapped(ctx context.Context, emb Embedder, corpus OwnedAnswerCorpus, root string, chunker Chunker, model string, maxInlineDelta int) error {
+// SyncCapped updates the cached store in place when embeds stay within maxInlineDelta (or always when negative).
+func (c *OnlineAnswerCache) SyncCapped(ctx context.Context, emb Embedder, feed OnlineAnswerFeed, root string, chunker Chunker, model string, maxInlineDelta int) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	path := onlineAnswerPath(root, corpus.Filter, model, chunker, emb.Dims())
+	path := onlineAnswerPath(root, feed.Filter, model, chunker, emb.Dims())
 	s, err := c.storeFor(path)
 	if err != nil {
 		return err
 	}
-	return s.syncCapped(ctx, emb, corpus, chunker, maxInlineDelta)
+	return s.syncCapped(ctx, emb, feed, chunker, maxInlineDelta)
 }
 
-// Load syncs when the delta is within maxInlineDelta (or always when negative), then returns a cached or freshly built snapshot for query.
-func (c *OnlineAnswerCache) Load(ctx context.Context, emb Embedder, corpus OwnedAnswerCorpus, root string, chunker Chunker, model, query string, maxInlineDelta int) (*OnlineAnswerIndex, error) {
+// Load syncs from feed when embeds stay within maxInlineDelta (or always when negative), then returns a cached or freshly built snapshot for query.
+func (c *OnlineAnswerCache) Load(ctx context.Context, emb Embedder, feed OnlineAnswerFeed, root string, chunker Chunker, model, query string, maxInlineDelta int) (*OnlineAnswerIndex, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	path := onlineAnswerPath(root, corpus.Filter, model, chunker, emb.Dims())
+	path := onlineAnswerPath(root, feed.Filter, model, chunker, emb.Dims())
 	s, err := c.storeFor(path)
 	if err != nil {
 		return nil, err
 	}
-	return s.load(ctx, emb, corpus, chunker, query, maxInlineDelta)
+	return s.load(ctx, emb, feed, chunker, query, maxInlineDelta)
 }
 
 func (c *OnlineAnswerCache) storeFor(path string) (*cachedOnlineStore, error) {
@@ -150,8 +158,6 @@ func (s *cachedOnlineStore) closeHandlesLocked() error {
 		s.writer = nil
 	}
 	s.fileInfo = nil
-	s.storedDocs = nil
-	s.storedVersion = 0
 	s.snap = nil
 	return errors.Join(errs...)
 }
@@ -163,16 +169,14 @@ func (s *cachedOnlineStore) dropIfReplacedLocked() error {
 	info, err := s.statPath()
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			_ = s.closeHandlesLocked()
-			return nil
+			return s.closeHandlesLocked()
 		}
 		return err
 	}
 	if s.fileInfo != nil && os.SameFile(s.fileInfo, info) {
 		return nil
 	}
-	_ = s.closeHandlesLocked()
-	return nil
+	return s.closeHandlesLocked()
 }
 
 func (s *cachedOnlineStore) close() error {
@@ -187,8 +191,6 @@ func (s *cachedOnlineStore) resetReader() {
 		_ = s.readerConn.Close()
 		s.readerConn = nil
 	}
-	s.storedDocs = nil
-	s.storedVersion = 0
 	s.snap = nil
 }
 
@@ -203,8 +205,7 @@ func (s *cachedOnlineStore) ensureHandles(ctx context.Context) error {
 		}
 		info, err := s.statPath()
 		if err != nil {
-			_ = w.close()
-			return err
+			return errors.Join(err, w.close())
 		}
 		s.writer = w
 		s.fileInfo = info
@@ -230,281 +231,492 @@ func (s *cachedOnlineStore) ensureHandles(ctx context.Context) error {
 			return err
 		}
 		s.readerConn = conn
-		s.storedDocs = nil
-		s.storedVersion = 0
 		s.snap = nil
 	}
 	return nil
 }
 
-func (s *cachedOnlineStore) syncCapped(ctx context.Context, emb Embedder, corpus OwnedAnswerCorpus, chunker Chunker, maxInlineDelta int) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-
-	if err := s.lock(ctx); err != nil {
-		return err
-	}
-	if s.closed {
-		s.unlock()
-		return sql.ErrConnDone
-	}
-	if err := s.dropIfReplacedLocked(); err != nil {
-		s.unlock()
-		return err
-	}
-	if s.writer == nil {
-		_, statErr := s.statPath()
-		if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
-			s.unlock()
-			return statErr
-		}
-		if errors.Is(statErr, os.ErrNotExist) {
-			s.unlock()
-			if len(corpus.Documents) == 0 {
-				return nil
-			}
-			if maxInlineDelta >= 0 && len(corpus.Documents) > maxInlineDelta {
-				return nil
-			}
-			toUpsert, _ := diffOnlineDocs(corpus.Documents, nil)
-			prepared, err := prepareOnlineAnswers(ctx, emb, corpus.Source, toUpsert, chunker)
-			if err != nil {
-				return err
-			}
-			if err := s.lock(ctx); err != nil {
-				return err
-			}
-			defer s.unlock()
-			if err := s.dropIfReplacedLocked(); err != nil {
-				return err
-			}
-			if err := s.ensureHandles(ctx); err != nil {
-				return err
-			}
-			return s.writer.applyDelta(ctx, prepared, nil)
-		}
-	}
-
-	if err := s.ensureHandles(ctx); err != nil {
-		s.unlock()
-		return err
-	}
-	toUpsert, toDelete, err := s.checkSyncLocked(ctx, corpus.Documents, maxInlineDelta)
-	s.unlock()
-	if err != nil || (len(toUpsert) == 0 && len(toDelete) == 0) {
-		return err
-	}
-
-	prepared, err := prepareOnlineAnswers(ctx, emb, corpus.Source, toUpsert, chunker)
-	if err != nil {
-		return err
-	}
-
-	if err := s.lock(ctx); err != nil {
-		return err
-	}
-	defer s.unlock()
-	if err := s.dropIfReplacedLocked(); err != nil {
-		return err
-	}
-	if err := s.ensureHandles(ctx); err != nil {
-		return err
-	}
-	return s.writer.applyDelta(ctx, prepared, toDelete)
+func (s *cachedOnlineStore) syncCapped(ctx context.Context, emb Embedder, feed OnlineAnswerFeed, chunker Chunker, maxInlineDelta int) error {
+	_, err := s.syncAndLoad(ctx, emb, feed, chunker, "", maxInlineDelta, false)
+	return err
 }
 
-func (s *cachedOnlineStore) load(ctx context.Context, emb Embedder, corpus OwnedAnswerCorpus, chunker Chunker, query string, maxInlineDelta int) (*OnlineAnswerIndex, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
+func (s *cachedOnlineStore) load(ctx context.Context, emb Embedder, feed OnlineAnswerFeed, chunker Chunker, query string, maxInlineDelta int) (*OnlineAnswerIndex, error) {
+	return s.syncAndLoad(ctx, emb, feed, chunker, query, maxInlineDelta, true)
+}
+
+func (s *cachedOnlineStore) syncAndLoad(ctx context.Context, emb Embedder, feed OnlineAnswerFeed, chunker Chunker, query string, maxInlineDelta int, wantSnapshot bool) (*OnlineAnswerIndex, error) {
 	dims := emb.Dims()
-	allowed := allowedOnlineDocs(corpus.Documents)
+	coldReset := feed.ColdReset
+	const maxAttempts = 4
 
-	if err := s.lock(ctx); err != nil {
-		return nil, err
+	for attempt := range maxAttempts {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		lastAttempt := attempt+1 == maxAttempts
+
+		exists, observed, err := s.observeState(ctx)
+		if err != nil {
+			return nil, err
+		}
+
+		var (
+			changes []AnswerChange
+			next    AnswerFeedCursor
+			reset   bool
+		)
+		if !exists && coldReset != nil {
+			changes, next, reset = coldReset.Changes, coldReset.Next, true
+			coldReset = nil
+		} else {
+			if exists {
+				coldReset = nil
+			}
+			changes, next, reset, err = feed.Source.AnswerChanges(ctx, observed.cursor)
+			if err != nil {
+				return nil, err
+			}
+		}
+
+		if !exists {
+			members := filterMemberChanges(changes)
+			if len(members) == 0 || (maxInlineDelta >= 0 && len(members) > maxInlineDelta) {
+				if !wantSnapshot {
+					return nil, nil
+				}
+				return &OnlineAnswerIndex{}, nil
+			}
+			prepared, err := prepareFeedAnswers(ctx, emb, members, chunker)
+			if err != nil {
+				return nil, err
+			}
+			idx, retry, err := s.applyColdAndSnapshot(ctx, next, prepared, query, dims, wantSnapshot)
+			if err != nil {
+				return nil, err
+			}
+			if retry {
+				coldReset = nil
+				continue
+			}
+			return idx, nil
+		}
+
+		if !reset && len(changes) == 0 {
+			idx, retry, err := s.finishCaughtUp(ctx, observed, next, query, dims, wantSnapshot)
+			if err != nil {
+				return nil, err
+			}
+			if retry {
+				continue
+			}
+			return idx, nil
+		}
+
+		plan, idx, retry, err := s.planChanges(ctx, observed, changes, next, reset, query, dims, maxInlineDelta, wantSnapshot, lastAttempt)
+		if err != nil {
+			return nil, err
+		}
+		if retry {
+			continue
+		}
+		if plan == nil {
+			return idx, nil
+		}
+
+		prepared, err := prepareFeedAnswers(ctx, emb, plan.toEmbed, chunker)
+		if err != nil {
+			return nil, err
+		}
+		idx, retry, err = s.applyPlanAndSnapshot(ctx, observed.rev, next, plan, prepared, query, dims, wantSnapshot, lastAttempt)
+		if err != nil {
+			return nil, err
+		}
+		if retry {
+			continue
+		}
+		return idx, nil
 	}
+	return nil, errStoreRevCASLost
+}
+
+func (s *cachedOnlineStore) observeState(ctx context.Context) (bool, onlineStoreState, error) {
+	if err := s.lock(ctx); err != nil {
+		return false, onlineStoreState{}, err
+	}
+	defer s.unlock()
 	if s.closed {
-		s.unlock()
-		return nil, sql.ErrConnDone
+		return false, onlineStoreState{}, sql.ErrConnDone
 	}
 	if err := s.dropIfReplacedLocked(); err != nil {
-		s.unlock()
-		return nil, err
+		return false, onlineStoreState{}, err
 	}
 	if s.writer == nil {
 		_, statErr := s.statPath()
 		if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
-			s.unlock()
-			return nil, statErr
+			return false, onlineStoreState{}, statErr
 		}
 		if errors.Is(statErr, os.ErrNotExist) {
-			s.unlock()
-			if len(corpus.Documents) == 0 {
-				return &OnlineAnswerIndex{}, nil
-			}
-			if maxInlineDelta >= 0 && len(corpus.Documents) > maxInlineDelta {
-				return &OnlineAnswerIndex{}, nil
-			}
-			toUpsert, _ := diffOnlineDocs(corpus.Documents, nil)
-			prepared, err := prepareOnlineAnswers(ctx, emb, corpus.Source, toUpsert, chunker)
-			if err != nil {
-				return nil, err
-			}
-			if err := s.lock(ctx); err != nil {
-				return nil, err
-			}
-			defer s.unlock()
-			if err := s.dropIfReplacedLocked(); err != nil {
-				return nil, err
-			}
-			if err := s.ensureHandles(ctx); err != nil {
-				return nil, err
-			}
-			if err := s.writer.applyDelta(ctx, prepared, nil); err != nil {
-				return nil, err
-			}
-			return s.snapshotLocked(ctx, query, dims, allowed)
+			return false, onlineStoreState{}, nil
 		}
 	}
-
 	if err := s.ensureHandles(ctx); err != nil {
-		s.unlock()
-		return nil, err
+		return false, onlineStoreState{}, err
 	}
-	idx, toUpsert, toDelete, err := s.checkSyncOrSnapshotLocked(ctx, corpus.Documents, query, dims, allowed, maxInlineDelta)
-	s.unlock()
-	if err != nil || idx != nil {
-		return idx, err
-	}
-
-	prepared, err := prepareOnlineAnswers(ctx, emb, corpus.Source, toUpsert, chunker)
+	state, err := s.readStateLocked(ctx)
 	if err != nil {
-		return nil, err
+		return false, onlineStoreState{}, err
 	}
+	return true, state, nil
+}
 
+func (s *cachedOnlineStore) applyColdAndSnapshot(ctx context.Context, next AnswerFeedCursor, prepared []preparedOnlineDoc, query string, dims int, wantSnapshot bool) (*OnlineAnswerIndex, bool, error) {
 	if err := s.lock(ctx); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer s.unlock()
+	if s.closed {
+		return nil, false, sql.ErrConnDone
+	}
 	if err := s.dropIfReplacedLocked(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err := s.ensureHandles(ctx); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	if err := s.writer.applyDelta(ctx, prepared, toDelete); err != nil {
-		return nil, err
+	newRev, err := s.writer.applyFeedUpdate(ctx, 0, next, nil, nil, prepared, nil)
+	if errors.Is(err, errStoreRevCASLost) {
+		return nil, true, nil
 	}
-	return s.snapshotLocked(ctx, query, dims, allowed)
+	if err != nil {
+		return nil, false, err
+	}
+	if !wantSnapshot {
+		return nil, false, nil
+	}
+	return s.verifiedSnapshotLocked(ctx, newRev, query, dims, nil, false)
 }
 
-func (s *cachedOnlineStore) checkSyncLocked(ctx context.Context, docs []OwnedAnswerDocument, maxInlineDelta int) ([]upsertOnlineDoc, []deleteOnlineDoc, error) {
-	reset := false
+func (s *cachedOnlineStore) finishCaughtUp(ctx context.Context, observed onlineStoreState, next AnswerFeedCursor, query string, dims int, wantSnapshot bool) (*OnlineAnswerIndex, bool, error) {
+	if err := s.lock(ctx); err != nil {
+		return nil, false, err
+	}
+	defer s.unlock()
+	if s.closed {
+		return nil, false, sql.ErrConnDone
+	}
+	if err := s.dropIfReplacedLocked(); err != nil {
+		return nil, false, err
+	}
+	if s.writer == nil {
+		return nil, true, nil
+	}
+	if err := s.ensureHandles(ctx); err != nil {
+		return nil, false, err
+	}
+	syncedRev := observed.rev
+	cursorUnchanged := (observed.hasCursor && observed.cursor == next) || (!observed.hasCursor && next.Epoch == "")
+	if !cursorUnchanged {
+		newRev, err := s.writer.applyFeedUpdate(ctx, observed.rev, next, nil, nil, nil, nil)
+		if errors.Is(err, errStoreRevCASLost) {
+			return nil, true, nil
+		}
+		if err != nil {
+			return nil, false, err
+		}
+		syncedRev = newRev
+	}
+	if !wantSnapshot {
+		return nil, false, nil
+	}
+	return s.verifiedSnapshotLocked(ctx, syncedRev, query, dims, nil, false)
+}
+
+func (s *cachedOnlineStore) planChanges(
+	ctx context.Context,
+	observed onlineStoreState,
+	changes []AnswerChange,
+	next AnswerFeedCursor,
+	reset bool,
+	query string,
+	dims int,
+	maxInlineDelta int,
+	wantSnapshot bool,
+	lastAttempt bool,
+) (plan *feedSyncPlan, idx *OnlineAnswerIndex, retry bool, err error) {
+	if err := s.lock(ctx); err != nil {
+		return nil, nil, false, err
+	}
+	defer s.unlock()
+	if s.closed {
+		return nil, nil, false, sql.ErrConnDone
+	}
+	if err := s.dropIfReplacedLocked(); err != nil {
+		return nil, nil, false, err
+	}
+	if s.writer == nil {
+		return nil, nil, true, nil
+	}
+	if err := s.ensureHandles(ctx); err != nil {
+		return nil, nil, false, err
+	}
+
+	resetReader := false
 	defer func() {
-		if reset {
+		if resetReader {
 			s.resetReader()
 		}
 	}()
 	tx, err := s.readerConn.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		reset = true
-		return nil, nil, err
+		resetReader = true
+		return nil, nil, false, err
 	}
-	defer func() { _ = tx.Rollback() }()
-
-	if _, err := s.refreshStoredDocsLocked(ctx, tx); err != nil {
-		reset = true
-		return nil, nil, err
-	}
-
-	toUpsert, toDelete := diffOnlineDocs(docs, s.storedDocs)
-	delta := len(toUpsert) + len(toDelete)
-	if delta == 0 || (maxInlineDelta >= 0 && delta > maxInlineDelta) {
-		return nil, nil, nil
-	}
-	return toUpsert, toDelete, nil
-}
-
-func (s *cachedOnlineStore) checkSyncOrSnapshotLocked(ctx context.Context, docs []OwnedAnswerDocument, query string, dims int, allowed map[string]storedOnlineDoc, maxInlineDelta int) (*OnlineAnswerIndex, []upsertOnlineDoc, []deleteOnlineDoc, error) {
-	reset := false
 	defer func() {
-		if reset {
-			s.resetReader()
+		if rbErr := rollbackReadTx(tx); rbErr != nil {
+			resetReader = true
+			plan = nil
+			idx = nil
+			retry = false
+			err = errors.Join(err, rbErr)
 		}
 	}()
-	tx, err := s.readerConn.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		reset = true
-		return nil, nil, nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
 
-	ver, err := s.refreshStoredDocsLocked(ctx, tx)
+	txState, ver, err := readOnlineStoreStateWithVersion(ctx, tx)
 	if err != nil {
-		reset = true
-		return nil, nil, nil, err
+		resetReader = true
+		return nil, nil, false, err
 	}
-
-	toUpsert, toDelete := diffOnlineDocs(docs, s.storedDocs)
-	delta := len(toUpsert) + len(toDelete)
-	if delta > 0 && (maxInlineDelta < 0 || delta <= maxInlineDelta) {
-		return nil, toUpsert, toDelete, nil
-	}
-	idx, err := s.snapshotInTxLocked(ctx, tx, ver, query, dims, allowed)
-	if err != nil {
-		reset = true
-		return nil, nil, nil, err
-	}
-	return idx, nil, nil, nil
-}
-
-func (s *cachedOnlineStore) snapshotLocked(ctx context.Context, query string, dims int, allowed map[string]storedOnlineDoc) (*OnlineAnswerIndex, error) {
-	reset := false
-	defer func() {
-		if reset {
-			s.resetReader()
+	if txState.rev != observed.rev {
+		if !lastAttempt {
+			return nil, nil, true, nil
 		}
-	}()
-	tx, err := s.readerConn.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		reset = true
-		return nil, err
+		if !reset {
+			return nil, nil, false, errStoreRevCASLost
+		}
 	}
-	defer func() { _ = tx.Rollback() }()
 
-	ver, err := s.refreshStoredDocsLocked(ctx, tx)
-	if err != nil {
-		reset = true
-		return nil, err
-	}
-	idx, err := s.snapshotInTxLocked(ctx, tx, ver, query, dims, allowed)
-	if err != nil {
-		reset = true
-		return nil, err
-	}
-	return idx, nil
-}
-
-func (s *cachedOnlineStore) refreshStoredDocsLocked(ctx context.Context, tx *sql.Tx) (int64, error) {
-	var ver int64
-	if err := tx.QueryRowContext(ctx, `PRAGMA data_version`).Scan(&ver); err != nil {
-		return 0, err
-	}
-	if s.storedDocs == nil || s.storedVersion != ver {
+	var p feedSyncPlan
+	if reset {
+		s.fullDocDiffs.Add(1)
 		stored, err := readOnlineDocsTx(ctx, tx)
 		if err != nil {
-			return 0, err
+			resetReader = true
+			return nil, nil, false, err
 		}
-		s.storedDocs = stored
-		s.storedVersion = ver
+		p.toEmbed, p.metaUpdates, p.rekeys, p.toDelete, p.filter = diffResetChanges(changes, stored)
+	} else {
+		deduped := dedupeChanges(changes)
+		ids := make([]string, len(deduped))
+		for i, c := range deduped {
+			ids[i] = c.ID
+		}
+		existing, err := readOnlineDocsByIDsTx(ctx, tx, ids)
+		if err != nil {
+			resetReader = true
+			return nil, nil, false, err
+		}
+		p.toEmbed, p.metaUpdates, p.toDelete, p.filter = diffDeltaChanges(deduped, existing)
 	}
-	return ver, nil
+
+	if txState.rev != observed.rev {
+		if !wantSnapshot {
+			return nil, nil, false, nil
+		}
+		idx, err = s.snapshotInTxLocked(ctx, tx, ver, txState.rev, query, dims, p.filter)
+		if err != nil {
+			resetReader = true
+			return nil, nil, false, err
+		}
+		return nil, idx, false, nil
+	}
+
+	if maxInlineDelta >= 0 && len(p.toEmbed) > maxInlineDelta {
+		if !wantSnapshot {
+			return nil, nil, false, nil
+		}
+		idx, err = s.snapshotInTxLocked(ctx, tx, ver, txState.rev, query, dims, p.filter)
+		if err != nil {
+			resetReader = true
+			return nil, nil, false, err
+		}
+		return nil, idx, false, nil
+	}
+
+	if len(p.toEmbed) == 0 && len(p.metaUpdates) == 0 && len(p.rekeys) == 0 && len(p.toDelete) == 0 {
+		cursorUnchanged := (observed.hasCursor && observed.cursor == next) || (!observed.hasCursor && next.Epoch == "")
+		if cursorUnchanged {
+			if !wantSnapshot {
+				return nil, nil, false, nil
+			}
+			idx, err = s.snapshotInTxLocked(ctx, tx, ver, txState.rev, query, dims, nil)
+			if err != nil {
+				resetReader = true
+				return nil, nil, false, err
+			}
+			return nil, idx, false, nil
+		}
+	}
+
+	return &p, nil, false, nil
 }
 
-func (s *cachedOnlineStore) snapshotInTxLocked(ctx context.Context, tx *sql.Tx, ver int64, query string, dims int, allowed map[string]storedOnlineDoc) (*OnlineAnswerIndex, error) {
+func (s *cachedOnlineStore) applyPlanAndSnapshot(
+	ctx context.Context,
+	observedRev int64,
+	next AnswerFeedCursor,
+	plan *feedSyncPlan,
+	prepared []preparedOnlineDoc,
+	query string,
+	dims int,
+	wantSnapshot bool,
+	lastAttempt bool,
+) (*OnlineAnswerIndex, bool, error) {
+	if err := s.lock(ctx); err != nil {
+		return nil, false, err
+	}
+	defer s.unlock()
+	if s.closed {
+		return nil, false, sql.ErrConnDone
+	}
+	if err := s.dropIfReplacedLocked(); err != nil {
+		return nil, false, err
+	}
+	if s.writer == nil {
+		return nil, true, nil
+	}
+	if err := s.ensureHandles(ctx); err != nil {
+		return nil, false, err
+	}
+	newRev, err := s.writer.applyFeedUpdate(ctx, observedRev, next, plan.toDelete, plan.rekeys, prepared, plan.metaUpdates)
+	if errors.Is(err, errStoreRevCASLost) {
+		if !lastAttempt {
+			return nil, true, nil
+		}
+		if !wantSnapshot {
+			return nil, false, nil
+		}
+		if plan.filter != nil && plan.filter.reset && len(plan.rekeys) == 0 {
+			idx, _, snapErr := s.verifiedSnapshotLocked(ctx, observedRev, query, dims, plan.filter, true)
+			return idx, false, snapErr
+		}
+		return nil, false, errStoreRevCASLost
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if !wantSnapshot {
+		return nil, false, nil
+	}
+	idx, retry, err := s.verifiedSnapshotLocked(ctx, newRev, query, dims, nil, false)
+	if retry && lastAttempt && plan.filter != nil && plan.filter.reset && len(plan.rekeys) == 0 {
+		idx, _, snapErr := s.verifiedSnapshotLocked(ctx, newRev, query, dims, plan.filter, true)
+		return idx, false, snapErr
+	}
+	return idx, retry, err
+}
+
+func (s *cachedOnlineStore) readStateLocked(ctx context.Context) (state onlineStoreState, err error) {
+	resetReader := false
+	defer func() {
+		if resetReader {
+			s.resetReader()
+		}
+	}()
+	tx, err := s.readerConn.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		resetReader = true
+		return onlineStoreState{}, err
+	}
+	defer func() {
+		if rbErr := rollbackReadTx(tx); rbErr != nil {
+			resetReader = true
+			state = onlineStoreState{}
+			err = errors.Join(err, rbErr)
+		}
+	}()
+	state, err = readOnlineStoreState(ctx, tx)
+	if err != nil {
+		resetReader = true
+		return onlineStoreState{}, err
+	}
+	return state, nil
+}
+
+func readOnlineStoreStateWithVersion(ctx context.Context, tx *sql.Tx) (onlineStoreState, int64, error) {
+	state, err := readOnlineStoreState(ctx, tx)
+	if err != nil {
+		return onlineStoreState{}, 0, err
+	}
+	var ver int64
+	if err := tx.QueryRowContext(ctx, `PRAGMA data_version`).Scan(&ver); err != nil {
+		return onlineStoreState{}, 0, err
+	}
+	return state, ver, nil
+}
+
+func (s *cachedOnlineStore) verifiedSnapshotLocked(
+	ctx context.Context,
+	expectedRev int64,
+	query string,
+	dims int,
+	filter *snapshotFilter,
+	allowRevMismatch bool,
+) (idx *OnlineAnswerIndex, retry bool, err error) {
+	resetReader := false
+	defer func() {
+		if resetReader {
+			s.resetReader()
+		}
+	}()
+	tx, err := s.readerConn.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		resetReader = true
+		return nil, false, err
+	}
+	defer func() {
+		if rbErr := rollbackReadTx(tx); rbErr != nil {
+			resetReader = true
+			idx = nil
+			retry = false
+			err = errors.Join(err, rbErr)
+		}
+	}()
+	txState, ver, err := readOnlineStoreStateWithVersion(ctx, tx)
+	if err != nil {
+		resetReader = true
+		return nil, false, err
+	}
+	if txState.rev != expectedRev && !allowRevMismatch {
+		return nil, true, nil
+	}
+	idx, err = s.snapshotInTxLocked(ctx, tx, ver, txState.rev, query, dims, filter)
+	if err != nil {
+		resetReader = true
+		return nil, false, err
+	}
+	return idx, false, nil
+}
+
+func snapshotFiltersEqual(a, b *snapshotFilter) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil {
+		return !b.reset && len(b.exclude) == 0 && len(b.overlay) == 0
+	}
+	if b == nil {
+		return !a.reset && len(a.exclude) == 0 && len(a.overlay) == 0
+	}
+	return a.reset == b.reset &&
+		maps.Equal(a.exclude, b.exclude) &&
+		maps.Equal(a.allow, b.allow) &&
+		maps.Equal(a.overlay, b.overlay)
+}
+
+func (s *cachedOnlineStore) snapshotInTxLocked(ctx context.Context, tx *sql.Tx, ver, rev int64, query string, dims int, filter *snapshotFilter) (*OnlineAnswerIndex, error) {
 	terms := bm25QueryTerms(query)
-	if s.snap != nil && s.snap.dataVersion == ver && s.snap.dims == dims && maps.Equal(s.snap.allowed, allowed) {
+	if s.snap != nil && s.snap.dataVersion == ver && s.snap.rev == rev && s.snap.dims == dims && snapshotFiltersEqual(s.snap.filter, filter) {
 		if len(s.snap.index.chunks) == 0 {
 			return s.snap.index, nil
 		}
@@ -527,7 +739,7 @@ func (s *cachedOnlineStore) snapshotInTxLocked(ctx context.Context, tx *sql.Tx, 
 	if s.onRebuild != nil {
 		s.onRebuild(s.path)
 	}
-	scanned, err := scanOnlineChunks(ctx, tx, dims, allowed)
+	scanned, err := scanOnlineChunks(ctx, tx, dims, filter)
 	if err != nil {
 		return nil, err
 	}
@@ -543,8 +755,9 @@ func (s *cachedOnlineStore) snapshotInTxLocked(ctx context.Context, tx *sql.Tx, 
 		idx := &OnlineAnswerIndex{postings: map[string][]rank.BM25Posting{}}
 		s.snap = &cachedOnlineSnapshot{
 			dataVersion: ver,
+			rev:         rev,
 			dims:        dims,
-			allowed:     allowed,
+			filter:      filter,
 			cids:        scanned.cids,
 			index:       idx,
 		}
@@ -567,12 +780,14 @@ func (s *cachedOnlineStore) snapshotInTxLocked(ctx context.Context, tx *sql.Tx, 
 		vectors:  scanned.vectors,
 		lengths:  scanned.lengths,
 		totalLen: scanned.totalTokens,
+		answers:  scanned.answers,
 		postings: postings,
 	}
 	s.snap = &cachedOnlineSnapshot{
 		dataVersion: ver,
+		rev:         rev,
 		dims:        dims,
-		allowed:     allowed,
+		filter:      filter,
 		cids:        scanned.cids,
 		index:       idx,
 	}

@@ -453,35 +453,31 @@ func (s *answerServer) searcher(noBuild bool) answerMatchSearcher {
 		if s.cfg.searchNoBld != nil {
 			return s.cfg.searchNoBld
 		}
-		return func(ctx context.Context, corpus index.OwnedAnswerCorpus, root, query string, excluded []string, k int) ([]string, error) {
-			if len(corpus.Documents) == 0 || len(corpus.Documents) > engine.MaxNoBuildSyncDelta {
-				has, err := index.HasOnlineAnswers(root)
-				if err != nil || !has {
-					return nil, err
-				}
+		return func(ctx context.Context, feed index.OnlineAnswerFeed, root, query string, excluded []string, k int) ([]index.OnlineAnswer, error) {
+			primed, skip, err := primeColdAnswerFeed(ctx, feed, root, engine.MaxNoBuildSyncDelta)
+			if err != nil || skip {
+				return nil, err
 			}
 			emb, err := s.embedder.get(ctx)
 			if err != nil {
 				return nil, err
 			}
-			return engine.MatchAnswersNoBuildCached(ctx, s.cache, emb, corpus, root, query, excluded, k)
+			return engine.MatchAnswersNoBuildCached(ctx, s.cache, emb, primed, root, query, excluded, k)
 		}
 	}
 	if s.cfg.search != nil {
 		return s.cfg.search
 	}
-	return func(ctx context.Context, corpus index.OwnedAnswerCorpus, root, query string, excluded []string, k int) ([]string, error) {
-		if len(corpus.Documents) == 0 {
-			has, err := index.HasOnlineAnswers(root)
-			if err != nil || !has {
-				return nil, err
-			}
+	return func(ctx context.Context, feed index.OnlineAnswerFeed, root, query string, excluded []string, k int) ([]index.OnlineAnswer, error) {
+		primed, skip, err := primeColdAnswerFeed(ctx, feed, root, -1)
+		if err != nil || skip {
+			return nil, err
 		}
 		emb, err := s.embedder.get(ctx)
 		if err != nil {
 			return nil, err
 		}
-		return engine.MatchAnswersCached(ctx, s.cache, emb, corpus, root, query, excluded, k)
+		return engine.MatchAnswersCached(ctx, s.cache, emb, primed, root, query, excluded, k)
 	}
 }
 
