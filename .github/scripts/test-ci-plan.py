@@ -15,6 +15,8 @@ TESTED = "4343"
 CONTRACTS_TESTED = "4444"
 TREE = "c" * 40
 
+# The fake gh answers each endpoint with what the real `gh api --jq` would
+# print, and fails an endpoint mapped to None.
 FAKE_GH = """#!/usr/bin/env python3
 import json, os, sys
 answers = json.loads(os.environ["FAKE_GH_ANSWERS"])

@@ -1,4 +1,34 @@
 #!/usr/bin/env bash
+# Decides which parts of CI a run owes, so the full suite runs once per merge.
+#
+#   core       every job a pull request runs on each push
+#   contracts  the env-gated contracts job, which a pull request runs when it
+#              touches the contract packages or carries the full-ci label
+#   vuln       govulncheck, which a pull request or push runs only when it
+#              changes go.mod or go.sum; the schedule and a dispatch always run it
+#   compile    build and vet alone, for a merge whose pull request head passed
+#              CI on a main other than the one it merged onto
+#
+# A pull request runs core, and contracts when it touches them or is labelled.
+# A push to main never runs contracts, and runs only what earlier passing CI
+# left unproven: nothing when a passing run already tested this tree (see
+# ci-tree.sh, and the ci-tree artifact the plan job records), compile when the
+# merged pull request's head passed but no run tested the merged tree, and core
+# otherwise. A pull request's run tests its refs/pull/N/merge commit, so a merge
+# that lands on the main that run tested, or with only release-sync commits
+# since, finds that run's tree. A push with no merged pull request behind it
+# runs core; an exact-commit dispatch runs everything. The schedule runs
+# everything on Mondays; on other days core unless a passing run tested HEAD's
+# tree, contracts unless a passing run recorded them for it (the ci-contracts
+# artifact), and govulncheck always. A lookup that fails also runs: a spare run
+# beats an unproven merge.
+#
+# Env: EVENT (github.event_name, or "commit" for an exact-commit run), SHA,
+# REPO, REPO_ID (github.repository_id), TREE (ci-tree.sh of SHA), DEPS ("true"
+# when the commit changes go.mod or go.sum against its first parent), FULL_CI
+# ("true" when the pull request carries the full-ci label), WEEKDAY (date -u +%u
+# by default), and GH_TOKEN for gh. Writes core=, contracts=, vuln= and compile=
+# to $GITHUB_OUTPUT.
 set -euo pipefail
 
 deps="${DEPS:-true}"
@@ -34,6 +64,9 @@ artifact_proven() {
 	if [ -z "$tree" ]; then
 		return 2
 	fi
+	# The newest few same-repo runs that recorded this artifact; any one that
+	# passed proves it. A fork's run could name an artifact anything, so it never
+	# counts.
 	if ! runs="$(gh api "repos/$REPO/actions/artifacts?name=$name&per_page=5" \
 		--jq "[.artifacts[] | select((.expired | not) and .workflow_run.head_repository_id == $REPO_ID) | .workflow_run.id] | unique | .[]")"; then
 		return 2

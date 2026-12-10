@@ -1,5 +1,21 @@
 name: CI
 
+# The full suite runs once per merge. A pull request runs the core jobs on every
+# push, and the contracts job when it touches the contract packages or carries
+# the full-ci label. The push to main then runs only what earlier passing CI did
+# not already prove for the merged tree: nothing when a passing run tested that
+# tree (a pull request's run tests its refs/pull/N/merge commit, and
+# release-sync commits don't count), build and vet when the pull request's head
+# passed but merged onto a main its CI never saw, and the core jobs for a direct
+# push or a head that never passed. The daily schedule runs core and contracts
+# on main's HEAD unless a passing run already proved its tree, and everything on
+# Mondays. govulncheck runs on the schedule, on a dispatch, and when a change
+# touches go.mod or go.sum. Docs-only changes skip CI. The plan job decides;
+# .github/scripts/ci-plan.sh holds the rules.
+#
+# macOS runs on the first Monday's schedule each month, on a dispatch that asks
+# for it, and on a pull request carrying the macos label (read on each push, so
+# label it, then push). Every other schedule runs Linux only.
 on:
   workflow_call:
     inputs:
@@ -34,8 +50,8 @@ on:
         default: false
 
 # A newer push to the same pull request or to main supersedes the run in
-# flight. The weekly schedule and an exact-commit dispatch get their own groups,
-# so a merge never cancels them.
+# flight, and a pull request's merge or close cancels its run. The schedule and
+# an exact-commit dispatch get their own groups, so a merge never cancels them.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ inputs.commit || github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ inputs.commit == '' && (github.event_name == 'pull_request' || github.event_name == 'push') }}
@@ -447,6 +463,8 @@ jobs:
       - name: Build
         if: (success() || failure()) && steps.wasm.outcome == 'success'
         run: go build ./...
+      # Windows is not shipped, but internal/semsearch/index keeps a Windows
+      # mapping seam; this keeps it compiling.
       - name: Cross-build the Windows semantic index
         if: (success() || failure()) && steps.wasm.outcome == 'success'
         env:
@@ -456,6 +474,8 @@ jobs:
         run: go build ./internal/semsearch/index
       - name: Resolve the pinned golangci-lint version
         id: golangci
+        # Single-sourced from mise.toml, the pin `task lint` resolves locally.
+        # A dropped pin fails here rather than floating back onto latest.
         if: (success() || failure()) && steps.wasm.outcome == 'success'
         run: |
           pin="$(sed -n 's/^golangci-lint = "\(.*\)"$/\1/p' mise.toml)"
