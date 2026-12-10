@@ -24,14 +24,14 @@ import (
 
 const onlineAnswerFormat = 1
 
-var errCursorCASLost = errors.New("online answer feed cursor changed concurrently")
+var errStoreRevCASLost = errors.New("online answer store revision changed concurrently")
 
 var onlineAnswerSchema = []string{
 	`CREATE TABLE IF NOT EXISTS docs(id TEXT PRIMARY KEY, path TEXT NOT NULL, digest TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '')`,
 	`CREATE TABLE IF NOT EXISTS chunks(cid INTEGER PRIMARY KEY, doc_id TEXT NOT NULL, ordinal INTEGER NOT NULL, start_line INTEGER NOT NULL, end_line INTEGER NOT NULL, ntok INTEGER NOT NULL, vec BLOB NOT NULL)`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS chunks_doc_ordinal ON chunks(doc_id, ordinal)`,
-	`CREATE TABLE IF NOT EXISTS corpus_stats(id INTEGER PRIMARY KEY CHECK (id = 1), chunk_count INTEGER NOT NULL, total_tokens INTEGER NOT NULL)`,
-	`INSERT OR IGNORE INTO corpus_stats(id, chunk_count, total_tokens) VALUES (1, 0, 0)`,
+	`CREATE TABLE IF NOT EXISTS corpus_stats(id INTEGER PRIMARY KEY CHECK (id = 1), chunk_count INTEGER NOT NULL, total_tokens INTEGER NOT NULL, rev INTEGER NOT NULL DEFAULT 0)`,
+	`INSERT OR IGNORE INTO corpus_stats(id, chunk_count, total_tokens, rev) VALUES (1, 0, 0, 0)`,
 	`CREATE TABLE IF NOT EXISTS feed_cursor(id INTEGER PRIMARY KEY CHECK (id = 1), epoch TEXT NOT NULL, seq INTEGER NOT NULL)`,
 	`CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(body, content='', contentless_delete=1, tokenize="unicode61 tokenchars '_'")`,
 	`CREATE VIRTUAL TABLE IF NOT EXISTS fts_vocab USING fts5vocab(fts, instance)`,
@@ -151,7 +151,14 @@ type sqlQuerier interface {
 type onlineSchemaState struct {
 	hasTitle       bool
 	hasBody        bool
+	hasRev         bool
 	hasCursorTable bool
+}
+
+type onlineStoreState struct {
+	rev       int64
+	cursor    AnswerFeedCursor
+	hasCursor bool
 }
 
 type storedOnlineDoc struct {
@@ -291,7 +298,7 @@ func SyncOnlineAnswers(ctx context.Context, emb Embedder, feed OnlineAnswerFeed,
 		return err
 	}
 	path := onlineAnswerPath(root, feed.Filter, model, chunker, emb.Dims())
-	store, _, _, err := openAndSyncOnlineAnswers(ctx, emb, feed, path, chunker, -1, true)
+	store, _, _, _, err := openAndSyncOnlineAnswers(ctx, emb, feed, path, chunker, -1, true)
 	if err != nil || store == nil {
 		return err
 	}
@@ -304,7 +311,7 @@ func SyncOnlineAnswersCapped(ctx context.Context, emb Embedder, feed OnlineAnswe
 		return err
 	}
 	path := onlineAnswerPath(root, feed.Filter, model, chunker, emb.Dims())
-	store, _, _, err := openAndSyncOnlineAnswers(ctx, emb, feed, path, chunker, maxInlineDelta, false)
+	store, _, _, _, err := openAndSyncOnlineAnswers(ctx, emb, feed, path, chunker, maxInlineDelta, false)
 	if err != nil || store == nil {
 		return err
 	}
@@ -312,57 +319,115 @@ func SyncOnlineAnswersCapped(ctx context.Context, emb Embedder, feed OnlineAnswe
 }
 
 // LoadOnlineAnswers syncs from the feed when embeds stay within maxInlineDelta (or always when negative), then loads a ranking snapshot for query.
-func LoadOnlineAnswers(ctx context.Context, emb Embedder, feed OnlineAnswerFeed, root string, chunker Chunker, model, query string, maxInlineDelta int) (idx *OnlineAnswerIndex, err error) {
+func LoadOnlineAnswers(ctx context.Context, emb Embedder, feed OnlineAnswerFeed, root string, chunker Chunker, model, query string, maxInlineDelta int) (*OnlineAnswerIndex, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	path := onlineAnswerPath(root, feed.Filter, model, chunker, emb.Dims())
-	store, filter, _, err := openAndSyncOnlineAnswers(ctx, emb, feed, path, chunker, maxInlineDelta, false)
+	var idx *OnlineAnswerIndex
+	err := withVerifiedOnlineSnapshot(ctx, emb, feed, path, chunker, query, maxInlineDelta, func(_ *sql.Tx, got *OnlineAnswerIndex, _ *snapshotFilter) error {
+		idx = got
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	if store == nil {
-		return &OnlineAnswerIndex{}, nil
-	}
-	defer func() { err = errors.Join(err, store.close()) }()
-	return store.snapshot(ctx, query, emb.Dims(), filter)
+	return idx, nil
 }
 
 // MatchOnlineAnswers syncs from the feed, invokes rankFn on one consistent read snapshot, and hydrates the returned answer IDs in the same transaction.
-func MatchOnlineAnswers(ctx context.Context, emb Embedder, feed OnlineAnswerFeed, root string, chunker Chunker, model, query string, maxInlineDelta int, rankFn func(*OnlineAnswerIndex) ([]string, error)) (answers []OnlineAnswer, err error) {
+func MatchOnlineAnswers(ctx context.Context, emb Embedder, feed OnlineAnswerFeed, root string, chunker Chunker, model, query string, maxInlineDelta int, rankFn func(*OnlineAnswerIndex) ([]string, error)) ([]OnlineAnswer, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	path := onlineAnswerPath(root, feed.Filter, model, chunker, emb.Dims())
-	store, filter, _, err := openAndSyncOnlineAnswers(ctx, emb, feed, path, chunker, maxInlineDelta, false)
-	if err != nil || store == nil {
-		return nil, err
-	}
-	defer func() { err = errors.Join(err, store.close()) }()
-	tx, err := store.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	var answers []OnlineAnswer
+	err := withVerifiedOnlineSnapshot(ctx, emb, feed, path, chunker, query, maxInlineDelta, func(tx *sql.Tx, idx *OnlineAnswerIndex, filter *snapshotFilter) error {
+		if idx.Len() == 0 {
+			return nil
+		}
+		ids, err := rankFn(idx)
+		if err != nil || len(ids) == 0 {
+			return err
+		}
+		answers, err = hydrateOnlineAnswers(ctx, tx, ids, filter)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = tx.Rollback() }()
-	idx, err := snapshotWithTx(ctx, tx, query, emb.Dims(), filter)
-	if err != nil || idx.Len() == 0 {
-		return nil, err
-	}
-	ids, err := rankFn(idx)
-	if err != nil || len(ids) == 0 {
-		return nil, err
-	}
-	return hydrateOnlineAnswers(ctx, tx, ids, filter)
+	return answers, nil
 }
 
-func openAndSyncOnlineAnswers(ctx context.Context, emb Embedder, feed OnlineAnswerFeed, path string, chunker Chunker, maxInlineDelta int, reconcile bool) (*onlineAnswerStore, *snapshotFilter, onlineSyncStats, error) {
-	var stats onlineSyncStats
+func withVerifiedOnlineSnapshot(
+	ctx context.Context,
+	emb Embedder,
+	feed OnlineAnswerFeed,
+	path string,
+	chunker Chunker,
+	query string,
+	maxInlineDelta int,
+	use func(tx *sql.Tx, idx *OnlineAnswerIndex, filter *snapshotFilter) error,
+) (err error) {
 	var store *onlineAnswerStore
-	cleanup := func(err error) (*onlineAnswerStore, *snapshotFilter, onlineSyncStats, error) {
+	defer func() {
 		if store != nil {
 			err = errors.Join(err, store.close())
 		}
-		return nil, nil, stats, err
+	}()
+
+	const maxAttempts = 4
+	for attempt := range maxAttempts {
+		nextStore, syncedRev, filter, _, syncErr := syncOnlineAnswersStore(ctx, store, emb, feed, path, chunker, maxInlineDelta, false)
+		if syncErr != nil {
+			return syncErr
+		}
+		store = nextStore
+		if store == nil {
+			return use(nil, &OnlineAnswerIndex{}, nil)
+		}
+		tx, err := store.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			return err
+		}
+		txState, err := readOnlineStoreState(ctx, tx)
+		if err != nil {
+			return errors.Join(err, rollbackReadTx(tx))
+		}
+		if txState.rev != syncedRev {
+			if attempt+1 < maxAttempts {
+				if rbErr := rollbackReadTx(tx); rbErr != nil {
+					return rbErr
+				}
+				feed.ColdReset = nil
+				continue
+			}
+			if filter == nil || !filter.reset {
+				return errors.Join(errStoreRevCASLost, rollbackReadTx(tx))
+			}
+		}
+		idx, err := snapshotWithTx(ctx, tx, query, emb.Dims(), filter)
+		if err != nil {
+			return errors.Join(err, rollbackReadTx(tx))
+		}
+		return errors.Join(use(tx, idx, filter), rollbackReadTx(tx))
+	}
+	return errStoreRevCASLost
+}
+
+func openAndSyncOnlineAnswers(ctx context.Context, emb Embedder, feed OnlineAnswerFeed, path string, chunker Chunker, maxInlineDelta int, reconcile bool) (*onlineAnswerStore, int64, *snapshotFilter, onlineSyncStats, error) {
+	return syncOnlineAnswersStore(ctx, nil, emb, feed, path, chunker, maxInlineDelta, reconcile)
+}
+
+func syncOnlineAnswersStore(ctx context.Context, store *onlineAnswerStore, emb Embedder, feed OnlineAnswerFeed, path string, chunker Chunker, maxInlineDelta int, reconcile bool) (*onlineAnswerStore, int64, *snapshotFilter, onlineSyncStats, error) {
+	var stats onlineSyncStats
+	ownedStore := store == nil
+	coldReset := feed.ColdReset
+	cleanup := func(err error) (*onlineAnswerStore, int64, *snapshotFilter, onlineSyncStats, error) {
+		if ownedStore && store != nil {
+			err = errors.Join(err, store.close())
+		}
+		return nil, 0, nil, stats, err
 	}
 
 	for attempt := range 2 {
@@ -383,32 +448,43 @@ func openAndSyncOnlineAnswers(ctx context.Context, emb Embedder, feed OnlineAnsw
 			}
 		}
 
-		var observedCursor AnswerFeedCursor
-		var observedHasCursor bool
+		var observed onlineStoreState
 		if store != nil {
+			coldReset = nil
 			var err error
-			observedCursor, observedHasCursor, err = readOnlineCursor(ctx, store.db)
+			observed, err = readOnlineStoreState(ctx, store.db)
 			if err != nil {
 				return cleanup(err)
 			}
 		}
 
-		since := observedCursor
-		if reconcile {
-			since = AnswerFeedCursor{}
-		}
-		changes, next, reset, err := feed.Source.AnswerChanges(ctx, since)
-		if err != nil {
-			return cleanup(err)
+		var (
+			changes []AnswerChange
+			next    AnswerFeedCursor
+			reset   bool
+			err     error
+		)
+		if store == nil && coldReset != nil {
+			changes, next, reset = coldReset.Changes, coldReset.Next, true
+			coldReset = nil
+		} else {
+			since := observed.cursor
+			if reconcile {
+				since = AnswerFeedCursor{}
+			}
+			changes, next, reset, err = feed.Source.AnswerChanges(ctx, since)
+			if err != nil {
+				return cleanup(err)
+			}
 		}
 
 		if store == nil {
 			members := filterMemberChanges(changes)
 			if len(members) == 0 {
-				return nil, nil, stats, nil
+				return nil, 0, nil, stats, nil
 			}
 			if maxInlineDelta >= 0 && len(members) > maxInlineDelta {
-				return nil, nil, stats, nil
+				return nil, 0, nil, stats, nil
 			}
 			prepared, err := prepareFeedAnswers(ctx, emb, members, chunker)
 			if err != nil {
@@ -419,30 +495,33 @@ func openAndSyncOnlineAnswers(ctx context.Context, emb Embedder, feed OnlineAnsw
 			if err != nil {
 				return cleanup(err)
 			}
-			err = store.applyFeedUpdate(ctx, false, AnswerFeedCursor{}, next, nil, nil, prepared, nil)
-			if errors.Is(err, errCursorCASLost) {
+			newRev, err := store.applyFeedUpdate(ctx, 0, next, nil, nil, prepared, nil)
+			if errors.Is(err, errStoreRevCASLost) {
 				continue
 			}
 			if err != nil {
 				return cleanup(err)
 			}
 			stats.writes++
-			return store, nil, stats, nil
+			return store, newRev, nil, stats, nil
 		}
 
 		if !reset && len(changes) == 0 {
-			if (observedHasCursor && observedCursor == next) || (!observedHasCursor && next.Epoch == "") {
-				return store, nil, stats, nil
+			if (observed.hasCursor && observed.cursor == next) || (!observed.hasCursor && next.Epoch == "") {
+				return store, observed.rev, nil, stats, nil
 			}
-			err = store.applyFeedUpdate(ctx, observedHasCursor, observedCursor, next, nil, nil, nil, nil)
-			if errors.Is(err, errCursorCASLost) {
-				continue
+			newRev, err := store.applyFeedUpdate(ctx, observed.rev, next, nil, nil, nil, nil)
+			if errors.Is(err, errStoreRevCASLost) {
+				if attempt == 0 {
+					continue
+				}
+				return store, observed.rev, nil, stats, nil
 			}
 			if err != nil {
 				return cleanup(err)
 			}
 			stats.writes++
-			return store, nil, stats, nil
+			return store, newRev, nil, stats, nil
 		}
 
 		var (
@@ -475,12 +554,12 @@ func openAndSyncOnlineAnswers(ctx context.Context, emb Embedder, feed OnlineAnsw
 		}
 
 		if maxInlineDelta >= 0 && len(toEmbed) > maxInlineDelta {
-			return store, filter, stats, nil
+			return store, observed.rev, filter, stats, nil
 		}
 
 		if len(toEmbed) == 0 && len(metaUpdates) == 0 && len(rekeys) == 0 && len(toDelete) == 0 {
-			if (observedHasCursor && observedCursor == next) || (!observedHasCursor && next.Epoch == "") {
-				return store, nil, stats, nil
+			if (observed.hasCursor && observed.cursor == next) || (!observed.hasCursor && next.Epoch == "") {
+				return store, observed.rev, nil, stats, nil
 			}
 		}
 
@@ -489,20 +568,20 @@ func openAndSyncOnlineAnswers(ctx context.Context, emb Embedder, feed OnlineAnsw
 			return cleanup(err)
 		}
 		stats.embeddedDocs += len(prepared)
-		err = store.applyFeedUpdate(ctx, observedHasCursor, observedCursor, next, toDelete, rekeys, prepared, metaUpdates)
-		if errors.Is(err, errCursorCASLost) {
+		newRev, err := store.applyFeedUpdate(ctx, observed.rev, next, toDelete, rekeys, prepared, metaUpdates)
+		if errors.Is(err, errStoreRevCASLost) {
 			if attempt == 0 {
 				continue
 			}
-			return store, nil, stats, nil
+			return store, observed.rev, filter, stats, nil
 		}
 		if err != nil {
 			return cleanup(err)
 		}
 		stats.writes++
-		return store, nil, stats, nil
+		return store, newRev, nil, stats, nil
 	}
-	return store, nil, stats, nil
+	return store, 0, nil, stats, nil
 }
 
 func openOnlineAnswers(ctx context.Context, path string) (*onlineAnswerStore, error) {
@@ -585,19 +664,18 @@ func (s *onlineAnswerStore) initSchema(ctx context.Context) error {
 }
 
 func inspectOnlineSchema(ctx context.Context, q sqlQuerier) (onlineSchemaState, error) {
-	rows, err := q.QueryContext(ctx, `PRAGMA table_info(docs)`)
+	docRows, err := q.QueryContext(ctx, `PRAGMA table_info(docs)`)
 	if err != nil {
 		return onlineSchemaState{}, err
 	}
-	defer func() { _ = rows.Close() }()
 	var state onlineSchemaState
-	for rows.Next() {
+	for docRows.Next() {
 		var cid int
 		var name, typ string
 		var notnull, pk int
 		var dflt sql.NullString
-		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
-			return onlineSchemaState{}, err
+		if err := docRows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+			return onlineSchemaState{}, errors.Join(err, docRows.Close())
 		}
 		switch name {
 		case "title":
@@ -606,9 +684,30 @@ func inspectOnlineSchema(ctx context.Context, q sqlQuerier) (onlineSchemaState, 
 			state.hasBody = true
 		}
 	}
-	if err := rows.Err(); err != nil {
+	if err := errors.Join(docRows.Err(), docRows.Close()); err != nil {
 		return onlineSchemaState{}, err
 	}
+
+	statRows, err := q.QueryContext(ctx, `PRAGMA table_info(corpus_stats)`)
+	if err != nil {
+		return onlineSchemaState{}, err
+	}
+	for statRows.Next() {
+		var cid int
+		var name, typ string
+		var notnull, pk int
+		var dflt sql.NullString
+		if err := statRows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+			return onlineSchemaState{}, errors.Join(err, statRows.Close())
+		}
+		if name == "rev" {
+			state.hasRev = true
+		}
+	}
+	if err := errors.Join(statRows.Err(), statRows.Close()); err != nil {
+		return onlineSchemaState{}, err
+	}
+
 	var count int
 	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name = 'feed_cursor'`).Scan(&count); err != nil {
 		return onlineSchemaState{}, err
@@ -622,7 +721,7 @@ func (s *onlineAnswerStore) ensureSchema(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if state.hasTitle && state.hasBody && state.hasCursorTable {
+	if state.hasTitle && state.hasBody && state.hasRev && state.hasCursorTable {
 		return nil
 	}
 	return s.write(ctx, func(conn *sql.Conn) error {
@@ -640,6 +739,11 @@ func (s *onlineAnswerStore) ensureSchema(ctx context.Context) error {
 				return err
 			}
 		}
+		if !cur.hasRev {
+			if _, err := conn.ExecContext(ctx, `ALTER TABLE corpus_stats ADD COLUMN rev INTEGER NOT NULL DEFAULT 1`); err != nil {
+				return err
+			}
+		}
 		if !cur.hasCursorTable {
 			if _, err := conn.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS feed_cursor(id INTEGER PRIMARY KEY CHECK (id = 1), epoch TEXT NOT NULL, seq INTEGER NOT NULL)`); err != nil {
 				return err
@@ -649,20 +753,38 @@ func (s *onlineAnswerStore) ensureSchema(ctx context.Context) error {
 	})
 }
 
-func readOnlineCursor(ctx context.Context, q sqlQuerier) (AnswerFeedCursor, bool, error) {
-	var epoch string
-	var seq int64
-	err := q.QueryRowContext(ctx, `SELECT epoch, seq FROM feed_cursor WHERE id = 1`).Scan(&epoch, &seq)
-	if errors.Is(err, sql.ErrNoRows) {
-		return AnswerFeedCursor{}, false, nil
-	}
+func readOnlineStoreState(ctx context.Context, q sqlQuerier) (onlineStoreState, error) {
+	var rev int64
+	var epoch sql.NullString
+	var seq sql.NullInt64
+	err := q.QueryRowContext(ctx, `SELECT cs.rev, fc.epoch, fc.seq FROM corpus_stats cs LEFT JOIN feed_cursor fc ON fc.id = cs.id WHERE cs.id = 1`).Scan(&rev, &epoch, &seq)
 	if err != nil {
-		return AnswerFeedCursor{}, false, err
+		return onlineStoreState{}, err
 	}
-	if seq < 0 {
-		return AnswerFeedCursor{}, false, fmt.Errorf("online answer feed cursor seq %d is negative", seq)
+	if rev < 0 {
+		return onlineStoreState{}, fmt.Errorf("online answer store revision %d is negative", rev)
 	}
-	return AnswerFeedCursor{Epoch: epoch, Seq: uint64(seq)}, true, nil
+	if !epoch.Valid && !seq.Valid {
+		return onlineStoreState{rev: rev}, nil
+	}
+	if !epoch.Valid || !seq.Valid {
+		return onlineStoreState{}, fmt.Errorf("online answer feed cursor row is incomplete")
+	}
+	if seq.Int64 < 0 {
+		return onlineStoreState{}, fmt.Errorf("online answer feed cursor seq %d is negative", seq.Int64)
+	}
+	return onlineStoreState{
+		rev:       rev,
+		hasCursor: true,
+		cursor:    AnswerFeedCursor{Epoch: epoch.String, Seq: uint64(seq.Int64)},
+	}, nil
+}
+
+func rollbackReadTx(tx *sql.Tx) error {
+	if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+		return err
+	}
+	return nil
 }
 
 func (s *onlineAnswerStore) write(ctx context.Context, apply func(*sql.Conn) error) (err error) {
@@ -690,21 +812,21 @@ func (s *onlineAnswerStore) write(ctx context.Context, apply func(*sql.Conn) err
 	return nil
 }
 
-func (s *onlineAnswerStore) readDocs(ctx context.Context) (map[string]storedOnlineDoc, error) {
+func (s *onlineAnswerStore) readDocs(ctx context.Context) (docs map[string]storedOnlineDoc, err error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, path, digest, title, body FROM docs`)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = rows.Close() }()
+	defer func() { err = errors.Join(err, rows.Close()) }()
 	return scanOnlineDocs(rows)
 }
 
-func readOnlineDocsTx(ctx context.Context, tx *sql.Tx) (map[string]storedOnlineDoc, error) {
+func readOnlineDocsTx(ctx context.Context, tx *sql.Tx) (docs map[string]storedOnlineDoc, err error) {
 	rows, err := tx.QueryContext(ctx, `SELECT id, path, digest, title, body FROM docs`)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = rows.Close() }()
+	defer func() { err = errors.Join(err, rows.Close()) }()
 	return scanOnlineDocs(rows)
 }
 
@@ -721,7 +843,7 @@ func scanOnlineDocs(rows *sql.Rows) (map[string]storedOnlineDoc, error) {
 	return docs, rows.Err()
 }
 
-func (s *onlineAnswerStore) readDocsByIDs(ctx context.Context, ids []string) (map[string]storedOnlineDoc, error) {
+func (s *onlineAnswerStore) readDocsByIDs(ctx context.Context, ids []string) (docs map[string]storedOnlineDoc, err error) {
 	if len(ids) == 0 {
 		return map[string]storedOnlineDoc{}, nil
 	}
@@ -729,13 +851,13 @@ func (s *onlineAnswerStore) readDocsByIDs(ctx context.Context, ids []string) (ma
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer func() { err = errors.Join(err, rollbackReadTx(tx)) }()
 	stmt, err := tx.PrepareContext(ctx, `SELECT path, digest, title, body FROM docs WHERE id = ?`)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = stmt.Close() }()
-	docs := make(map[string]storedOnlineDoc, len(ids))
+	defer func() { err = errors.Join(err, stmt.Close()) }()
+	docs = make(map[string]storedOnlineDoc, len(ids))
 	for _, id := range ids {
 		var doc storedOnlineDoc
 		err := stmt.QueryRowContext(ctx, id).Scan(&doc.path, &doc.digest, &doc.title, &doc.body)
@@ -824,6 +946,11 @@ func diffResetChanges(changes []AnswerChange, stored map[string]storedOnlineDoc)
 				})
 				continue
 			}
+		}
+		allow[c.ID] = snapshotMember{
+			path:   wantPath,
+			digest: c.TextDigest,
+			answer: OnlineAnswer{ID: c.ID, Title: c.Title, Body: c.Body},
 		}
 		toEmbed = append(toEmbed, c)
 	}
@@ -940,31 +1067,31 @@ func prepareFeedAnswers(ctx context.Context, emb Embedder, changes []AnswerChang
 
 func (s *onlineAnswerStore) applyFeedUpdate(
 	ctx context.Context,
-	expectedHasCursor bool,
-	expectedCursor AnswerFeedCursor,
+	expectedRev int64,
 	nextCursor AnswerFeedCursor,
 	deletes []string,
 	rekeys []rekeyOnlineDoc,
 	upserts []preparedOnlineDoc,
 	metaUpdates []AnswerChange,
-) error {
+) (int64, error) {
 	if nextCursor.Seq > math.MaxInt64 {
-		return fmt.Errorf("online answer feed cursor seq %d overflows int64", nextCursor.Seq)
+		return 0, fmt.Errorf("online answer feed cursor seq %d overflows int64", nextCursor.Seq)
 	}
 	nextSeq := int64(nextCursor.Seq)
-	return s.write(ctx, func(conn *sql.Conn) error {
-		curCursor, curHasCursor, err := readOnlineCursor(ctx, conn)
-		if err != nil {
+	var newRev int64
+	err := s.write(ctx, func(conn *sql.Conn) (err error) {
+		var curRev int64
+		if err := conn.QueryRowContext(ctx, `SELECT rev FROM corpus_stats WHERE id = 1`).Scan(&curRev); err != nil {
 			return err
 		}
-		if curHasCursor != expectedHasCursor || (curHasCursor && curCursor != expectedCursor) {
-			return errCursorCASLost
+		if curRev != expectedRev {
+			return errStoreRevCASLost
 		}
 
 		stmts := make([]*sql.Stmt, 0, 11)
 		defer func() {
 			for _, st := range stmts {
-				_ = st.Close()
+				err = errors.Join(err, st.Close())
 			}
 		}()
 		prep := func(q string) (*sql.Stmt, error) {
@@ -1118,10 +1245,8 @@ func (s *onlineAnswerStore) applyFeedUpdate(
 			}
 		}
 
-		if deltaChunks != 0 || deltaTokens != 0 {
-			if _, err := conn.ExecContext(ctx, `UPDATE corpus_stats SET chunk_count = chunk_count + ?, total_tokens = total_tokens + ? WHERE id = 1`, deltaChunks, deltaTokens); err != nil {
-				return err
-			}
+		if _, err := conn.ExecContext(ctx, `UPDATE corpus_stats SET chunk_count = chunk_count + ?, total_tokens = total_tokens + ?, rev = rev + 1 WHERE id = 1`, deltaChunks, deltaTokens); err != nil {
+			return err
 		}
 
 		if nextCursor.Epoch != "" {
@@ -1133,17 +1258,10 @@ func (s *onlineAnswerStore) applyFeedUpdate(
 				return err
 			}
 		}
+		newRev = curRev + 1
 		return nil
 	})
-}
-
-func (s *onlineAnswerStore) snapshot(ctx context.Context, query string, dims int, filter *snapshotFilter) (*OnlineAnswerIndex, error) {
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	return snapshotWithTx(ctx, tx, query, dims, filter)
+	return newRev, err
 }
 
 func snapshotWithTx(ctx context.Context, tx *sql.Tx, query string, dims int, filter *snapshotFilter) (*OnlineAnswerIndex, error) {
@@ -1182,13 +1300,13 @@ func snapshotWithTx(ctx context.Context, tx *sql.Tx, query string, dims int, fil
 	}, nil
 }
 
-func scanOnlineChunks(ctx context.Context, tx *sql.Tx, dims int, filter *snapshotFilter) (scannedOnlineChunks, error) {
+func scanOnlineChunks(ctx context.Context, tx *sql.Tx, dims int, filter *snapshotFilter) (out scannedOnlineChunks, err error) {
 	rows, err := tx.QueryContext(ctx, `SELECT c.cid, d.id, d.path, d.digest, c.start_line, c.end_line, c.ntok, c.vec FROM chunks c JOIN docs d ON d.id = c.doc_id ORDER BY d.path, d.id, c.ordinal`)
 	if err != nil {
 		return scannedOnlineChunks{}, err
 	}
-	defer func() { _ = rows.Close() }()
-	out := scannedOnlineChunks{cids: map[int64]int{}}
+	defer func() { err = errors.Join(err, rows.Close()) }()
+	out = scannedOnlineChunks{cids: map[int64]int{}}
 	for rows.Next() {
 		var cid int64
 		var docID, path, digest string
@@ -1224,7 +1342,7 @@ func scanOnlineChunks(ctx context.Context, tx *sql.Tx, dims int, filter *snapsho
 	return out, nil
 }
 
-func hydrateOnlineAnswers(ctx context.Context, tx *sql.Tx, ids []string, filter *snapshotFilter) ([]OnlineAnswer, error) {
+func hydrateOnlineAnswers(ctx context.Context, tx *sql.Tx, ids []string, filter *snapshotFilter) (out []OnlineAnswer, err error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
@@ -1232,8 +1350,8 @@ func hydrateOnlineAnswers(ctx context.Context, tx *sql.Tx, ids []string, filter 
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = stmt.Close() }()
-	out := make([]OnlineAnswer, 0, len(ids))
+	defer func() { err = errors.Join(err, stmt.Close()) }()
+	out = make([]OnlineAnswer, 0, len(ids))
 	for _, id := range ids {
 		if filter != nil {
 			if filter.reset {
@@ -1255,13 +1373,12 @@ func hydrateOnlineAnswers(ctx context.Context, tx *sql.Tx, ids []string, filter 
 	return out, nil
 }
 
-func queryOnlinePostings(ctx context.Context, tx *sql.Tx, term string, cids map[int64]int) ([]rank.BM25Posting, error) {
+func queryOnlinePostings(ctx context.Context, tx *sql.Tx, term string, cids map[int64]int) (list []rank.BM25Posting, err error) {
 	rows, err := tx.QueryContext(ctx, `SELECT doc, count(*) FROM fts_vocab WHERE term = ? GROUP BY doc`, term)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = rows.Close() }()
-	var list []rank.BM25Posting
+	defer func() { err = errors.Join(err, rows.Close()) }()
 	for rows.Next() {
 		var cid int64
 		var tf int

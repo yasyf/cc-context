@@ -137,7 +137,7 @@ func (f *onlineAnswerFeed) AnswerChanges(ctx context.Context, since AnswerFeedCu
 		return nil, next, false, nil
 	}
 	seen := map[string]bool{}
-	var ids []string
+	ids := make([]string, 0, len(f.log))
 	for _, entry := range f.log {
 		if entry.seq <= since.Seq || seen[entry.id] {
 			continue
@@ -272,14 +272,14 @@ func readStoredCursor(t *testing.T, dbPath string) (AnswerFeedCursor, bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cur, ok, err := readOnlineCursor(t.Context(), store.db)
+	state, err := readOnlineStoreState(t.Context(), store.db)
 	if closeErr := store.close(); closeErr != nil {
 		t.Fatal(closeErr)
 	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	return cur, ok
+	return state.cursor, state.hasCursor
 }
 
 func TestOnlineAnswersSyncFromEmptyRankParity(t *testing.T) {
@@ -381,7 +381,7 @@ func TestOnlineAnswersCaughtUpQueryDoesNoFullDiffOrWrite(t *testing.T) {
 	feed.resetCalls()
 	chunker.calls.Store(0)
 	emb.encoded = 0
-	store, filter, stats, err := openAndSyncOnlineAnswers(t.Context(), emb, feed.onlineFeed(""), dbPath, chunker, -1, false)
+	store, _, filter, stats, err := openAndSyncOnlineAnswers(t.Context(), emb, feed.onlineFeed(""), dbPath, chunker, -1, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -459,7 +459,7 @@ func TestOnlineAnswersEditReembedsOnlyChangedAndMatchesFresh(t *testing.T) {
 
 	emb.encoded = 0
 	dbPath := onlineAnswerPath(root, "", "test-model", DefaultChunker(), emb.Dims())
-	store, _, stats, err := openAndSyncOnlineAnswers(t.Context(), emb, feed.onlineFeed(""), dbPath, DefaultChunker(), -1, false)
+	store, _, _, stats, err := openAndSyncOnlineAnswers(t.Context(), emb, feed.onlineFeed(""), dbPath, DefaultChunker(), -1, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -528,7 +528,7 @@ func TestOnlineAnswersDeleteDisappearsAndMatchesFresh(t *testing.T) {
 	chunker.calls.Store(0)
 	emb.encoded = 0
 	dbPath := onlineAnswerPath(root, "", "test-model", chunker, emb.Dims())
-	store, _, stats, err := openAndSyncOnlineAnswers(t.Context(), emb, feed.onlineFeed(""), dbPath, chunker, -1, false)
+	store, _, _, stats, err := openAndSyncOnlineAnswers(t.Context(), emb, feed.onlineFeed(""), dbPath, chunker, -1, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -680,7 +680,7 @@ func TestOnlineAnswersConcurrentSyncs(t *testing.T) {
 		var group errgroup.Group
 		for range 2 {
 			group.Go(func() error {
-				store, _, stats, err := openAndSyncOnlineAnswers(t.Context(), barrier, feed.onlineFeed(""), dbPath, chunker, 32, false)
+				store, _, _, stats, err := openAndSyncOnlineAnswers(t.Context(), barrier, feed.onlineFeed(""), dbPath, chunker, 32, false)
 				if err != nil {
 					return err
 				}
@@ -1104,18 +1104,18 @@ func TestOnlineAnswersStaleSyncDoesNotOverwriteNewerWrite(t *testing.T) {
 			t.Fatal(err)
 		}
 		stored, err := store.readDocs(t.Context())
-		cur, ok, curErr := readOnlineCursor(t.Context(), store.db)
+		state, stateErr := readOnlineStoreState(t.Context(), store.db)
 		if closeErr := store.close(); closeErr != nil {
 			t.Fatal(closeErr)
 		}
-		if err != nil || curErr != nil {
-			t.Fatalf("read error=%v curErr=%v", err, curErr)
+		if err != nil || stateErr != nil {
+			t.Fatalf("read error=%v stateErr=%v", err, stateErr)
 		}
 		if stored[targetID].digest != v2Digest || stored[targetID].title != "Target v2" || stored[targetID].body != "version2_only alpha" {
 			t.Fatalf("stored=%+v, want v2 digest=%s", stored[targetID], v2Digest)
 		}
-		if !ok || cur != v2Cursor {
-			t.Fatalf("cursor=(%+v, %v), want (%+v, true)", cur, ok, v2Cursor)
+		if !state.hasCursor || state.cursor != v2Cursor {
+			t.Fatalf("cursor=(%+v, %v), want (%+v, true)", state.cursor, state.hasCursor, v2Cursor)
 		}
 
 		checkEmb := &countingEmbedder{}
@@ -1176,18 +1176,18 @@ func TestOnlineAnswersStaleSyncDoesNotOverwriteNewerWrite(t *testing.T) {
 			t.Fatal(err)
 		}
 		stored, err := store.readDocs(t.Context())
-		cur, ok, curErr := readOnlineCursor(t.Context(), store.db)
+		state, stateErr := readOnlineStoreState(t.Context(), store.db)
 		if closeErr := store.close(); closeErr != nil {
 			t.Fatal(closeErr)
 		}
-		if err != nil || curErr != nil {
-			t.Fatalf("read error=%v curErr=%v", err, curErr)
+		if err != nil || stateErr != nil {
+			t.Fatalf("read error=%v stateErr=%v", err, stateErr)
 		}
 		if _, resurrected := stored[targetID]; resurrected {
 			t.Fatalf("stale sync resurrected deleted doc %s: stored=%v", targetID, stored)
 		}
-		if len(stored) != 1 || !ok || cur != deletedCursor {
-			t.Fatalf("stored len=%d cursor=(%+v, %v), want len=1 cursor=%+v", len(stored), cur, ok, deletedCursor)
+		if len(stored) != 1 || !state.hasCursor || state.cursor != deletedCursor {
+			t.Fatalf("stored len=%d cursor=(%+v, %v), want len=1 cursor=%+v", len(stored), state.cursor, state.hasCursor, deletedCursor)
 		}
 
 		checkEmb := &countingEmbedder{}
@@ -1239,15 +1239,15 @@ func TestOnlineAnswersStaleSyncDoesNotOverwriteNewerWrite(t *testing.T) {
 			t.Fatal(err)
 		}
 		stored, err := store.readDocs(t.Context())
-		cur, ok, curErr := readOnlineCursor(t.Context(), store.db)
+		state, stateErr := readOnlineStoreState(t.Context(), store.db)
 		if closeErr := store.close(); closeErr != nil {
 			t.Fatal(closeErr)
 		}
-		if err != nil || curErr != nil {
-			t.Fatalf("read error=%v curErr=%v", err, curErr)
+		if err != nil || stateErr != nil {
+			t.Fatalf("read error=%v stateErr=%v", err, stateErr)
 		}
-		if stored[newID].digest != v2Digest || !ok || cur != v2Cursor {
-			t.Fatalf("stored=%+v cursor=(%+v, %v), want v2 digest=%s cursor=%+v", stored[newID], cur, ok, v2Digest, v2Cursor)
+		if stored[newID].digest != v2Digest || !state.hasCursor || state.cursor != v2Cursor {
+			t.Fatalf("stored=%+v cursor=(%+v, %v), want v2 digest=%s cursor=%+v", stored[newID], state.cursor, state.hasCursor, v2Digest, v2Cursor)
 		}
 	})
 }
@@ -1306,6 +1306,536 @@ func TestOnlineAnswersSnapshotIsolationAndHydration(t *testing.T) {
 		}
 		if gotIdx.Len() != 1 || gotIdx.Chunk(0).Path != keepID+".md" {
 			t.Fatalf("digest-mismatched row leaked: len=%d chunks=%+v want=%s", gotIdx.Len(), gotIdx.chunks, keepID+".md")
+		}
+	})
+}
+
+type fixedCursorResetFeed struct {
+	source *onlineAnswerFeed
+	cursor AnswerFeedCursor
+}
+
+func (f fixedCursorResetFeed) AnswerChanges(ctx context.Context, _ AnswerFeedCursor) ([]AnswerChange, AnswerFeedCursor, bool, error) {
+	return f.source.snapshotMembers(), f.cursor, true, ctx.Err()
+}
+
+func TestOnlineAnswersSameCursorResetDoesNotOverwriteNewerWrite(t *testing.T) {
+	t.Run("edit vs newer edit", func(t *testing.T) {
+		source, ids := onlineAnswerFixture(2)
+		feed := OnlineAnswerFeed{Source: fixedCursorResetFeed{source: source, cursor: AnswerFeedCursor{Epoch: "old-writer-gap", Seq: 7}}}
+		root := t.TempDir()
+		chunker := &onlineAnswerChunker{}
+		if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, feed, root, chunker, "test-model"); err != nil {
+			t.Fatal(err)
+		}
+		target := ids[0]
+		source.upsert(target, "V1", "stale alpha", "# V1\n\nstale alpha")
+		var want AnswerChange
+		emb := &hookEmbedder{dims: 8, onEncode: func(ctx context.Context) error {
+			want = source.upsert(target, "V2", "new alpha", "# V2\n\nnew alpha")
+			return SyncOnlineAnswers(ctx, &countingEmbedder{}, feed, root, chunker, "test-model")
+		}}
+		if err := SyncOnlineAnswers(t.Context(), emb, feed, root, chunker, "test-model"); err != nil {
+			t.Fatal(err)
+		}
+		store, err := openOnlineAnswers(t.Context(), onlineAnswerPath(root, "", "test-model", chunker, 8))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = store.close() }()
+		stored, err := store.readDocs(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stored[target].digest != want.TextDigest || stored[target].title != "V2" || stored[target].body != "new alpha" {
+			t.Fatalf("stale reset overwrote newer reset: stored=%+v, want V2", stored[target])
+		}
+	})
+
+	t.Run("edit vs concurrent delete", func(t *testing.T) {
+		source, ids := onlineAnswerFixture(2)
+		feed := OnlineAnswerFeed{Source: fixedCursorResetFeed{source: source, cursor: AnswerFeedCursor{Epoch: "old-writer-gap", Seq: 7}}}
+		root := t.TempDir()
+		chunker := &onlineAnswerChunker{}
+		if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, feed, root, chunker, "test-model"); err != nil {
+			t.Fatal(err)
+		}
+		target := ids[0]
+		source.upsert(target, "V1", "stale alpha", "# V1\n\nstale alpha")
+		emb := &hookEmbedder{dims: 8, onEncode: func(ctx context.Context) error {
+			source.remove(target)
+			return SyncOnlineAnswers(ctx, &countingEmbedder{}, feed, root, chunker, "test-model")
+		}}
+		if err := SyncOnlineAnswers(t.Context(), emb, feed, root, chunker, "test-model"); err != nil {
+			t.Fatal(err)
+		}
+		store, err := openOnlineAnswers(t.Context(), onlineAnswerPath(root, "", "test-model", chunker, 8))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = store.close() }()
+		stored, err := store.readDocs(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, resurrected := stored[target]; resurrected {
+			t.Fatalf("stale same-cursor reset resurrected deleted doc %s: stored=%+v", target, stored)
+		}
+	})
+
+	t.Run("missing feed empty cursor", func(t *testing.T) {
+		source, ids := onlineAnswerFixture(2)
+		feed := OnlineAnswerFeed{Source: fixedCursorResetFeed{source: source}}
+		root := t.TempDir()
+		chunker := &onlineAnswerChunker{}
+		if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, feed, root, chunker, "test-model"); err != nil {
+			t.Fatal(err)
+		}
+		target := ids[0]
+		source.upsert(target, "V1", "stale alpha", "# V1\n\nstale alpha")
+		var want AnswerChange
+		emb := &hookEmbedder{dims: 8, onEncode: func(ctx context.Context) error {
+			want = source.upsert(target, "V2", "new alpha", "# V2\n\nnew alpha")
+			return SyncOnlineAnswers(ctx, &countingEmbedder{}, feed, root, chunker, "test-model")
+		}}
+		if err := SyncOnlineAnswers(t.Context(), emb, feed, root, chunker, "test-model"); err != nil {
+			t.Fatal(err)
+		}
+		store, err := openOnlineAnswers(t.Context(), onlineAnswerPath(root, "", "test-model", chunker, 8))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = store.close() }()
+		stored, err := store.readDocs(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stored[target].digest != want.TextDigest || stored[target].title != "V2" {
+			t.Fatalf("stale missing-feed reset overwrote newer reset: stored=%+v, want V2", stored[target])
+		}
+	})
+}
+
+type afterFeedRead struct {
+	source AnswerFeedSource
+	after  func() error
+}
+
+func (f afterFeedRead) AnswerChanges(ctx context.Context, since AnswerFeedCursor) ([]AnswerChange, AnswerFeedCursor, bool, error) {
+	changes, next, reset, err := f.source.AnswerChanges(ctx, since)
+	if err != nil {
+		return nil, AnswerFeedCursor{}, false, err
+	}
+	if err := f.after(); err != nil {
+		return nil, AnswerFeedCursor{}, false, err
+	}
+	return changes, next, reset, nil
+}
+
+func TestOnlineAnswersNoopSyncPreservesCallerMembership(t *testing.T) {
+	t.Run("match", func(t *testing.T) {
+		source, _ := onlineAnswerFixture(2)
+		root := t.TempDir()
+		chunker := &onlineAnswerChunker{}
+		if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, source.onlineFeed(""), root, chunker, "test-model"); err != nil {
+			t.Fatal(err)
+		}
+		otherSource := newOnlineAnswerFeed("other-binding")
+		otherSource.upsert("ffff001", "Non-member", "alpha leak", "# Non-member\n\nalpha leak")
+		feed := OnlineAnswerFeed{Source: afterFeedRead{source: source, after: func() error {
+			return SyncOnlineAnswers(t.Context(), &countingEmbedder{}, otherSource.onlineFeed(""), root, chunker, "test-model")
+		}}}
+		answers, err := MatchOnlineAnswers(t.Context(), &countingEmbedder{}, feed, root, chunker, "test-model", "alpha", -1, func(idx *OnlineAnswerIndex) ([]string, error) {
+			ids := make([]string, idx.Len())
+			for i := range ids {
+				ids[i] = strings.TrimSuffix(idx.Chunk(i).Path, ".md")
+			}
+			return ids, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, answer := range answers {
+			if answer.ID == "ffff001" {
+				t.Fatalf("query returned %q from other source: answer was never a member of caller feed", answer.Title)
+			}
+		}
+		if len(answers) != 2 {
+			t.Fatalf("match answers=%+v, want 2 caller members", answers)
+		}
+	})
+
+	t.Run("load", func(t *testing.T) {
+		source, _ := onlineAnswerFixture(2)
+		root := t.TempDir()
+		chunker := &onlineAnswerChunker{}
+		if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, source.onlineFeed(""), root, chunker, "test-model"); err != nil {
+			t.Fatal(err)
+		}
+		otherSource := newOnlineAnswerFeed("other-binding")
+		otherSource.upsert("ffff001", "Non-member", "alpha leak", "# Non-member\n\nalpha leak")
+		feed := OnlineAnswerFeed{Source: afterFeedRead{source: source, after: func() error {
+			return SyncOnlineAnswers(t.Context(), &countingEmbedder{}, otherSource.onlineFeed(""), root, chunker, "test-model")
+		}}}
+		idx, err := LoadOnlineAnswers(t.Context(), &countingEmbedder{}, feed, root, chunker, "test-model", "alpha", -1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range idx.Len() {
+			if idx.Chunk(i).Path == "ffff001.md" {
+				t.Fatalf("load returned non-member %s from other source", idx.Chunk(i).Path)
+			}
+		}
+		if idx.Len() != 2 {
+			t.Fatalf("load len=%d, want 2 caller members", idx.Len())
+		}
+	})
+
+	t.Run("continuous concurrent replacement never leaks", func(t *testing.T) {
+		source, _ := onlineAnswerFixture(2)
+		root := t.TempDir()
+		chunker := &onlineAnswerChunker{}
+		if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, source.onlineFeed(""), root, chunker, "test-model"); err != nil {
+			t.Fatal(err)
+		}
+		otherSource := newOnlineAnswerFeed("other-binding")
+		var n atomic.Int64
+		feed := OnlineAnswerFeed{Source: afterFeedRead{source: source, after: func() error {
+			step := n.Add(1)
+			otherSource.upsert("ffff001", fmt.Sprintf("Non-member %d", step), fmt.Sprintf("alpha leak %d", step), fmt.Sprintf("# Non-member %d\n\nalpha leak %d", step, step))
+			return SyncOnlineAnswers(t.Context(), &countingEmbedder{}, otherSource.onlineFeed(""), root, chunker, "test-model")
+		}}}
+		answers, err := MatchOnlineAnswers(t.Context(), &countingEmbedder{}, feed, root, chunker, "test-model", "alpha", -1, func(idx *OnlineAnswerIndex) ([]string, error) {
+			ids := make([]string, idx.Len())
+			for i := range ids {
+				ids[i] = strings.TrimSuffix(idx.Chunk(i).Path, ".md")
+			}
+			return ids, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, answer := range answers {
+			if answer.ID == "ffff001" {
+				t.Fatalf("query leaked %q from continuously replacing source", answer.Title)
+			}
+		}
+	})
+}
+
+func TestOnlineAnswersColdResetDiscardedWhenStoreExists(t *testing.T) {
+	source, _ := onlineAnswerFixture(1)
+	root := t.TempDir()
+	chunker := &onlineAnswerChunker{}
+	changes, next, _, err := source.AnswerChanges(t.Context(), AnswerFeedCursor{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	primed := OnlineAnswerFeed{
+		Source:    source,
+		ColdReset: &PrimedAnswerReset{Changes: changes, Next: next},
+	}
+
+	source.upsert("second1", "Second", "alpha second", "# Second\n\nalpha second")
+	wantCursor := source.cursor()
+	if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, source.onlineFeed(""), root, chunker, "test-model"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, primed, root, chunker, "test-model"); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := onlineAnswerPath(root, "", "test-model", chunker, 8)
+	cur, ok := readStoredCursor(t, dbPath)
+	if !ok || cur != wantCursor {
+		t.Fatalf("cursor=(%+v, %v), want (%+v, true)", cur, ok, wantCursor)
+	}
+	store, err := openOnlineAnswers(t.Context(), dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.close() }()
+	docs, err := store.readDocs(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := docs["second1"]; !exists {
+		t.Fatalf("primed cold reset deleted newer row second1: docs=%v", docs)
+	}
+}
+
+func TestOnlineAnswersConcurrentUpgradeFromV09656(t *testing.T) {
+	chunker := &onlineAnswerChunker{}
+	root := t.TempDir()
+	dbPath := onlineAnswerPath(root, "", "test-model", chunker, 8)
+
+	feed := newOnlineAnswerFeed("epoch-concurrent-upgrade")
+	legacyDocs := make([]AnswerChange, 0, 12)
+	unchangedIDs := make([]string, 0, 10)
+	for i := range 10 {
+		id := fmt.Sprintf("a100%03x%s", i, strings.Repeat("1", 33))
+		title := fmt.Sprintf("Durable rule %d", i)
+		body := fmt.Sprintf("alpha legacy_concurrent_%d body", i)
+		text := fmt.Sprintf("# %s\n\n%s", title, body)
+		legacyDocs = append(legacyDocs, feed.upsert(id, title, body, text))
+		unchangedIDs = append(unchangedIDs, id)
+	}
+
+	editedID := "b100001" + strings.Repeat("2", 33)
+	oldEditedText := "# Old edited\n\nalpha old_concurrent_edit"
+	legacyDocs = append(legacyDocs, AnswerChange{
+		ID:         editedID,
+		Member:     true,
+		TextDigest: contentHash(oldEditedText),
+		Title:      "Old edited",
+		Body:       "alpha old_concurrent_edit",
+		Text:       oldEditedText,
+	})
+	feed.upsert(editedID, "New edited", "alpha new_concurrent_edit", "# New edited\n\nalpha new_concurrent_edit")
+
+	deletedID := "c100001" + strings.Repeat("3", 33)
+	deletedText := "# Deleted\n\nalpha deleted_concurrent"
+	legacyDocs = append(legacyDocs, AnswerChange{
+		ID:         deletedID,
+		Member:     true,
+		TextDigest: contentHash(deletedText),
+		Title:      "Deleted",
+		Body:       "alpha deleted_concurrent",
+		Text:       deletedText,
+	})
+
+	addedID := "d100001" + strings.Repeat("4", 33)
+	feed.upsert(addedID, "Brand new", "alpha added_concurrent", "# Brand new\n\nalpha added_concurrent")
+
+	seedV09656Store(t, dbPath, legacyDocs, chunker, 8)
+
+	var embeddedMu sync.Mutex
+	var embeddedTexts []string
+	makeEmb := func() Embedder {
+		return &recordingOnlineEmbedder{
+			dims: 8,
+			record: func(texts []string) {
+				embeddedMu.Lock()
+				embeddedTexts = append(embeddedTexts, texts...)
+				embeddedMu.Unlock()
+			},
+		}
+	}
+
+	start := make(chan struct{})
+	results := make([][]OnlineAnswer, 2)
+	var group errgroup.Group
+	for i := range 2 {
+		group.Go(func() error {
+			<-start
+			answers, err := MatchOnlineAnswers(t.Context(), makeEmb(), feed.onlineFeed(""), root, chunker, "test-model", "alpha", 32, func(idx *OnlineAnswerIndex) ([]string, error) {
+				hits := rank.Answers("alpha", detVec("alpha", 8), idx, 30)
+				out := make([]string, len(hits))
+				for j, h := range hits {
+					out[j] = strings.TrimSuffix(h.FilePath, ".md")
+				}
+				return out, nil
+			})
+			results[i] = answers
+			return err
+		})
+	}
+	close(start)
+	if err := group.Wait(); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, text := range embeddedTexts {
+		if strings.Contains(text, "legacy_concurrent_") {
+			t.Fatalf("concurrent v0.96.56 upgrade re-embedded unchanged doc: %q", text)
+		}
+	}
+	for i, answers := range results {
+		byID := map[string]OnlineAnswer{}
+		for _, a := range answers {
+			byID[a.ID] = a
+		}
+		if len(byID) != 12 {
+			t.Fatalf("worker %d upgraded answer count=%d, want 12", i, len(byID))
+		}
+		if _, leaked := byID[deletedID]; leaked {
+			t.Fatalf("worker %d leaked deleted doc %s", i, deletedID)
+		}
+		if got := byID[unchangedIDs[0]]; got.Title != "Durable rule 0" || got.Body != "alpha legacy_concurrent_0 body" {
+			t.Fatalf("worker %d unchanged hydrated=%+v", i, got)
+		}
+		if got := byID[editedID]; got.Title != "New edited" || got.Body != "alpha new_concurrent_edit" {
+			t.Fatalf("worker %d edited hydrated=%+v", i, got)
+		}
+		if got := byID[addedID]; got.Title != "Brand new" || got.Body != "alpha added_concurrent" {
+			t.Fatalf("worker %d added hydrated=%+v", i, got)
+		}
+	}
+	cur, ok := readStoredCursor(t, dbPath)
+	if !ok || cur != feed.cursor() {
+		t.Fatalf("post-concurrent-upgrade cursor=(%+v, %v), want (%+v, true)", cur, ok, feed.cursor())
+	}
+}
+
+type recordingOnlineEmbedder struct {
+	dims   int
+	record func([]string)
+}
+
+func (r *recordingOnlineEmbedder) Dims() int { return r.dims }
+
+func (r *recordingOnlineEmbedder) Encode(_ context.Context, texts []string) ([][]float32, error) {
+	if r.record != nil {
+		r.record(texts)
+	}
+	out := make([][]float32, len(texts))
+	for i, text := range texts {
+		out[i] = detVec(text, r.dims)
+	}
+	return out, nil
+}
+
+func TestOnlineAnswersEditNeverReturnsStaleTitleOrBody(t *testing.T) {
+	chunker := &onlineAnswerChunker{}
+	root := t.TempDir()
+	feed := newOnlineAnswerFeed("epoch-meta")
+	sharedText := "# Same\n\nalpha same_digest_body"
+	feed.upsert("doc0001", "Old Title", "old body", sharedText)
+	feed.upsert("doc0002", "Digest Edit Old", "alpha digest_edit_old", "# Digest Edit Old\n\nalpha digest_edit_old")
+	if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, feed.onlineFeed(""), root, chunker, "test-model"); err != nil {
+		t.Fatal(err)
+	}
+
+	feed.upsert("doc0001", "New Title", "new body", sharedText)
+	emb := &countingEmbedder{}
+	answers, err := MatchOnlineAnswers(t.Context(), emb, feed.onlineFeed(""), root, chunker, "test-model", "alpha", 32, func(idx *OnlineAnswerIndex) ([]string, error) {
+		out := make([]string, idx.Len())
+		for i := range out {
+			out[i] = strings.TrimSuffix(idx.Chunk(i).Path, ".md")
+		}
+		return out, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if emb.encoded != 0 {
+		t.Fatalf("same-digest metadata edit re-embedded %d docs, want 0", emb.encoded)
+	}
+	byID := map[string]OnlineAnswer{}
+	for _, a := range answers {
+		byID[a.ID] = a
+	}
+	if got := byID["doc0001"]; got.Title != "New Title" || got.Body != "new body" {
+		t.Fatalf("same-digest metadata edit returned stale hydrated fields: %+v", got)
+	}
+
+	feed.upsert("doc0001", "Overlay Title", "overlay body", sharedText)
+	feed.upsert("doc0002", "Digest Edit New", "alpha digest_edit_new", "# Digest Edit New\n\nalpha digest_edit_new")
+	for i := range 33 {
+		feed.upsert(fmt.Sprintf("ovr%04d", i), "Extra", "alpha extra", fmt.Sprintf("# Extra\n\nalpha extra %d", i))
+	}
+	overEmb := &countingEmbedder{}
+	answers, err = MatchOnlineAnswers(t.Context(), overEmb, feed.onlineFeed(""), root, chunker, "test-model", "alpha", 32, func(idx *OnlineAnswerIndex) ([]string, error) {
+		out := make([]string, idx.Len())
+		for i := range out {
+			out[i] = strings.TrimSuffix(idx.Chunk(i).Path, ".md")
+		}
+		return out, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if overEmb.encoded != 0 {
+		t.Fatalf("over-cap metadata+edit re-embedded %d docs, want 0", overEmb.encoded)
+	}
+	byID = map[string]OnlineAnswer{}
+	for _, a := range answers {
+		byID[a.ID] = a
+	}
+	if got := byID["doc0001"]; got.Title != "Overlay Title" || got.Body != "overlay body" {
+		t.Fatalf("over-cap same-digest edit returned stale fields: %+v", got)
+	}
+	if stale, exists := byID["doc0002"]; exists {
+		t.Fatalf("over-cap digest-changed edit leaked stale row: %+v", stale)
+	}
+}
+
+func TestOnlineAnswersStoreIdentityMatchesV09656(t *testing.T) {
+	chunker := &onlineAnswerChunker{}
+	root := t.TempDir()
+	const filter = `{"labels":["scope:durable"]}`
+	const wantHash = "fdc1d783a7e6cd11408013b38dd50ca48b9b103347a741391130a407be8930e9"
+	if got := onlineAnswerIdentity(filter, "test-model", chunker, 8); got != wantHash {
+		t.Fatalf("onlineAnswerIdentity=%q want %q", got, wantHash)
+	}
+	wantPath := filepath.Join(root, "ccx", "answers-"+wantHash+".sqlite")
+	if got := onlineAnswerPath(root, filter, "test-model", chunker, 8); got != wantPath {
+		t.Fatalf("onlineAnswerPath=%q want %q", got, wantPath)
+	}
+}
+
+func TestOnlineAnswersPropagatesSQLiteAndFeedErrors(t *testing.T) {
+	chunker := &onlineAnswerChunker{}
+
+	t.Run("corrupt sqlite file", func(t *testing.T) {
+		feed, _ := onlineAnswerFixture(2)
+		root := t.TempDir()
+		dbPath := onlineAnswerPath(root, "", "test-model", chunker, 8)
+		if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dbPath, []byte("not a sqlite database"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, feed.onlineFeed(""), root, chunker, "test-model"); err == nil {
+			t.Fatal("SyncOnlineAnswers swallowed corrupt sqlite error")
+		}
+		if _, err := LoadOnlineAnswers(t.Context(), &countingEmbedder{}, feed.onlineFeed(""), root, chunker, "test-model", "alpha", 32); err == nil {
+			t.Fatal("LoadOnlineAnswers swallowed corrupt sqlite error")
+		}
+		if _, err := MatchOnlineAnswers(t.Context(), &countingEmbedder{}, feed.onlineFeed(""), root, chunker, "test-model", "alpha", 32, func(*OnlineAnswerIndex) ([]string, error) {
+			return nil, nil
+		}); err == nil {
+			t.Fatal("MatchOnlineAnswers swallowed corrupt sqlite error")
+		}
+	})
+
+	t.Run("read-only sqlite file on write", func(t *testing.T) {
+		feed, _ := onlineAnswerFixture(2)
+		root := t.TempDir()
+		if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, feed.onlineFeed(""), root, chunker, "test-model"); err != nil {
+			t.Fatal(err)
+		}
+		dbPath := onlineAnswerPath(root, "", "test-model", chunker, 8)
+		if err := os.Chmod(dbPath, 0o400); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_ = os.Chmod(dbPath, 0o600)
+		})
+		feed.upsert("readonly01", "RO", "alpha readonly", "# RO\n\nalpha readonly")
+		if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, feed.onlineFeed(""), root, chunker, "test-model"); err == nil {
+			t.Fatal("SyncOnlineAnswers swallowed read-only sqlite error")
+		}
+		if _, err := MatchOnlineAnswers(t.Context(), &countingEmbedder{}, feed.onlineFeed(""), root, chunker, "test-model", "alpha", 32, func(*OnlineAnswerIndex) ([]string, error) {
+			return nil, nil
+		}); err == nil {
+			t.Fatal("MatchOnlineAnswers swallowed read-only sqlite error")
+		}
+	})
+
+	t.Run("feed error on match", func(t *testing.T) {
+		feed, _ := onlineAnswerFixture(2)
+		root := t.TempDir()
+		if err := SyncOnlineAnswers(t.Context(), &countingEmbedder{}, feed.onlineFeed(""), root, chunker, "test-model"); err != nil {
+			t.Fatal(err)
+		}
+		sentinel := errors.New("cc-notes feed failed")
+		feed.setError(sentinel)
+		if _, err := MatchOnlineAnswers(t.Context(), &countingEmbedder{}, feed.onlineFeed(""), root, chunker, "test-model", "alpha", 32, func(*OnlineAnswerIndex) ([]string, error) {
+			return nil, nil
+		}); !errors.Is(err, sentinel) {
+			t.Fatalf("MatchOnlineAnswers err=%v, want sentinel", err)
 		}
 	})
 }

@@ -889,6 +889,10 @@ func TestAnswerMatchV09656StoreUpgradesInPlace(t *testing.T) {
 		`INSERT INTO docs_old (id, path, digest) SELECT substr(id, 1, 7), path, digest FROM docs`,
 		`DROP TABLE docs`,
 		`ALTER TABLE docs_old RENAME TO docs`,
+		`CREATE TABLE corpus_stats_old (id INTEGER PRIMARY KEY CHECK (id = 1), chunk_count INTEGER NOT NULL, total_tokens INTEGER NOT NULL)`,
+		`INSERT INTO corpus_stats_old (id, chunk_count, total_tokens) SELECT id, chunk_count, total_tokens FROM corpus_stats`,
+		`DROP TABLE corpus_stats`,
+		`ALTER TABLE corpus_stats_old RENAME TO corpus_stats`,
 		`UPDATE chunks SET doc_id = substr(doc_id, 1, 7)`,
 	} {
 		if _, err := db.ExecContext(t.Context(), stmt); err != nil {
@@ -1047,8 +1051,30 @@ func TestAnswerMatchNoBuildOverDeltaCapServesFilteredWithoutBackfill(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
+	warmFiles, err := filepath.Glob(filepath.Join(warmRoot, "ccx", "answers-*.sqlite"))
+	if err != nil || len(warmFiles) != 1 {
+		t.Fatalf("warm sqlite files=%v err=%v", warmFiles, err)
+	}
+	readCursor := func() (string, uint64) {
+		db, openErr := sql.Open("sqlite", warmFiles[0])
+		if openErr != nil {
+			t.Fatal(openErr)
+		}
+		defer func() { _ = db.Close() }()
+		var epoch string
+		var seq uint64
+		if scanErr := db.QueryRowContext(t.Context(), `SELECT epoch, seq FROM feed_cursor WHERE id = 1`).Scan(&epoch, &seq); scanErr != nil {
+			t.Fatal(scanErr)
+		}
+		return epoch, seq
+	}
+	beforeEpoch, beforeSeq := readCursor()
 
 	if _, err := writer.RemoveAnswer(t.Context(), first.ID); err != nil {
+		t.Fatal(err)
+	}
+	editedTitle, editedBody := "Deploy freeze 2 edited", "freeze deploys on Saturday"
+	if _, err := writer.EditAnswer(t.Context(), second.ID, notes.AnswerEdit{Title: &editedTitle, Body: &editedBody}); err != nil {
 		t.Fatal(err)
 	}
 	var extraID string
@@ -1107,13 +1133,16 @@ func TestAnswerMatchNoBuildOverDeltaCapServesFilteredWithoutBackfill(t *testing.
 	if !slices.Equal(warmTexts, []string{"deploy freeze Friday"}) {
 		t.Fatalf("warm over-cap --no-build encoded %q, want only query", warmTexts)
 	}
+	afterEpoch, afterSeq := readCursor()
+	if afterEpoch != beforeEpoch || afterSeq != beforeSeq {
+		t.Fatalf("warm over-cap --no-build advanced cursor (%s,%d) -> (%s,%d)", beforeEpoch, beforeSeq, afterEpoch, afterSeq)
+	}
 	gotIDs := make([]string, len(res.Answers))
 	for i, a := range res.Answers {
 		gotIDs[i] = a.ID
 	}
 	slices.Sort(gotIDs)
-	wantIDs := []string{string(second.ID), string(third.ID)}
-	slices.Sort(wantIDs)
+	wantIDs := []string{string(third.ID)}
 	if !slices.Equal(gotIDs, wantIDs) {
 		t.Fatalf("warm over-cap --no-build ids=%v want=%v", gotIDs, wantIDs)
 	}
@@ -1427,5 +1456,225 @@ func TestAnswerMatchNoBuildSyncsEmptyAndBlankSessions(t *testing.T) {
 	}
 	if !slices.Equal(followTexts, []string{"deploy freeze Sunday"}) || len(res.Answers) != 1 || res.Answers[0].ID != string(second.ID) {
 		t.Fatalf("post-blank query encoded=%q answers=%+v, want only query and [%s]", followTexts, res.Answers, second.ID)
+	}
+}
+
+func TestAnswerMatchColdPrimedBuildCannotRewindCursor(t *testing.T) {
+	t.Setenv("CC_NOTES_ACTOR", "Corpus Test <corpus@example.com>")
+	f := vcstest.Repo(t)
+	writer := openAnswerWriter(t, f)
+	if _, _, err := writer.CreateAnswer(t.Context(), notes.AnswerSpec{Title: "First", Body: "alpha first", Tags: []string{"scope:durable"}}); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	filter := notes.AnswerCorpusFilter{Labels: []string{"scope:durable"}, CacheDir: root}
+	feed := index.OnlineAnswerFeed{Filter: answerCorpusFilterKey(filter), Source: notesAnswerFeed{client: writer, filter: filter}}
+	primed, skip, err := primeColdAnswerFeed(t.Context(), feed, root, -1)
+	if err != nil || skip {
+		t.Fatalf("prime skip=%v err=%v", skip, err)
+	}
+	second, _, err := writer.CreateAnswer(t.Context(), notes.AnswerSpec{Title: "Second", Body: "alpha second", Tags: []string{"scope:durable"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.SyncOwnedAnswers(t.Context(), testAnswerEmbedder{}, feed, root); err != nil {
+		t.Fatal(err)
+	}
+	_, want, _, err := feed.Source.AnswerChanges(t.Context(), index.AnswerFeedCursor{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.SyncOwnedAnswers(t.Context(), testAnswerEmbedder{}, primed, root); err != nil {
+		t.Fatal(err)
+	}
+	files, err := filepath.Glob(filepath.Join(root, "ccx", "answers-*.sqlite"))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("files=%v err=%v", files, err)
+	}
+	db, err := sql.Open("sqlite", files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	var epoch string
+	var seq uint64
+	if err := db.QueryRowContext(t.Context(), `SELECT epoch, seq FROM feed_cursor WHERE id = 1`).Scan(&epoch, &seq); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM docs WHERE id = ?`, second.ID).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if epoch != want.Epoch || seq != want.Seq || count != 1 {
+		t.Fatalf("primed build rewound: cursor=(%s,%d) want=(%s,%d), second row count=%d want=1", epoch, seq, want.Epoch, want.Seq, count)
+	}
+}
+
+func TestAnswerMatchConcurrentV09656Upgrade(t *testing.T) {
+	t.Setenv("CC_NOTES_ACTOR", "Corpus Test <corpus@example.com>")
+	f := vcstest.Repo(t)
+	writer := openAnswerWriter(t, f)
+	keep1, _, err := writer.CreateAnswer(t.Context(), notes.AnswerSpec{Title: "Keep one", Body: "deploy freeze Monday", Tags: []string{"scope:durable"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	keep2, _, err := writer.CreateAnswer(t.Context(), notes.AnswerSpec{Title: "Keep two", Body: "deploy freeze Tuesday", Tags: []string{"scope:durable"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	root := t.TempDir()
+	_, _, err = runMatchAnswersCmdTest(t, testAnswerEmbedder{}, "", "--repo", f.Dir, "--corpus-dir", root, "--label", "scope:durable", "--build-only")
+	if err != nil {
+		t.Fatal(err)
+	}
+	databases, err := filepath.Glob(filepath.Join(root, "ccx", "answers-*.sqlite"))
+	if err != nil || len(databases) != 1 {
+		t.Fatalf("sqlite files=%v err=%v, want 1", databases, err)
+	}
+	db, err := sql.Open("sqlite", databases[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`DROP TABLE feed_cursor`,
+		`CREATE TABLE docs_old (id TEXT PRIMARY KEY, path TEXT NOT NULL, digest TEXT NOT NULL)`,
+		`INSERT INTO docs_old (id, path, digest) SELECT substr(id, 1, 7), path, digest FROM docs`,
+		`DROP TABLE docs`,
+		`ALTER TABLE docs_old RENAME TO docs`,
+		`CREATE TABLE corpus_stats_old (id INTEGER PRIMARY KEY CHECK (id = 1), chunk_count INTEGER NOT NULL, total_tokens INTEGER NOT NULL)`,
+		`INSERT INTO corpus_stats_old (id, chunk_count, total_tokens) SELECT id, chunk_count, total_tokens FROM corpus_stats`,
+		`DROP TABLE corpus_stats`,
+		`ALTER TABLE corpus_stats_old RENAME TO corpus_stats`,
+		`UPDATE chunks SET doc_id = substr(doc_id, 1, 7)`,
+	} {
+		if _, err := db.ExecContext(t.Context(), stmt); err != nil {
+			_ = db.Close()
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var encodedTexts []string
+	emb := testAnswerEmbedder{encode: func(texts []string) [][]float32 {
+		mu.Lock()
+		encodedTexts = append(encodedTexts, texts...)
+		mu.Unlock()
+		vectors := make([][]float32, len(texts))
+		for i := range vectors {
+			vectors[i] = []float32{1, 0}
+		}
+		return vectors
+	}}
+
+	filter := notes.AnswerCorpusFilter{Labels: []string{"scope:durable"}, CacheDir: root}
+	clients := make([]*notes.Client, 2)
+	for i := range clients {
+		c, openErr := notes.Open(f.Dir)
+		if openErr != nil {
+			t.Fatal(openErr)
+		}
+		t.Cleanup(func() { _ = c.Close() })
+		clients[i] = c
+	}
+
+	start := make(chan struct{})
+	results := make([][]index.OnlineAnswer, 2)
+	var group errgroup.Group
+	for i := range 2 {
+		group.Go(func() error {
+			cache := index.NewOnlineAnswerCache()
+			defer func() { _ = cache.Close() }()
+			<-start
+			feed := index.OnlineAnswerFeed{
+				Filter: answerCorpusFilterKey(filter),
+				Source: notesAnswerFeed{client: clients[i], filter: filter},
+			}
+			got, runErr := engine.MatchAnswersNoBuildCached(t.Context(), cache, emb, feed, root, "deploy freeze", nil, 10)
+			results[i] = got
+			return runErr
+		})
+	}
+	close(start)
+	if err := group.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(encodedTexts, []string{"deploy freeze", "deploy freeze"}) {
+		t.Fatalf("concurrent v0.96.56 upgrade encoded %q, want only the two queries", encodedTexts)
+	}
+	for i, answers := range results {
+		byID := map[string]index.OnlineAnswer{}
+		for _, a := range answers {
+			byID[a.ID] = a
+		}
+		if got := byID[string(keep1.ID)]; got.Title != "Keep one" || got.Body != "deploy freeze Monday" {
+			t.Fatalf("worker %d keep1=%+v", i, got)
+		}
+		if got := byID[string(keep2.ID)]; got.Title != "Keep two" || got.Body != "deploy freeze Tuesday" {
+			t.Fatalf("worker %d keep2=%+v", i, got)
+		}
+	}
+}
+
+func TestAnswerMatchEditNeverReturnsStaleTitleOrBody(t *testing.T) {
+	t.Setenv("CC_NOTES_ACTOR", "Corpus Test <corpus@example.com>")
+	f := vcstest.Repo(t)
+	writer := openAnswerWriter(t, f)
+	answer, _, err := writer.CreateAnswer(t.Context(), notes.AnswerSpec{Title: "Old heading", Body: "deploy freeze Monday", Tags: []string{"scope:durable"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	_, _, err = runMatchAnswersCmdTest(t, testAnswerEmbedder{}, "", "--repo", f.Dir, "--corpus-dir", root, "--label", "scope:durable", "--build-only")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	newTitle, newBody := "Updated heading", "deploy freeze Friday"
+	if _, err := writer.EditAnswer(t.Context(), answer.ID, notes.AnswerEdit{Title: &newTitle, Body: &newBody}); err != nil {
+		t.Fatal(err)
+	}
+	res, _, err := runMatchAnswersCmdTest(t, testAnswerEmbedder{}, "deploy freeze",
+		"--repo", f.Dir, "--corpus-dir", root, "--label", "scope:durable", "--json-session", "--no-build", "-k", "5",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Answers) != 1 || res.Answers[0].ID != string(answer.ID) || res.Answers[0].Title != newTitle || res.Answers[0].Body != newBody {
+		t.Fatalf("post-edit --no-build answers=%+v, want updated title/body", res.Answers)
+	}
+}
+
+func TestAnswerMatchPropagatesNotesAndSQLiteErrors(t *testing.T) {
+	t.Setenv("CC_NOTES_ACTOR", "Corpus Test <corpus@example.com>")
+	f := vcstest.Repo(t)
+	writer := openAnswerWriter(t, f)
+	if _, _, err := writer.CreateAnswer(t.Context(), notes.AnswerSpec{Title: "Rule", Body: "deploy freeze", Tags: []string{"scope:durable"}}); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	_, _, err := runMatchAnswersCmdTest(t, testAnswerEmbedder{}, "", "--repo", f.Dir, "--corpus-dir", root, "--label", "scope:durable", "--build-only")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	databases, err := filepath.Glob(filepath.Join(root, "ccx", "answers-*.sqlite"))
+	if err != nil || len(databases) != 1 {
+		t.Fatalf("sqlite files=%v err=%v", databases, err)
+	}
+	if err := os.WriteFile(databases[0], []byte("corrupt sqlite"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := runMatchAnswersCmdTest(t, testAnswerEmbedder{}, "deploy freeze", "--repo", f.Dir, "--corpus-dir", root, "--label", "scope:durable", "--json-session", "--no-build"); err == nil {
+		t.Fatal("--json-session swallowed corrupt sqlite error")
+	}
+	if _, _, err := runMatchAnswersCmdTest(t, testAnswerEmbedder{}, "", "--repo", f.Dir, "--corpus-dir", root, "--label", "scope:durable", "--build-only"); err == nil {
+		t.Fatal("--build-only swallowed corrupt sqlite error")
+	}
+	if _, _, err := runMatchAnswersCmdTest(t, testAnswerEmbedder{}, "", "--repo", t.TempDir(), "--corpus-dir", t.TempDir(), "--label", "scope:durable", "--build-only"); err == nil {
+		t.Fatal("--build-only swallowed notes.Open error")
 	}
 }

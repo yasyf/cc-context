@@ -66,22 +66,6 @@ func (f notesAnswerFeed) AnswerChanges(ctx context.Context, since index.AnswerFe
 	return changes, index.AnswerFeedCursor{Epoch: next.Epoch, Seq: next.Seq}, reset, nil
 }
 
-type primedAnswerFeed struct {
-	used    bool
-	changes []index.AnswerChange
-	next    index.AnswerFeedCursor
-	reset   bool
-	source  index.AnswerFeedSource
-}
-
-func (f *primedAnswerFeed) AnswerChanges(ctx context.Context, since index.AnswerFeedCursor) ([]index.AnswerChange, index.AnswerFeedCursor, bool, error) {
-	if !f.used && since == (index.AnswerFeedCursor{}) {
-		f.used = true
-		return f.changes, f.next, f.reset, nil
-	}
-	return f.source.AnswerChanges(ctx, since)
-}
-
 func newMatchAnswersCmd() *cobra.Command {
 	return newMatchAnswersCmdWith(runAnswerMatchViaServer, buildAnswerMatch)
 }
@@ -238,7 +222,7 @@ func primeColdAnswerFeed(ctx context.Context, feed index.OnlineAnswerFeed, root 
 	if err != nil || has {
 		return feed, false, err
 	}
-	changes, next, reset, err := feed.Source.AnswerChanges(ctx, index.AnswerFeedCursor{})
+	changes, next, _, err := feed.Source.AnswerChanges(ctx, index.AnswerFeedCursor{})
 	if err != nil {
 		return feed, false, err
 	}
@@ -251,7 +235,7 @@ func primeColdAnswerFeed(ctx context.Context, feed index.OnlineAnswerFeed, root 
 	if members == 0 || (maxInlineDelta >= 0 && members > maxInlineDelta) {
 		return feed, true, nil
 	}
-	feed.Source = &primedAnswerFeed{changes: changes, next: next, reset: reset, source: feed.Source}
+	feed.ColdReset = &index.PrimedAnswerReset{Changes: changes, Next: next}
 	return feed, false, nil
 }
 

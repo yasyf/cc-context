@@ -32,10 +32,17 @@ type AnswerFeedSource interface {
 	AnswerChanges(ctx context.Context, since AnswerFeedCursor) (changes []AnswerChange, next AnswerFeedCursor, reset bool, err error)
 }
 
+// PrimedAnswerReset holds a zero-cursor reset captured while no online store existed.
+type PrimedAnswerReset struct {
+	Changes []AnswerChange
+	Next    AnswerFeedCursor
+}
+
 // OnlineAnswerFeed binds a canonical filter identity to an answer change feed.
 type OnlineAnswerFeed struct {
-	Filter string
-	Source AnswerFeedSource
+	Filter    string
+	Source    AnswerFeedSource
+	ColdReset *PrimedAnswerReset
 }
 
 // OnlineAnswer holds the hydrated answer fields returned to a query caller.
