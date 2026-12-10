@@ -6,7 +6,7 @@ import unittest
 
 EXPECTED_GROUP = "${{ github.workflow }}-${{ github.event_name }}-${{ inputs.commit || github.event.pull_request.number || github.ref }}"
 EXPECTED_CANCEL = "${{ inputs.commit == '' && (github.event_name == 'pull_request' || github.event_name == 'push') }}"
-EXPECTED_DYNAMIC_PROFILES = 5
+EXPECTED_DYNAMIC_PROFILES = 3
 
 
 def load_workflow(name):

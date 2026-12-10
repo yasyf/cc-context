@@ -53,7 +53,7 @@ jobs:
   plan:
     if: github.event.action != 'closed'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     permissions:
       contents: read
       actions: read
@@ -94,6 +94,8 @@ jobs:
             macos=true
           fi
           echo "macos=$macos" >>"$GITHUB_OUTPUT"
+      - uses: ./.github/actions/wasm
+        if: steps.plan.outputs.core == 'true' || steps.plan.outputs.contracts == 'true'
       # A run that owes core records the tree it tests. If the run passes, a later
       # push of the same tree finds it and skips core (ci-plan.sh).
       - uses: actions/upload-artifact@v7
@@ -104,21 +106,10 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  wasm:
-    needs: plan
-    if: needs.plan.outputs.core == 'true' || needs.plan.outputs.contracts == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.commit || github.sha }}
-      - uses: ./.github/actions/wasm
-
   # The checks whose tests only run with an env var set: they trace syscalls or
   # write a cold-start journal, so the package test jobs skip them.
   contracts:
-    needs: [plan, wasm]
+    needs: plan
     if: needs.plan.outputs.contracts == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
@@ -173,7 +164,7 @@ jobs:
           path: ${{ runner.temp }}/contracts
           retention-days: 3
 
-  headlabel-caller:
+  checks:
     needs: plan
     if: needs.plan.outputs.core == 'true'
     runs-on: ubuntu-latest
@@ -182,8 +173,42 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.commit || github.sha }}
+      - name: Validate native workflow contracts
+        if: success() || failure()
+        run: |
+          bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.12/scripts/download-actionlint.bash) 1.7.12 "$RUNNER_TEMP"
+          "$RUNNER_TEMP/actionlint" -color
+          python3 .github/scripts/test-native-release-gates.py
+          python3 .github/scripts/test-go-hook-pins.py
+          python3 .github/scripts/test-ci-plan.py
+      - name: Plugin manifest version equals the pinned binrun descriptor
+        if: success() || failure()
+        run: |
+          manifest="$(jq -r .version plugin/.claude-plugin/plugin.json)"
+          cursor_manifest="$(jq -r .version .cursor-plugin/plugin.json)"
+          pinned="$(tail -n +2 plugin/bin/ccx.binrun | jq -r .version.static)"
+          echo "manifest=$manifest cursor_manifest=$cursor_manifest pinned=$pinned"
+          test "$manifest" = "$pinned"
+          test "$cursor_manifest" = "$pinned"
+      - uses: actions/setup-go@v6
+        id: setup-go
+        if: success() || failure()
+        with:
+          go-version-file: go.mod
+          check-latest: true
+          cache: false
+      - name: Release workflow contract tests
+        if: (success() || failure()) && steps.setup-go.outcome == 'success'
+        run: go test ./internal/releasecontract
+      - uses: dtolnay/rust-toolchain@stable
+        id: rust-toolchain
+        if: success() || failure()
+      - name: Rust format-core tests (Rust suite + corpus gate)
+        if: (success() || failure()) && steps.rust-toolchain.outcome == 'success'
+        run: cargo test --manifest-path format-core/Cargo.toml
       - name: Resolve pinned Git cache
         id: git
+        if: success() || failure()
         run: |
           version="$(sed -n 's/^version=//p' scripts/build-git.sh)"
           {
@@ -193,48 +218,37 @@ jobs:
           } >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v5
         id: git-cache
+        if: (success() || failure()) && steps.git.outcome == 'success'
         with:
           path: ${{ steps.git.outputs.prefix }}
           key: git-${{ steps.git.outputs.version }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.git.outputs.toolchain }}-${{ hashFiles('scripts/build-git.sh') }}
       - name: Build pinned Git
-        if: steps.git-cache.outputs.cache-hit != 'true'
+        id: build-git
+        if: (success() || failure()) && steps.git-cache.outcome == 'success' && steps.git-cache.outputs.cache-hit != 'true'
         env:
           PREFIX: ${{ steps.git.outputs.prefix }}
         run: bash scripts/build-git.sh "$PREFIX"
       - name: Select pinned Git
+        id: select-git
+        if: (success() || failure()) && steps.git-cache.outcome == 'success' && (steps.git-cache.outputs.cache-hit == 'true' || steps.build-git.outcome == 'success')
         env:
           PREFIX: ${{ steps.git.outputs.prefix }}
         run: echo "$PREFIX/bin" >> "$GITHUB_PATH"
       - name: Native headlabel availability, record and cursor contracts
+        id: headlabel
+        if: (success() || failure()) && steps.select-git.outcome == 'success'
         run: |
           set -euo pipefail
           python3 -I -B scripts/test_headlabel_check.py 2>&1 | tee "$RUNNER_TEMP/headlabel-caller.log"
       - uses: actions/upload-artifact@v7
-        if: always()
+        if: (success() || failure()) && steps.headlabel.outcome != 'skipped'
         with:
           name: headlabel-caller
           path: ${{ runner.temp }}/headlabel-caller.log
           retention-days: 3
 
-  release-gates:
-    needs: plan
-    if: needs.plan.outputs.core == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.commit || github.sha }}
-      - name: Validate native workflow contracts
-        run: |
-          bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.12/scripts/download-actionlint.bash) 1.7.12 "$RUNNER_TEMP"
-          "$RUNNER_TEMP/actionlint" -color
-          python3 .github/scripts/test-native-release-gates.py
-          python3 .github/scripts/test-go-hook-pins.py
-          python3 .github/scripts/test-ci-plan.py
-
   testbin:
-    needs: [plan, wasm]
+    needs: plan
     if: needs.plan.outputs.core == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
@@ -303,7 +317,7 @@ jobs:
           "$GITHUB_WORKSPACE/cli.test" -test.v "-test.timeout=${{ matrix.os == 'macos-latest' && '55m' || '23m' }}" "-test.run=$run"
 
   test-pkgs:
-    needs: [plan, wasm]
+    needs: plan
     if: needs.plan.outputs.core == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
@@ -356,15 +370,11 @@ jobs:
           fi
           echo "$pkgs" | xargs go test -race -timeout 30m
 
-  rust:
+  rust-macos:
     needs: plan
-    if: needs.plan.outputs.core == 'true'
-    runs-on: ${{ matrix.os }}
+    if: needs.plan.outputs.core == 'true' && needs.plan.outputs.macos == 'true'
+    runs-on: macos-latest
     timeout-minutes: 5
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ fromJSON(needs.plan.outputs.macos == 'true' && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -373,15 +383,11 @@ jobs:
       - name: Rust format-core tests (Rust suite + corpus gate)
         run: cargo test --manifest-path format-core/Cargo.toml
 
-  vet:
-    needs: [plan, wasm]
-    if: needs.plan.outputs.core == 'true'
-    runs-on: ${{ matrix.os }}
+  vet-macos:
+    needs: plan
+    if: needs.plan.outputs.core == 'true' && needs.plan.outputs.macos == 'true'
+    runs-on: macos-latest
     timeout-minutes: 8
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ fromJSON(needs.plan.outputs.macos == 'true' && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -392,43 +398,48 @@ jobs:
         run: go vet ./...
       - name: Build
         run: go build ./...
-      # Windows is not shipped, but internal/semsearch/index keeps a Windows
-      # mapping seam; this keeps it compiling.
-      - name: Cross-build the Windows semantic index
-        if: runner.os == 'Linux'
-        env:
-          CGO_ENABLED: "0"
-          GOOS: windows
-          GOARCH: amd64
-        run: go build ./internal/semsearch/index
 
   lint:
-    needs: [plan, wasm]
+    needs: plan
     if: needs.plan.outputs.core == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.commit || github.sha }}
       - uses: ./.github/actions/go
       - uses: ./.github/actions/wasm
+        id: wasm
+      - name: Vet
+        if: (success() || failure()) && steps.wasm.outcome == 'success'
+        run: go vet ./...
+      - name: Build
+        if: (success() || failure()) && steps.wasm.outcome == 'success'
+        run: go build ./...
+      - name: Cross-build the Windows semantic index
+        if: (success() || failure()) && steps.wasm.outcome == 'success'
+        env:
+          CGO_ENABLED: "0"
+          GOOS: windows
+          GOARCH: amd64
+        run: go build ./internal/semsearch/index
       - name: Resolve the pinned golangci-lint version
         id: golangci
-        # Single-sourced from mise.toml, the pin `task lint` resolves locally.
-        # A dropped pin fails here rather than floating back onto latest.
+        if: (success() || failure()) && steps.wasm.outcome == 'success'
         run: |
           pin="$(sed -n 's/^golangci-lint = "\(.*\)"$/\1/p' mise.toml)"
           test -n "$pin"
           echo "version=v$pin" >> "$GITHUB_OUTPUT"
       - name: golangci-lint
+        if: (success() || failure()) && steps.golangci.outcome == 'success'
         uses: golangci/golangci-lint-action@v9
         with:
           version: ${{ steps.golangci.outputs.version }}
 
   # The schedule, a dispatch, and a change to go.mod or go.sum (ci-plan.sh).
   vuln:
-    needs: [plan, wasm]
+    needs: plan
     if: needs.plan.outputs.vuln == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -444,7 +455,7 @@ jobs:
           govulncheck ./...
 
   hook-tests:
-    needs: [plan, wasm]
+    needs: plan
     if: needs.plan.outputs.core == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -495,21 +506,3 @@ jobs:
       # the harness.
       - name: Guard-pack pytest
         run: PYTHONPATH=plugin/capt-hook uv run --no-project --no-config --python 3.13 --with 'capt-hook>=12.77.0' --with pytest python -m pytest plugin/capt-hook/hooks/
-
-  descriptor-agreement:
-    needs: plan
-    if: needs.plan.outputs.core == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.commit || github.sha }}
-      - name: Plugin manifest version equals the pinned binrun descriptor
-        run: |
-          manifest="$(jq -r .version plugin/.claude-plugin/plugin.json)"
-          cursor_manifest="$(jq -r .version .cursor-plugin/plugin.json)"
-          pinned="$(tail -n +2 plugin/bin/ccx.binrun | jq -r .version.static)"
-          echo "manifest=$manifest cursor_manifest=$cursor_manifest pinned=$pinned"
-          test "$manifest" = "$pinned"
-          test "$cursor_manifest" = "$pinned"
