@@ -1,6 +1,7 @@
 package prstate
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 )
@@ -32,6 +33,23 @@ type Check struct {
 	ID       int64  `json:"-"`
 }
 
+// FailedCheck is one failing check on a head commit, marshaling to JSON as its
+// name so pr status --json keeps its string-array shape.
+type FailedCheck struct {
+	Name string
+	ID   int64
+}
+
+// MarshalJSON encodes c as its check name.
+func (c FailedCheck) MarshalJSON() ([]byte, error) {
+	return json.Marshal(c.Name)
+}
+
+// UnmarshalJSON decodes a check name into c.
+func (c *FailedCheck) UnmarshalJSON(data []byte) error {
+	return json.Unmarshal(data, &c.Name)
+}
+
 // CIState is the rolled-up check verdict for one head commit.
 type CIState string
 
@@ -46,12 +64,11 @@ const (
 
 // CIReport summarizes one head commit's checks.
 type CIReport struct {
-	State        CIState  `json:"state"`
-	Failing      []string `json:"failing,omitempty"`
-	FailedChecks []Check  `json:"-"`
-	Running      int      `json:"running,omitempty"`
-	Rollup       string   `json:"rollup,omitempty"`
-	Deferred     int      `json:"deferred_to,omitempty"`
+	State    CIState       `json:"state"`
+	Failing  []FailedCheck `json:"failing,omitempty"`
+	Running  int           `json:"running,omitempty"`
+	Rollup   string        `json:"rollup,omitempty"`
+	Deferred int           `json:"deferred_to,omitempty"`
 }
 
 // ClassifyCheck reads one GitHub check conclusion or status into its CheckClass.
@@ -112,8 +129,7 @@ func CIOf(rollup *Rollup) CIReport {
 	for _, c := range checks {
 		switch ClassifyCheck(c.State) {
 		case CheckFailed:
-			r.Failing = append(r.Failing, c.Name)
-			r.FailedChecks = append(r.FailedChecks, c)
+			r.Failing = append(r.Failing, FailedCheck{Name: c.Name, ID: c.ID})
 		case CheckRunning:
 			r.Running++
 		}
@@ -133,12 +149,6 @@ func CIOf(rollup *Rollup) CIReport {
 	return r
 }
 
-// String renders the CI report in the short form used by pull request summaries.
-func (ci CIReport) String() string {
-	s, _ := ci.Format(false)
-	return s
-}
-
 // Format renders the CI report, appending job ids after failing check runs when
 // withJobs is true, and reports whether any job id was written.
 func (ci CIReport) Format(withJobs bool) (string, bool) {
@@ -148,10 +158,12 @@ func (ci CIReport) Format(withJobs bool) (string, bool) {
 		parts := make([]string, n)
 		hasJob := false
 		for i := range n {
-			parts[i] = ci.Failing[i]
-			if withJobs && i < len(ci.FailedChecks) && ci.FailedChecks[i].ID != 0 {
-				parts[i] = fmt.Sprintf("%s job %d", ci.FailedChecks[i].Name, ci.FailedChecks[i].ID)
+			c := ci.Failing[i]
+			if withJobs && c.ID != 0 {
+				parts[i] = fmt.Sprintf("%s job %d", c.Name, c.ID)
 				hasJob = true
+			} else {
+				parts[i] = c.Name
 			}
 		}
 		rest := ""

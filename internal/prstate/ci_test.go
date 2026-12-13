@@ -1,6 +1,7 @@
 package prstate
 
 import (
+	"encoding/json"
 	"reflect"
 	"slices"
 	"testing"
@@ -124,13 +125,12 @@ func TestCIOf(t *testing.T) {
 				checkRun("e", "", "IN_PROGRESS", 55),
 			),
 			CIReport{
-				State:   CIRed,
-				Failing: []string{"a", "b", "buildkite/test", "d"},
-				FailedChecks: []Check{
-					{Name: "a", State: "FAILURE", ID: 11},
-					{Name: "b", State: "CANCELLED", ID: 22},
-					{Name: "buildkite/test", State: "ERROR", External: true},
-					{Name: "d", State: "TIMED_OUT", ID: 44},
+				State: CIRed,
+				Failing: []FailedCheck{
+					{Name: "a", ID: 11},
+					{Name: "b", ID: 22},
+					{Name: "buildkite/test"},
+					{Name: "d", ID: 44},
 				},
 				Running: 1,
 			},
@@ -142,9 +142,8 @@ func TestCIOf(t *testing.T) {
 			"external failure only carries no job id",
 			rollupOf("FAILURE", Context{Typename: "StatusContext", Context: "buildkite/test", State: "FAILURE"}),
 			CIReport{
-				State:        CIRed,
-				Failing:      []string{"buildkite/test"},
-				FailedChecks: []Check{{Name: "buildkite/test", State: "FAILURE", External: true}},
+				State:   CIRed,
+				Failing: []FailedCheck{{Name: "buildkite/test"}},
 			},
 			"ci red: buildkite/test",
 			"ci red: buildkite/test",
@@ -158,12 +157,41 @@ func TestCIOf(t *testing.T) {
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("CIOf = %+v, want %+v", got, tt.want)
 			}
-			if line := got.String(); line != tt.line {
-				t.Errorf("String() = %q, want %q", line, tt.line)
+			if line, hasJob := got.Format(false); line != tt.line || hasJob {
+				t.Errorf("Format(false) = (%q, %v), want (%q, false)", line, hasJob, tt.line)
 			}
 			if line, hasJob := got.Format(true); line != tt.jobLine || hasJob != tt.hasJob {
 				t.Errorf("Format(true) = (%q, %v), want (%q, %v)", line, hasJob, tt.jobLine, tt.hasJob)
 			}
 		})
+	}
+}
+
+func TestCIReportJSON(t *testing.T) {
+	t.Parallel()
+	in := CIReport{
+		State:   CIRed,
+		Failing: []FailedCheck{{Name: "a", ID: 11}, {Name: "buildkite/test"}},
+		Running: 1,
+	}
+	raw, err := json.Marshal(in)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	const wantJSON = `{"state":"red","failing":["a","buildkite/test"],"running":1}`
+	if string(raw) != wantJSON {
+		t.Errorf("Marshal = %s, want %s", raw, wantJSON)
+	}
+	var decoded CIReport
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	wantDecoded := CIReport{
+		State:   CIRed,
+		Failing: []FailedCheck{{Name: "a"}, {Name: "buildkite/test"}},
+		Running: 1,
+	}
+	if !reflect.DeepEqual(decoded, wantDecoded) {
+		t.Errorf("Unmarshal = %+v, want %+v", decoded, wantDecoded)
 	}
 }

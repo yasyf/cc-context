@@ -73,21 +73,21 @@ type statusBranch struct {
 // three-valued answer rather than a boolean, because UNKNOWN — which it returns
 // until it has computed the merge commit — is neither of the others.
 type statusPR struct {
-	Number         int            `json:"number"`
-	URL            string         `json:"url"`
-	State          string         `json:"state"`
-	Merged         bool           `json:"merged"`
-	Draft          bool           `json:"draft,omitempty"`
-	HasBody        bool           `json:"has_body"`
-	Head           string         `json:"head"`
-	Base           string         `json:"base"`
-	Files          int            `json:"files"`
-	Mergeable      string         `json:"mergeable"`
-	MergeState     string         `json:"merge_state"`
-	ReviewDecision string         `json:"review_decision,omitempty"`
-	Labels         []string       `json:"labels,omitempty"`
-	ChecksState    string         `json:"checks_state,omitempty"`
-	Required       []string       `json:"required_checks,omitempty"`
+	Number         int             `json:"number"`
+	URL            string          `json:"url"`
+	State          string          `json:"state"`
+	Merged         bool            `json:"merged"`
+	Draft          bool            `json:"draft,omitempty"`
+	HasBody        bool            `json:"has_body"`
+	Head           string          `json:"head"`
+	Base           string          `json:"base"`
+	Files          int             `json:"files"`
+	Mergeable      string          `json:"mergeable"`
+	MergeState     string          `json:"merge_state"`
+	ReviewDecision string          `json:"review_decision,omitempty"`
+	Labels         []string        `json:"labels,omitempty"`
+	ChecksState    string          `json:"checks_state,omitempty"`
+	Required       []string        `json:"required_checks,omitempty"`
 	Absent         []string        `json:"absent_checks,omitempty"`
 	Checks         []prstate.Check `json:"checks,omitempty"`
 	Reviews        []statusReview  `json:"reviews,omitempty"`

@@ -818,7 +818,8 @@ func renderPRQueue(repo string, reports []prStatusReport) string {
 			fmt.Fprintf(&b, " · %s", strings.ToLower(r.State))
 		}
 		if r.CI != nil {
-			b.WriteString(shipSep + r.CI.String())
+			line, _ := r.CI.Format(false)
+			b.WriteString(shipSep + line)
 		}
 		b.WriteString(shipSep + prApprovalValue(r.Approval) + shipSep + r.Verdict)
 		if r.Stale != nil {

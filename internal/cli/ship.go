@@ -2933,7 +2933,11 @@ func reportCIRuns(ctx context.Context, errW io.Writer, dir render.Dir, pr ciPR, 
 	}
 	switch {
 	case checks.State == prstate.CIRed:
-		return "CI failure", report, fmt.Errorf("ship: CI failed on the pushed commit: %s", strings.Join(checks.Failing, ", "))
+		names := make([]string, len(checks.Failing))
+		for i, c := range checks.Failing {
+			names[i] = c.Name
+		}
+		return "CI failure", report, fmt.Errorf("ship: CI failed on the pushed commit: %s", strings.Join(names, ", "))
 	case awaitErr != nil:
 		return "CI error", report, fmt.Errorf("ship: the shared pull request cache could not follow the checks on %s: %w", shortSHA(sha), awaitErr)
 	case checks.State == prstate.CIUnproven:
@@ -3020,7 +3024,11 @@ func shipAwaitChecks(ctx context.Context, errW io.Writer, pr ciPR, sha string) (
 		}
 		switch prWatchCIState(snap, open.PolledAt.Sub(headSince)) {
 		case prWatchCIRed:
-			return open, prstate.CIReport{State: prstate.CIRed, Failing: snap.Failing}, nil
+			failing := make([]prstate.FailedCheck, len(snap.Failing))
+			for i, name := range snap.Failing {
+				failing[i] = prstate.FailedCheck{Name: name}
+			}
+			return open, prstate.CIReport{State: prstate.CIRed, Failing: failing}, nil
 		case prWatchCIGreen:
 			ci := prstate.CIOf(open.Rollup)
 			prProveRedundantSkips(ctx, errW, pr.nwo, open, &ci)

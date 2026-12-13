@@ -81,10 +81,6 @@ type statusActor struct {
 	Typename string `json:"__typename"`
 }
 
-// statusContextNode is one entry of a check rollup, which is a CheckRun or a
-// commit status and spells its name and verdict differently in each case.
-type statusContextNode = prstate.Context
-
 // statusRef is a GraphQL object referenced only by its object id.
 type statusRef struct {
 	OID string `json:"oid"`
