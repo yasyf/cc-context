@@ -32,9 +32,10 @@ for descriptions and --comments for issue comments, review summaries, and
 review-thread comments merged newest first.
 
 The repository is the one owner/name#number or --repo names, else the current
-checkout's. Every pull request's title and status line always print; files,
-body, and comments share the remaining budget evenly across pull requests and
-name the narrower ccx vcs pr view call whenever anything is omitted.`,
+checkout's. Every pull request's title and status line always print; files
+(one per line), body, and comments share the remaining budget fairly across
+pull requests, cutting any section over its share with an omission footer and
+ending with one closing line naming the narrower ccx vcs pr view call.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runVcsPRView(cmd, args, o)
 		},

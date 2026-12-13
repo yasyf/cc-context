@@ -27,7 +27,7 @@ from captain_hook import (
 )
 from captain_hook.bindings import tokens
 
-from .common import SHELL_TOOLS, gh_read
+from .common import SHELL_TOOLS, gh_read, json_flagged, runs_ccx
 
 if TYPE_CHECKING:
     from captain_hook import Call, Command
@@ -55,43 +55,27 @@ PR_VIEW_NUDGE = (
 )
 
 
-def calls_gh(command: Command) -> bool:
-    match Path(command.unwrapped.executable).name, command.unwrapped.args:
+def gh_args(command: Command) -> tuple[str, ...] | None:
+    exe, args = Path(command.unwrapped.executable).name, command.unwrapped.args
+    if exe == "ccx" and args[:1] == ("format",) and "--" in args:
+        match args[args.index("--") + 1 :]:
+            case (inner_exe, *inner):
+                exe, args = Path(inner_exe).name, tuple(inner)
+            case _:
+                return None
+    match exe, args:
         case "gh", _:
-            return True
-        case "ccx", ("vcs", "gh", *_):
-            return True
-        case _:
-            return False
-
-
-def after_separator(args: tuple[str, ...]) -> tuple[str, ...]:
-    return args[args.index("--") + 1 :] if "--" in args else args
-
-
-def unwrap_gh_args(command: Command) -> tuple[str, ...] | None:
-    cmd = command.unwrapped
-    match Path(cmd.executable).name, cmd.args:
-        case "gh", args:
             return args
         case "ccx", ("vcs", "gh", *rest):
-            return after_separator(tuple(rest))
-        case "ccx", ("format", *rest) if "--" in rest:
-            match rest[rest.index("--") + 1 :]:
-                case [exe, *inner] if Path(exe).name == "gh":
-                    return tuple(inner)
-                case [exe, "vcs", "gh", *inner] if Path(exe).name == "ccx":
-                    return after_separator(tuple(inner))
-                case _:
-                    return None
+            return tuple(rest[rest.index("--") + 1 :]) if "--" in rest else tuple(rest)
         case _:
             return None
 
 
 def gh_pr_json_read(command: Command) -> bool:
-    match unwrap_gh_args(command):
+    match gh_args(command):
         case ("pr", verb, *rest) if verb in GH_PR_VIEW_VERBS:
-            return any(a == "--json" or a.startswith("--json=") for a in rest)
+            return json_flagged(tuple(rest))
         case _:
             return False
 
@@ -129,7 +113,7 @@ def char_at(text: str, byte: int) -> int:
 
 def polled(call: Call) -> bool:
     occ = call.occurrence
-    if occ.command.span is None or not calls_gh(call.command):
+    if occ.command.span is None or gh_args(call.command) is None:
         return False
     raw, start = occ.line.raw, char_at(occ.line.raw, occ.command.span[0])
     hosted = [] if occ.host is None else occ.host.command.args[-1:]
@@ -148,9 +132,9 @@ class GhInPollingLoop(CustomCommandLineCondition):
 class GhReadOnPinnedToken(CustomCommandLineCondition):
     def check_command_line(self, evt: BaseHookEvent, cl: CommandLine) -> bool:
         return any(
-            calls_gh(call.command)
+            gh_args(call.command) is not None
             and any(name in TOKEN_VARIABLES for name, _ in call.command.env)
-            and (gh_read(call.command) or Path(call.command.unwrapped.executable).name == "ccx")
+            and (gh_read(call.command) or runs_ccx(call.command))
             for call in evt.cmd.calls()
         )
 
@@ -235,17 +219,24 @@ nudge(
         Input(command="gh pr view 171 --json number,mergeable,mergeStateStatus,files --jq '...'"): Warn(
             pattern="ccx vcs pr view"
         ),
+        Input(command="/opt/homebrew/bin/gh pr list --json=number"): Warn(pattern="ccx vcs pr view"),
         Input(command="ccx vcs gh -- pr list --repo yasyf/cc-unichat --json number"): Warn(pattern="ccx vcs pr view"),
         Input(command="ccx vcs gh -- pr view 171 --json=body"): Warn(pattern="ccx vcs pr view"),
+        Input(command="ccx vcs gh --max-age 5m -- pr view 171 --json body"): Warn(pattern="ccx vcs pr view"),
         Input(command="ccx format -- gh pr view 171 --json body"): Warn(pattern="ccx vcs pr view"),
         Input(command="ccx format -- ccx vcs gh -- pr list --json number"): Warn(pattern="ccx vcs pr view"),
+        Input(command="ccx format --budget 2000 -- ccx vcs gh -- pr list --json number"): Warn(
+            pattern="ccx vcs pr view"
+        ),
         Input(command="gh pr merge 12 --squash"): Allow(),
         Input(command="gh pr comment 12 --body hi"): Allow(),
         Input(command="gh pr checks 12"): Allow(),
         Input(command="gh pr checks 12 --json name,state"): Allow(),
         Input(command="gh pr list --state open"): Allow(),
         Input(command="gh pr view 171"): Allow(),
+        Input(command="gh issue list --json number"): Allow(),
         Input(command="ccx vcs pr view -R yasyf/cc-unichat"): Allow(),
+        Input(command="ccx format -- kubectl get pods -o json"): Allow(),
         Input(command="gh pr list --json number # ccx:raw"): Allow(),
     },
 )
