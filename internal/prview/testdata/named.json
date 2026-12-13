@@ -1,0 +1,154 @@
+{
+  "data": {
+    "repository": {
+      "p0": {
+        "number": 175,
+        "title": "fix: close race",
+        "state": "MERGED",
+        "isDraft": false,
+        "mergeable": "UNKNOWN",
+        "mergeStateStatus": "UNKNOWN",
+        "reviewDecision": "APPROVED",
+        "additions": 5,
+        "deletions": 3,
+        "changedFiles": 1,
+        "baseRefName": "main",
+        "headRefName": "yasyf/fix",
+        "headRefOid": "daf60673e5d8a362d8057f1a1bb1188861f6fcd3",
+        "createdAt": "2026-12-10T15:00:00Z",
+        "updatedAt": "2026-12-13T14:00:00Z",
+        "commits": {
+          "nodes": [
+            {
+              "commit": {
+                "statusCheckRollup": {
+                  "state": "SUCCESS",
+                  "contexts": {
+                    "totalCount": 1,
+                    "nodes": [
+                      {
+                        "__typename": "CheckRun",
+                        "name": "build",
+                        "conclusion": "SUCCESS",
+                        "status": "COMPLETED",
+                        "startedAt": "2026-12-13T13:50:00Z",
+                        "databaseId": 301,
+                        "checkSuite": { "databaseId": 600, "workflowRun": { "workflow": { "databaseId": 20 } } }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "files": {
+          "totalCount": 1,
+          "nodes": [
+            { "path": "pkg/a.go", "additions": 5, "deletions": 3 }
+          ]
+        },
+        "body": "\u001b[31mFix\u001b[0m the race.\r\nSecond\u0007 line.",
+        "comments": {
+          "totalCount": 1,
+          "nodes": [
+            {
+              "databaseId": 7001,
+              "author": { "login": "alice" },
+              "createdAt": "2026-12-13T14:00:00Z",
+              "body": "Looks good after \u001b[1mrebase\u001b[0m."
+            }
+          ]
+        },
+        "reviews": {
+          "totalCount": 3,
+          "nodes": [
+            {
+              "databaseId": 6001,
+              "author": { "login": "bob" },
+              "state": "APPROVED",
+              "submittedAt": "2026-12-13T13:00:00Z",
+              "body": ""
+            },
+            {
+              "databaseId": 6002,
+              "author": { "login": "bot" },
+              "state": "COMMENTED",
+              "submittedAt": "2026-12-13T12:00:00Z",
+              "body": "One small nit."
+            },
+            {
+              "databaseId": 6003,
+              "author": { "login": "bot" },
+              "state": "COMMENTED",
+              "submittedAt": "2026-12-13T11:30:00Z",
+              "body": ""
+            }
+          ]
+        },
+        "reviewThreads": {
+          "totalCount": 2,
+          "nodes": [
+            {
+              "isResolved": true,
+              "isOutdated": false,
+              "path": "pkg/a.go",
+              "line": 42,
+              "comments": {
+                "totalCount": 1,
+                "nodes": [
+                  {
+                    "databaseId": 4001,
+                    "author": { "login": "carol" },
+                    "createdAt": "2026-12-13T11:00:00Z",
+                    "body": "Rename this helper."
+                  }
+                ]
+              }
+            },
+            {
+              "isResolved": false,
+              "isOutdated": true,
+              "path": "pkg/old.go",
+              "line": null,
+              "comments": {
+                "totalCount": 1,
+                "nodes": [
+                  {
+                    "databaseId": 4002,
+                    "author": null,
+                    "createdAt": "2026-12-13T10:00:00Z",
+                    "body": "Old path note."
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "p1": {
+        "number": 166,
+        "title": "old experiment",
+        "state": "CLOSED",
+        "isDraft": false,
+        "mergeable": "UNKNOWN",
+        "mergeStateStatus": "UNKNOWN",
+        "reviewDecision": "CHANGES_REQUESTED",
+        "additions": 0,
+        "deletions": 0,
+        "changedFiles": 0,
+        "baseRefName": "main",
+        "headRefName": "yasyf/closed",
+        "headRefOid": "abcdef123456",
+        "createdAt": "2026-12-13T14:59:45Z",
+        "updatedAt": "2026-12-13T14:59:45Z",
+        "commits": { "nodes": [] },
+        "files": { "totalCount": 0, "nodes": [] },
+        "body": "",
+        "comments": { "totalCount": 0, "nodes": [] },
+        "reviews": { "totalCount": 0, "nodes": [] },
+        "reviewThreads": { "totalCount": 0, "nodes": [] }
+      }
+    }
+  }
+}
