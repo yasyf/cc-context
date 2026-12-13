@@ -82,7 +82,7 @@ func TestStatusCheckBlockers(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got := strings.Join(prstate.CheckBlockers(&tt.pr), "\n")
+			got := strings.Join(statusCheckBlockers(&tt.pr), "\n")
 			if tt.want == "" {
 				if got != "" {
 					t.Errorf("blockers = %q, want none", got)
@@ -104,7 +104,7 @@ func TestStatusChecksValueIsBounded(t *testing.T) {
 	for i := range 200 {
 		pr.Checks = append(pr.Checks, prstate.Check{Name: fmt.Sprintf("shard-%d", i), State: "FAILURE", Required: true})
 	}
-	tally := prstate.ChecksValue(pr)
+	tally := statusChecksValue(pr)
 	if !strings.Contains(tally, "0 passed") || !strings.Contains(tally, "200 failed") {
 		t.Errorf("tally = %q, want 0 passed and 200 failed", tally)
 	}

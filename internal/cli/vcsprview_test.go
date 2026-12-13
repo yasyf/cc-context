@@ -54,7 +54,7 @@ func stubPRViewGitHub(t *testing.T, handle func(query string, vars map[string]an
 	}))
 	t.Cleanup(srv.Close)
 	prior := reviewsAPI
-	reviewsAPI = func() *ghapi.Client { return ghapi.New(srv.URL).Unwaiting() }
+	reviewsAPI = func() *ghapi.Client { return ghapi.NewWithToken(srv.URL, "test-token").Unfloored().Unwaiting() }
 	t.Cleanup(func() { reviewsAPI = prior })
 }
 
@@ -74,7 +74,7 @@ func TestPRViewOpenAndNamed(t *testing.T) {
 				`"createdAt":"2026-12-11T10:00:00Z","updatedAt":"2026-12-13T09:00:00Z",` +
 				`"files":{"totalCount":1,"nodes":[{"path":"cmd/daemon.go","additions":20,"deletions":5}]},` +
 				`"commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"FAILURE","contexts":{"nodes":[` +
-				`{"__typename":"CheckRun","databaseId":150123052436,"name":"test","status":"COMPLETED","conclusion":"FAILURE","completedAt":"2026-12-13T09:01:00Z"}` +
+				`{"__typename":"CheckRun","databaseId":150123052436,"name":"test","status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-12-13T09:01:00Z"}` +
 				`]}}}}]}}]}}}}`
 		}
 		return `{"data":{"repository":{` +

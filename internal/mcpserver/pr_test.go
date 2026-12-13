@@ -39,7 +39,7 @@ func stubMCPPRGitHub(t *testing.T, handle func(query string, vars map[string]any
 	}))
 	t.Cleanup(srv.Close)
 	prior := prViewAPI
-	prViewAPI = func() *ghapi.Client { return ghapi.New(srv.URL).Unwaiting() }
+	prViewAPI = func() *ghapi.Client { return ghapi.NewWithToken(srv.URL, "test-token").Unfloored().Unwaiting() }
 	t.Cleanup(func() { prViewAPI = prior })
 }
 

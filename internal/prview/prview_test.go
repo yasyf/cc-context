@@ -59,7 +59,7 @@ func newStubGitHub(t *testing.T, replies ...string) *stubGitHub {
 		_, _ = w.Write([]byte(reply))
 	}))
 	t.Cleanup(srv.Close)
-	stub.client = ghapi.NewWithToken(srv.URL, "test-token")
+	stub.client = ghapi.NewWithToken(srv.URL, "test-token").Unfloored().Unwaiting()
 	return stub
 }
 
