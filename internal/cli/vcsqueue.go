@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/yasyf/cc-context/internal/prstate"
+	"github.com/yasyf/cc-context/internal/render"
 )
 
 // mqLabel and mqLabelFast are the labels Graphite's merge queue watches, and
@@ -375,7 +376,7 @@ func mqValue(q statusQueue, head string) string {
 	case q.Drifted():
 		segs = append(segs,
 			fmt.Sprintf("holding %s, head is %s", shortSHA(q.Held), shortSHA(head)),
-			fmt.Sprintf("%d %s would not land", len(q.Dropped), plural(len(q.Dropped), "commit", "commits")))
+			fmt.Sprintf("%d %s would not land", len(q.Dropped), render.Plural(len(q.Dropped), "commit", "commits")))
 	case q.Held != "":
 		segs = append(segs, "holding the branch head")
 	}
@@ -383,14 +384,6 @@ func mqValue(q statusQueue, head string) string {
 		segs = append(segs, q.Detail)
 	}
 	return strings.Join(segs, shipSep)
-}
-
-// plural picks one of the two spellings of a noun for n.
-func plural(n int, one, many string) string {
-	if n == 1 {
-		return one
-	}
-	return many
 }
 
 // shortSHA abbreviates a commit to the eight characters git logs it as.

@@ -102,7 +102,7 @@ func runVcsJobLog(cmd *cobra.Command, id int64, repo string, budget int, failed 
 }
 
 func failedTests(log string) []string {
-	step, _, ended := strings.Cut(ansiRE.ReplaceAllString(log, ""), jobStepFailed)
+	step, _, ended := strings.Cut(render.ANSIRE.ReplaceAllString(log, ""), jobStepFailed)
 	run := step[:max(strings.LastIndex(step, "\n"), 0)]
 	headers := pytestSummaryRE.FindAllStringIndex(run, -1)
 	if !ended || len(headers) == 0 || !pytestEndRE.MatchString(run[strings.LastIndex(run, "\n")+1:]) {

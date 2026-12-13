@@ -383,7 +383,7 @@ func fetchGuidelinesContributing(ctx context.Context, nwo string) (*guidelinesCo
 	if err != nil {
 		return nil, fmt.Errorf("gh api %s: %w", url, err)
 	}
-	return &guidelinesContributingFile{Path: guidelinesContentsPath(url), Body: ansiRE.ReplaceAllString(body, "")}, nil
+	return &guidelinesContributingFile{Path: guidelinesContentsPath(url), Body: render.ANSIRE.ReplaceAllString(body, "")}, nil
 }
 
 // guidelinesContentsPath reads the repo-relative path out of a contents API URL

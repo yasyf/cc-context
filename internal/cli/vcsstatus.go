@@ -435,7 +435,7 @@ func statusBlockers(b statusBranch) []string {
 			b.Parent, pr.Number, pr.Base))
 	}
 	if q := pr.Queue; q != nil && q.Drifted() {
-		noun := plural(len(q.Dropped), "commit", "commits")
+		noun := render.Plural(len(q.Dropped), "commit", "commits")
 		verb := fmt.Sprintf("is holding %s, so %d %s would not land", shortSHA(q.Held), len(q.Dropped), noun)
 		if pr.Merged {
 			verb = fmt.Sprintf("landed %s, so %d %s never landed", shortSHA(q.Held), len(q.Dropped), noun)
@@ -609,7 +609,7 @@ func statusDirtyValue(st vcsStatus) string {
 	if !st.Dirty {
 		return "no"
 	}
-	noun := plural(len(st.DirtyFiles), "file", "files")
+	noun := render.Plural(len(st.DirtyFiles), "file", "files")
 	named := st.DirtyFiles
 	rest := ""
 	if len(named) > statusDirtyPaths {
@@ -638,7 +638,7 @@ func statusTrunkValue(st vcsStatus) string {
 		case ts.Stale:
 			held += ", tree gone"
 		case ts.Dirty > 0:
-			held += fmt.Sprintf(", %d uncommitted %s", ts.Dirty, plural(ts.Dirty, "file", "files"))
+			held += fmt.Sprintf(", %d uncommitted %s", ts.Dirty, render.Plural(ts.Dirty, "file", "files"))
 		}
 		segs = append(segs, held)
 	}
@@ -695,7 +695,7 @@ func statusPRValue(pr statusPR) string {
 		segs = append(segs, "no body")
 	}
 	if pr.Files > 0 {
-		segs = append(segs, fmt.Sprintf("%d %s", pr.Files, plural(pr.Files, "file", "files")))
+		segs = append(segs, fmt.Sprintf("%d %s", pr.Files, render.Plural(pr.Files, "file", "files")))
 	}
 	return strings.Join(append(segs, shortSHA(pr.Head), pr.URL), shipSep)
 }

@@ -390,7 +390,7 @@ func renderCleanupReport(r cleanup.Report) string {
 		b.WriteString(cleanupJobLine(job, r.Paused) + "\n")
 	}
 	if r.Omitted > 0 {
-		fmt.Fprintf(&b, "omitted %d more %s\n", r.Omitted, plural(r.Omitted, "job", "jobs"))
+		fmt.Fprintf(&b, "omitted %d more %s\n", r.Omitted, render.Plural(r.Omitted, "job", "jobs"))
 	}
 	for _, d := range r.Damaged {
 		b.WriteString(strings.Join([]string{"damaged " + d.ID, d.Error}, shipSep) + "\n")
@@ -424,7 +424,7 @@ func governorSegment(g cleanup.Governor) string {
 }
 
 func paceSegment(p cleanup.Pace) string {
-	return fmt.Sprintf("%d %s · %.0f entries/s", p.Workers, plural(p.Workers, "worker", "workers"), p.Rate)
+	return fmt.Sprintf("%d %s · %.0f entries/s", p.Workers, render.Plural(p.Workers, "worker", "workers"), p.Rate)
 }
 
 func countsLine(counts map[string]int) string {
@@ -437,7 +437,7 @@ func countsLine(counts map[string]int) string {
 		total += counts[state]
 		segs = append(segs, fmt.Sprintf("%d %s", counts[state], strings.Replace(state, ":", " ", 1)))
 	}
-	return strings.Join(append([]string{fmt.Sprintf("%d %s", total, plural(total, "job", "jobs"))}, segs...), shipSep)
+	return strings.Join(append([]string{fmt.Sprintf("%d %s", total, render.Plural(total, "job", "jobs"))}, segs...), shipSep)
 }
 
 func cleanupJobLine(job cleanup.Job, paused bool) string {

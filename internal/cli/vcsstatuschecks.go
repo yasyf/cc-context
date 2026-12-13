@@ -114,7 +114,7 @@ func statusUnverifiedValue(checks []prstate.Check) string {
 		return ""
 	}
 	return strings.Join(names, ", ") + shipSep +
-		"a build system rollup — a shard that soft-failed inside " + plural(len(names), "it", "one") +
+		"a build system rollup — a shard that soft-failed inside " + render.Plural(len(names), "it", "one") +
 		" still reports success here; open it to read the shards"
 }
 

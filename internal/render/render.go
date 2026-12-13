@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -669,6 +670,30 @@ func tolerated(code int, okCodes []int) bool {
 // BudgetBytes is the output size budgetTokens covers, at Cap's estimate.
 func BudgetBytes(budgetTokens int) int {
 	return budgetTokens * charsPerToken
+}
+
+// ANSIRE matches terminal escape sequences (CSI colour and cursor moves, OSC
+// titles and links, and short charset escapes).
+var ANSIRE = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[ -/]*[0-~]`)
+
+// SanitizeBody strips terminal escape sequences and C0 control characters
+// besides newline and tab from body.
+func SanitizeBody(body string) string {
+	body = ANSIRE.ReplaceAllString(body, "")
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 && r != '\n' && r != '\t' {
+			return -1
+		}
+		return r
+	}, body)
+}
+
+// Plural returns one when n is 1 and many otherwise.
+func Plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
 }
 
 // Cap trims s to budgetTokens (estimated as len/4). When it trims, it cuts at a

@@ -1127,7 +1127,7 @@ func dryRunScopeValue(r shipDryRun) string {
 	if len(r.named) == 0 && len(r.staged) == 0 {
 		return "nothing to commit"
 	}
-	segs := []string{fmt.Sprintf("%d %s named", len(r.named), plural(len(r.named), "file", "files"))}
+	segs := []string{fmt.Sprintf("%d %s named", len(r.named), render.Plural(len(r.named), "file", "files"))}
 	if len(r.named) > 0 {
 		segs = append(segs, dryRunPathValue(r.named))
 	}

@@ -10,7 +10,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -62,11 +61,6 @@ var (
 	shipCIWatchInterval = time.Minute
 	shipCIWatchTimeout  = 12 * time.Hour
 )
-
-// ansiRE matches terminal escape sequences (CSI colour and cursor moves, OSC
-// titles and links, and short charset escapes) so a captured log can be stripped
-// to plain text before it is budget-capped.
-var ansiRE = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[ -/]*[0-~]`)
 
 var errShipMessageRequired = errors.New("ship: -m/--message is required unless --amend, --no-commit, or --pr-title")
 
@@ -3129,7 +3123,7 @@ func ciFailureDetail(ctx context.Context, dir render.Dir, id string, view ciView
 	}
 	if log, err := ghRead(ctx, dir, []string{"run", "view", id, "--log-failed"}); err != nil {
 		lines = append(lines, fmt.Sprintf("log unavailable: %v", err))
-	} else if excerpt := strings.TrimRight(render.Cap(ansiRE.ReplaceAllString(log, ""), budget), "\n"); excerpt != "" {
+	} else if excerpt := strings.TrimRight(render.Cap(render.ANSIRE.ReplaceAllString(log, ""), budget), "\n"); excerpt != "" {
 		lines = append(lines, excerpt)
 	}
 	return append(lines, fmt.Sprintf("full log: gh run view %s --log-failed", id)+shipSep+"triage: spawn the cc-context:ci-triage agent with this run id")
