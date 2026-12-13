@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/yasyf/cc-context/internal/prstate"
 	"github.com/yasyf/cc-context/internal/render"
 	"github.com/yasyf/cc-context/internal/vcs"
 )
@@ -87,26 +88,12 @@ type statusPR struct {
 	Labels         []string       `json:"labels,omitempty"`
 	ChecksState    string         `json:"checks_state,omitempty"`
 	Required       []string       `json:"required_checks,omitempty"`
-	Absent         []string       `json:"absent_checks,omitempty"`
-	Checks         []statusCheck  `json:"checks,omitempty"`
-	Reviews        []statusReview `json:"reviews,omitempty"`
-	Queue          *statusQueue   `json:"queue,omitempty"`
-	Mergeability   string         `json:"mergeability,omitempty"`
-	Downstack      int            `json:"downstack,omitempty"`
-}
-
-// statusCheck is one check on the head commit. Required is membership of the
-// base branch's protection rule, and is false for every check when nobody may
-// read the rules — the report says nothing about requirements in that case.
-// External marks a check the API only relays: a build system reports one
-// aggregate status upstream, and the verdicts of the jobs inside it never
-// arrive here.
-type statusCheck struct {
-	Name     string `json:"name"`
-	State    string `json:"state"`
-	Required bool   `json:"required,omitempty"`
-	External bool   `json:"external,omitempty"`
-	ID       int64  `json:"-"`
+	Absent         []string        `json:"absent_checks,omitempty"`
+	Checks         []prstate.Check `json:"checks,omitempty"`
+	Reviews        []statusReview  `json:"reviews,omitempty"`
+	Queue          *statusQueue    `json:"queue,omitempty"`
+	Mergeability   string          `json:"mergeability,omitempty"`
+	Downstack      int             `json:"downstack,omitempty"`
 }
 
 // statusReview is one reviewer's standing verdict. Stale means it was cast on a

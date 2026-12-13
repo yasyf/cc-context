@@ -62,12 +62,12 @@ func (s prWatchSnapshot) terminal() bool { return s.State != "" && s.State != "O
 func (s prWatchSnapshot) landed() bool { return s.terminal() && s.Squash != "" }
 
 func (s prWatchSnapshot) jobSettled() bool {
-	return s.Job != "" && statusClassify(s.Job) != statusRunning
+	return s.Job != "" && prstate.ClassifyCheck(s.Job) != prstate.CheckRunning
 }
 
 func (s prWatchSnapshot) jobReport(repo string) string {
 	state := strings.ToLower(s.Job) + " on " + sha9(s.Head)
-	if statusClassify(s.Job) != statusFailed || s.JobID == 0 {
+	if prstate.ClassifyCheck(s.Job) != prstate.CheckFailed || s.JobID == 0 {
 		return state
 	}
 	return fmt.Sprintf("%s: ccx vcs job-log %d -R %s", state, s.JobID, repo)
@@ -227,11 +227,11 @@ func (s prWatchSource) poll(ctx context.Context, numbers []int, prev map[int]prW
 func prWatchJobState(rollup *statusRollup, job string, onHead time.Duration) (string, int64) {
 	state, id := "", int64(0)
 	if rollup != nil {
-		for _, check := range statusChecks(rollup) {
+		for _, check := range prstate.Checks(rollup) {
 			if check.Name != job {
 				continue
 			}
-			if state == "" || statusClassify(check.State) == statusRunning || statusClassify(check.State) == statusFailed && statusClassify(state) != statusRunning {
+			if state == "" || prstate.ClassifyCheck(check.State) == prstate.CheckRunning || prstate.ClassifyCheck(check.State) == prstate.CheckFailed && prstate.ClassifyCheck(state) != prstate.CheckRunning {
 				state, id = check.State, check.ID
 			}
 		}
@@ -241,7 +241,7 @@ func prWatchJobState(rollup *statusRollup, job string, onHead time.Duration) (st
 		return state, id
 	case onHead >= prWatchJobAppear:
 		return prWatchJobAbsent, 0
-	case onHead >= prWatchJobRegister && rollup != nil && rollup.UnfinishedActions == 0 && rollup.State != "" && statusClassify(rollup.State) != statusRunning:
+	case onHead >= prWatchJobRegister && rollup != nil && rollup.UnfinishedActions == 0 && rollup.State != "" && prstate.ClassifyCheck(rollup.State) != prstate.CheckRunning:
 		return prWatchJobAbsent, 0
 	}
 	return "", 0
@@ -298,12 +298,12 @@ func prWatchSnapshotOf(number int, pr prstate.PR, trunk prstate.Trunk, prev prWa
 // requires has reported on it: a build system that has not yet created its
 // build for the head leaves the rollup green on bookkeeping checks alone.
 func prWatchChecks(rollup *statusRollup, required []string) (bool, []string) {
-	checks := statusChecks(rollup)
-	green := rollup.UnfinishedActions == 0 && (rollup.State == "SUCCESS" || prCIOf(rollup).State == prCIGreen) &&
+	checks := prstate.Checks(rollup)
+	green := rollup.UnfinishedActions == 0 && (rollup.State == "SUCCESS" || prstate.CIOf(rollup).State == prstate.CIGreen) &&
 		len(statusAbsentChecks(required, checks)) == 0
 	var failing []string
 	for _, check := range checks {
-		if statusClassify(check.State) == statusFailed {
+		if prstate.ClassifyCheck(check.State) == prstate.CheckFailed {
 			failing = append(failing, check.Name)
 		}
 	}
@@ -542,7 +542,7 @@ func (r prWatchRun) reachedJob(watched []int, snaps map[int]prWatchSnapshot) (bo
 		switch {
 		case snap.jobSettled() && snap.Job == prWatchJobAbsent:
 			unmet = append(unmet, fmt.Sprintf("%s#%d head %s has no %s check", r.opts.repo, n, sha9(snap.Head), r.opts.job))
-		case snap.jobSettled() && statusClassify(snap.Job) == statusFailed:
+		case snap.jobSettled() && prstate.ClassifyCheck(snap.Job) == prstate.CheckFailed:
 			unmet = append(unmet, fmt.Sprintf("%s#%d %s", r.opts.repo, n, snap.jobReport(r.opts.repo)))
 		case snap.jobSettled():
 		case snap.terminal():

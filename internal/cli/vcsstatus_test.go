@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/yasyf/cc-context/internal/prstate"
 	"github.com/yasyf/cc-context/internal/render"
 	"github.com/yasyf/cc-context/internal/vcs"
 	"github.com/yasyf/cc-context/internal/vcstest"
@@ -337,28 +338,6 @@ func TestVcsStatusRetainsBranchBlockersWithHeldTrunk(t *testing.T) {
 	}
 }
 
-func TestStatusChecksReadsEachVerdictAndSkipsGraphite(t *testing.T) {
-	t.Parallel()
-	rollup := &statusRollup{State: "PENDING"}
-	rollup.Contexts.Nodes = []statusContextNode{
-		{Typename: "CheckRun", Name: "label", Conclusion: "SUCCESS", Status: "COMPLETED"},
-		{Typename: "CheckRun", Name: "build", Status: "IN_PROGRESS"},
-		{Typename: "StatusContext", Context: "buildkite/tests", State: "PENDING"},
-		{Typename: "CheckRun", Name: "Graphite / mergeability_check", Status: "IN_PROGRESS"},
-	}
-	want := []statusCheck{
-		{Name: "label", State: "SUCCESS"},
-		{Name: "build", State: "IN_PROGRESS"},
-		{Name: "buildkite/tests", State: "PENDING", External: true},
-	}
-	if got := statusChecks(rollup); !slices.Equal(got, want) {
-		t.Errorf("statusChecks() = %+v, want %+v", got, want)
-	}
-	if got := statusChecks(nil); got != nil {
-		t.Errorf("statusChecks(nil) = %+v, want nil", got)
-	}
-}
-
 func TestStatusMergeabilityBlockers(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -527,7 +506,7 @@ func TestStatusBlockersNamesEveryHold(t *testing.T) {
 			HasBody:        true,
 			Mergeable:      "MERGEABLE",
 			ReviewDecision: "APPROVED",
-			Checks: []statusCheck{
+			Checks: []prstate.Check{
 				{Name: "buildkite/tests", State: "FAILURE", Required: true},
 				{Name: "ai-review", State: "FAILURE"},
 			},

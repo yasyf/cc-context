@@ -544,7 +544,7 @@ func statusBuildPR(node statusPRNode, landed bool, activity string, drafts map[i
 		MergeState:     node.MergeStateStatus,
 		ReviewDecision: node.ReviewDecision,
 		Labels:         statusLabels(node),
-		Checks:         statusChecks(statusRollupOf(node)),
+		Checks:         prstate.Checks(statusRollupOf(node)),
 		Reviews:        statusReviews(node),
 	}
 	if rollup := statusRollupOf(node); rollup != nil {
@@ -592,31 +592,6 @@ func statusLabels(node statusPRNode) []string {
 		labels = append(labels, l.Name)
 	}
 	return labels
-}
-
-// statusChecks flattens the head commit's rollup, reading a CheckRun's verdict
-// off its conclusion and an unfinished one off its status. Graphite's
-// mergeability check is left out: Graphite holds it in progress while the pull
-// request waits on its stack, so it grades nothing on the head.
-func statusChecks(rollup *statusRollup) []statusCheck {
-	if rollup == nil {
-		return nil
-	}
-	var checks []statusCheck
-	for _, c := range rollup.Contexts.Nodes {
-		check := statusCheck{Name: c.Context, State: c.State, External: true}
-		if c.Typename == "CheckRun" {
-			check = statusCheck{Name: c.Name, State: c.Conclusion, ID: c.DatabaseID}
-			if c.Conclusion == "" {
-				check.State = c.Status
-			}
-		}
-		if check.Name == gtMergeabilityCheck {
-			continue
-		}
-		checks = append(checks, check)
-	}
-	return checks
 }
 
 // statusReviews reads each reviewer's standing verdict and whether it still
@@ -752,7 +727,7 @@ func statusPeers(ctx context.Context, l lane, bases []string) map[string][]strin
 				continue
 			}
 			var names []string
-			for _, c := range statusChecks(rollup) {
+			for _, c := range prstate.Checks(rollup) {
 				names = append(names, c.Name)
 			}
 			peers = append(peers, names)

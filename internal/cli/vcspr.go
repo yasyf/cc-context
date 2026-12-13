@@ -34,16 +34,6 @@ const (
 	prQueueUnknown   prQueueState = "unknown"
 )
 
-type prCIState string
-
-const (
-	prCIGreen    prCIState = "green"
-	prCIRed      prCIState = "red"
-	prCIPending  prCIState = "pending"
-	prCINone     prCIState = "none"
-	prCIUnproven prCIState = "unproven"
-)
-
 type prApprovalState string
 
 const (
@@ -60,7 +50,6 @@ const (
 )
 
 const (
-	gtMergeabilityCheck  = "Graphite / mergeability_check"
 	gtRestackPrefix      = "NEEDS_RESTACK"
 	gtParentLanded       = "NEEDS_RESTACK__BASE_BRANCH_MERGED"
 	gtWaitingOnDownstack = "WAITING_ON_DOWNSTACK"
@@ -69,7 +58,6 @@ const (
 const reviewBotCheck = "ai-review"
 
 const (
-	prNamedFailures    = 3
 	prStatusWorkers    = 8
 	prMergeabilityPage = 100
 )
@@ -96,21 +84,13 @@ type prQueueReport struct {
 
 type prStatusReport struct {
 	prQueueReport
-	CI           *prCIReport      `json:"ci,omitempty"`
-	Approval     prApprovalReport `json:"approval"`
-	Mergeability string           `json:"mergeability,omitempty"`
-	Downstack    int              `json:"downstack,omitempty"`
-	Verdict      string           `json:"verdict"`
-	Unread       string           `json:"unread,omitempty"`
-	QueueUnread  bool             `json:"queueUnread,omitempty"`
-}
-
-type prCIReport struct {
-	State    prCIState `json:"state"`
-	Failing  []string  `json:"failing,omitempty"`
-	Running  int       `json:"running,omitempty"`
-	Rollup   string    `json:"rollup,omitempty"`
-	Deferred int       `json:"deferred_to,omitempty"`
+	CI           *prstate.CIReport `json:"ci,omitempty"`
+	Approval     prApprovalReport  `json:"approval"`
+	Mergeability string            `json:"mergeability,omitempty"`
+	Downstack    int               `json:"downstack,omitempty"`
+	Verdict      string            `json:"verdict"`
+	Unread       string            `json:"unread,omitempty"`
+	QueueUnread  bool              `json:"queueUnread,omitempty"`
 }
 
 type prApprovalReport struct {
@@ -506,7 +486,7 @@ func newPRStatusReport(ctx context.Context, warn io.Writer, repo string, r prQue
 	r.Head = pr.HeadRefOid
 	report := prStatusReport{prQueueReport: r, Approval: prApprovalOf(pr), Mergeability: pr.Mergeability, Downstack: downstack}
 	if r.Queue != prQueueLanded {
-		ci := prCIOf(pr.Rollup)
+		ci := prstate.CIOf(pr.Rollup)
 		prProveRedundantSkips(ctx, warn, repo, pr, &ci)
 		report.CI = &ci
 	}
@@ -625,32 +605,6 @@ func prQueueOf(info gtapi.PullRequestInfo, pr prstate.PR, landedOn string) prQue
 	return classifyPRQueue(info, pr.Mergeability, landedOn, activity)
 }
 
-func prCIOf(rollup *prstate.Rollup) prCIReport {
-	checks := statusChecks(rollup)
-	r := prCIReport{State: prCINone}
-	for _, c := range checks {
-		switch statusClassify(c.State) {
-		case statusFailed:
-			r.Failing = append(r.Failing, c.Name)
-		case statusRunning:
-			r.Running++
-		}
-	}
-	switch {
-	case len(r.Failing) > 0:
-		r.State = prCIRed
-	case r.Running > 0:
-		r.State = prCIPending
-	case rollup != nil && statusClassify(rollup.State) == statusFailed:
-		r.State, r.Rollup = prCIRed, rollup.State
-	case rollup != nil && rollup.UnfinishedActions > 0:
-		r.State, r.Running = prCIPending, rollup.UnfinishedActions
-	case statusGraded(checks) > 0:
-		r.State = prCIGreen
-	}
-	return r
-}
-
 func prApprovalOf(pr prstate.PR) prApprovalReport {
 	var r prApprovalReport
 	for _, review := range pr.Reviews {
@@ -740,13 +694,13 @@ func prVerdict(r prStatusReport, pr prstate.PR) string {
 		causes = append(causes, cause)
 	}
 	switch r.CI.State {
-	case prCIRed:
+	case prstate.CIRed:
 		causes = append(causes, "ci-red")
-	case prCIPending:
+	case prstate.CIPending:
 		causes = append(causes, "ci-pending")
-	case prCINone:
+	case prstate.CINone:
 		causes = append(causes, "no-ci")
-	case prCIUnproven:
+	case prstate.CIUnproven:
 		causes = append(causes, "ci-unproven")
 	}
 	switch r.Approval.State {
@@ -864,7 +818,7 @@ func renderPRQueue(repo string, reports []prStatusReport) string {
 			fmt.Fprintf(&b, " · %s", strings.ToLower(r.State))
 		}
 		if r.CI != nil {
-			b.WriteString(shipSep + prCIValue(*r.CI))
+			b.WriteString(shipSep + r.CI.String())
 		}
 		b.WriteString(shipSep + prApprovalValue(r.Approval) + shipSep + r.Verdict)
 		if r.Stale != nil {
@@ -879,28 +833,6 @@ func renderPRQueue(repo string, reports []prStatusReport) string {
 		b.WriteString("\n")
 	}
 	return b.String()
-}
-
-func prCIValue(ci prCIReport) string {
-	switch {
-	case len(ci.Failing) > 0:
-		named, rest := ci.Failing, ""
-		if len(named) > prNamedFailures {
-			named, rest = named[:prNamedFailures], fmt.Sprintf(" +%d more", len(ci.Failing)-prNamedFailures)
-		}
-		return "ci red: " + strings.Join(named, ", ") + rest
-	case ci.Rollup != "":
-		return "ci red: rollup " + strings.ToLower(ci.Rollup)
-	case ci.State == prCIUnproven:
-		return "ci unproven: redundant skip, no full run"
-	case ci.State == prCIPending && ci.Deferred != 0:
-		return fmt.Sprintf("ci pending: %d running, full run on #%d", ci.Running, ci.Deferred)
-	case ci.State == prCIPending:
-		return fmt.Sprintf("ci pending: %d running", ci.Running)
-	case ci.Deferred != 0:
-		return fmt.Sprintf("ci green: full run on #%d", ci.Deferred)
-	}
-	return "ci " + string(ci.State)
 }
 
 func prApprovalValue(a prApprovalReport) string {

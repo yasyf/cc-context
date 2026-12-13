@@ -6,67 +6,29 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/yasyf/cc-context/internal/prstate"
 	"github.com/yasyf/cc-context/internal/render"
 )
 
-// statusNamedChecks caps how many checks the notable line names.
 const statusNamedChecks = 8
 
-// statusRuleRequiredChecks is the ruleset rule that makes a status check
-// required, as it is typed on the wire.
 const statusRuleRequiredChecks = "REQUIRED_STATUS_CHECKS"
 
-// statusClass is what one check state does to a merge. Neutral and skipped are
-// classes of their own rather than kinds of pass: a neutral run holds the merge
-// while every other check is green, and a skipped one reported without running,
-// which is how a cached step lands a success nobody computed.
-type statusClass int
-
-const (
-	statusPassed statusClass = iota
-	statusFailed
-	statusNeutral
-	statusSkipped
-	statusRunning
-)
-
-// statusClassify reads one check state. A state added to the API since this was
-// written classifies as failed and is named verbatim, because a state filed
-// with the passes is how a red pull request reports as ready to land.
-func statusClassify(state string) statusClass {
-	switch state {
-	case "SUCCESS":
-		return statusPassed
-	case "SKIPPED":
-		return statusSkipped
-	case "NEUTRAL":
-		return statusNeutral
-	case "QUEUED", "IN_PROGRESS", "PENDING", "WAITING", "REQUESTED", "EXPECTED":
-		return statusRunning
-	default:
-		return statusFailed
-	}
-}
-
-// statusCheckBlockers names what the checks on the head do to the merge. The
-// rollup over them is not consulted here: it reports success over a neutral
-// hold, over a required check that skipped without running, and over a required
-// check that never reported at all.
 func statusCheckBlockers(pr *statusPR) []string {
 	var out []string
 	reported := make(map[string]bool, len(pr.Checks))
 	for _, c := range pr.Checks {
 		reported[c.Name] = true
-		switch statusClassify(c.State) {
-		case statusFailed:
+		switch prstate.ClassifyCheck(c.State) {
+		case prstate.CheckFailed:
 			if c.Required {
 				out = append(out, "required check "+c.Name+" is "+strings.ToLower(c.State))
 			}
-		case statusNeutral:
+		case prstate.CheckNeutral:
 			if c.Required {
 				out = append(out, "check "+c.Name+" is neutral — a neutral run holds the merge, it does not clear it")
 			}
-		case statusSkipped:
+		case prstate.CheckSkipped:
 			if c.Required {
 				out = append(out, "required check "+c.Name+" was skipped — it reported without running")
 			}
@@ -77,23 +39,20 @@ func statusCheckBlockers(pr *statusPR) []string {
 			out = append(out, "required check "+name+" has not reported on "+shortSHA(pr.Head))
 		}
 	}
-	if len(pr.Checks) > 0 && statusGraded(pr.Checks) == 0 {
+	if len(pr.Checks) > 0 && prstate.GradedChecks(pr.Checks) == 0 {
 		out = append(out, "nothing on this head reached a verdict — every check here skipped, held, or is still running")
 	}
 	return append(out, statusRollupBlocker(pr)...)
 }
 
-// statusRollupBlocker names a rollup that disagrees with everything under it.
-// A cancelled build leaves the commit status non-success with no failing check
-// to point at, and nothing else in the report would show it.
 func statusRollupBlocker(pr *statusPR) []string {
 	switch pr.ChecksState {
 	case "", "SUCCESS", "PENDING", "EXPECTED":
 		return nil
 	}
 	for _, c := range pr.Checks {
-		switch statusClassify(c.State) {
-		case statusFailed, statusNeutral, statusRunning:
+		switch prstate.ClassifyCheck(c.State) {
+		case prstate.CheckFailed, prstate.CheckNeutral, prstate.CheckRunning:
 			return nil
 		}
 	}
@@ -101,21 +60,17 @@ func statusRollupBlocker(pr *statusPR) []string {
 		" with nothing under it failing — a cancelled build owns the commit status that way"}
 }
 
-// statusChecksValue counts the checks on the head by class. It counts rather
-// than lists them because a pull request carrying two hundred would otherwise
-// spend the whole report on one line; statusNotableValue names the few to look
-// at.
 func statusChecksValue(pr statusPR) string {
-	counts := map[statusClass]int{}
+	counts := map[prstate.CheckClass]int{}
 	for _, c := range pr.Checks {
-		counts[statusClassify(c.State)]++
+		counts[prstate.ClassifyCheck(c.State)]++
 	}
 	segs := []string{
-		fmt.Sprintf("%d passed", counts[statusPassed]),
-		fmt.Sprintf("%d failed", counts[statusFailed]),
-		fmt.Sprintf("%d neutral", counts[statusNeutral]),
-		fmt.Sprintf("%d skipped", counts[statusSkipped]),
-		fmt.Sprintf("%d running", counts[statusRunning]),
+		fmt.Sprintf("%d passed", counts[prstate.CheckPassed]),
+		fmt.Sprintf("%d failed", counts[prstate.CheckFailed]),
+		fmt.Sprintf("%d neutral", counts[prstate.CheckNeutral]),
+		fmt.Sprintf("%d skipped", counts[prstate.CheckSkipped]),
+		fmt.Sprintf("%d running", counts[prstate.CheckRunning]),
 	}
 	if pr.ChecksState != "" {
 		segs = append(segs, "rollup "+strings.ToLower(pr.ChecksState))
@@ -123,14 +78,11 @@ func statusChecksValue(pr statusPR) string {
 	return strings.Join(segs, shipSep)
 }
 
-// statusNotableValue names every check that is not a plain pass, worst first
-// and capped. A skipped check is notable only where a rule requires it: a
-// pipeline skips most of itself on most pull requests.
-func statusNotableValue(checks []statusCheck) string {
+func statusNotableValue(checks []prstate.Check) string {
 	var segs []string
-	for _, class := range []statusClass{statusFailed, statusNeutral, statusRunning, statusSkipped} {
+	for _, class := range []prstate.CheckClass{prstate.CheckFailed, prstate.CheckNeutral, prstate.CheckRunning, prstate.CheckSkipped} {
 		for _, c := range checks {
-			if statusClassify(c.State) != class || (class == statusSkipped && !c.Required) {
+			if prstate.ClassifyCheck(c.State) != class || (class == prstate.CheckSkipped && !c.Required) {
 				continue
 			}
 			seg := c.Name + " " + strings.ToLower(c.State)
@@ -151,14 +103,10 @@ func statusNotableValue(checks []statusCheck) string {
 	return strings.Join(segs, shipSep) + rest
 }
 
-// statusUnverifiedValue names the green checks whose greenness this report
-// cannot see inside. A build system reports one aggregate status upstream, so a
-// shard that soft-failed inside it arrives here as a success and no field on
-// the pull request carries the shard verdicts.
-func statusUnverifiedValue(checks []statusCheck) string {
+func statusUnverifiedValue(checks []prstate.Check) string {
 	var names []string
 	for _, c := range checks {
-		if c.External && statusClassify(c.State) == statusPassed {
+		if c.External && prstate.ClassifyCheck(c.State) == prstate.CheckPassed {
 			names = append(names, c.Name)
 		}
 	}
@@ -226,12 +174,7 @@ func statusExpectedChecks(peers [][]string) []string {
 	return out
 }
 
-// statusAbsentChecks names what the base normally grades that never reported on
-// this head. The absence is the reading: an empty or half-formed check set
-// passes every test written against check state, so a pull request nothing has
-// graded yet is indistinguishable from a green one until its checks are
-// counted against the ones its base usually produces.
-func statusAbsentChecks(expected []string, checks []statusCheck) []string {
+func statusAbsentChecks(expected []string, checks []prstate.Check) []string {
 	present := make(map[string]bool, len(checks))
 	for _, c := range checks {
 		present[c.Name] = true
@@ -245,21 +188,6 @@ func statusAbsentChecks(expected []string, checks []statusCheck) []string {
 	return out
 }
 
-// statusGraded counts the checks that reached a verdict. A skipped check graded
-// nothing and a neutral one withheld its opinion, so neither is evidence that
-// anything ran against this head.
-func statusGraded(checks []statusCheck) int {
-	n := 0
-	for _, c := range checks {
-		switch statusClassify(c.State) {
-		case statusPassed, statusFailed:
-			n++
-		}
-	}
-	return n
-}
-
-// statusAbsentValue renders the absent checks, capped like the notable line.
 func statusAbsentValue(absent []string, base string) string {
 	if len(absent) == 0 {
 		return ""
