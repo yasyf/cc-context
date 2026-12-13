@@ -461,6 +461,13 @@ func register(s *mcp.Server, p *proxy.Proxy, eng *codeexec.Engine) {
 	}, bashFormatHandler())
 
 	mcp.AddTool(s, &mcp.Tool{
+		Name: "ccx_vcs_pr",
+		Description: "Read a repository's open pull requests or a named set in one token-bounded call instead of gh pr list or gh pr view. " +
+			"Returns each PR's title, draft/ready state, mergeability, rolled-up CI with failing job IDs, review decision, diff size, head SHA and branches, age, and touched files, plus optional body and newest-first issue/review/thread comments.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+	}, prViewHandler())
+
+	mcp.AddTool(s, &mcp.Tool{
 		Name: "list_created_documents",
 		Description: "List every markdown file a Claude session wrote, newest first, with path, modified time, " +
 			"title and whether it was recorded or found beside one. Use after a compaction to find documents " +

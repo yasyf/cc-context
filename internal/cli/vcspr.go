@@ -153,11 +153,11 @@ type vcsPRStatusOpts struct {
 func newVcsPRCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "pr",
-		Short: "Answer questions about pull requests by number",
+		Short: "Read, watch, or recreate pull requests",
 		Args:  cobra.NoArgs,
 		RunE:  groupHelp,
 	}
-	cmd.AddCommand(newVcsPRStatusCmd(), newVcsPRWatchCmd(), newVcsPRStateCmd(), newVcsPRRecreateCmd())
+	cmd.AddCommand(newVcsPRViewCmd(), newVcsPRStatusCmd(), newVcsPRWatchCmd(), newVcsPRStateCmd(), newVcsPRRecreateCmd())
 	return cmd
 }
 
