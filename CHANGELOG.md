@@ -8,6 +8,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `ccx vcs pr view [<n>...] [-R owner/name] [--body] [--comments] [--budget N]`
+  and the read-only `ccx_vcs_pr` MCP tool read a repository's open pull
+  requests (up to 30, most recently updated first) or a named set in any state
+  in one GraphQL query inside a token budget. Each pull request reports its
+  title, state, mergeability (re-asked once on `UNKNOWN`), rolled-up CI with
+  failing `job <id>` pointers for `ccx vcs job-log`, review decision, diff
+  size, head SHA and branches, age, and touched files; `--body` adds
+  descriptions and `--comments` merges issue comments, review summaries (with
+  ids for `pr-review-triage`), and review-thread comments newest first,
+  splitting remaining budget evenly across pull requests with explicit omission
+  footers. A new capt-hook nudge steers `gh pr list|view --json` reads (plain,
+  in `for` loops, or behind `ccx vcs gh --` or `ccx format --`) to
+  `ccx vcs pr view`, and `ccx_vcs_pr` is auto-approved as read-only. Before,
+  reading pull request details, bodies, or comments meant hand-rolled
+  `gh pr list` / `gh pr view` loops.
 - `ccx vcs ship -m <msg> --branch <name>` ships from a detached HEAD, the state
   a lane's worktree is in when another worktree holds the pull request's
   branch. It commits at HEAD and pushes HEAD as `<name>` under the same lease

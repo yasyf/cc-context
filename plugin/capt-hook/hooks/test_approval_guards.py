@@ -184,6 +184,7 @@ class TestAllowlists:
                 "ccx_repo_find",
                 "ccx_repo_overview",
                 "ccx_vcs_diff",
+                "ccx_vcs_pr",
                 "ccx_web_outline",
                 "ccx_web_read",
                 "ccx_web_search",

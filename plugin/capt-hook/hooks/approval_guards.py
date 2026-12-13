@@ -29,6 +29,7 @@ READ_ONLY_MCP_TOOLS = frozenset(
         "ccx_repo_find",
         "ccx_repo_overview",
         "ccx_vcs_diff",
+        "ccx_vcs_pr",
         "ccx_web_outline",
         "ccx_web_read",
         "ccx_web_search",
@@ -144,6 +145,11 @@ approve(
     tests={
         Input(tool="mcp__cc-context__ccx_code_grep", tool_input={"pattern": "TODO"}): Allow(explicit=True),
         Input(tool="mcp__cc-context__ccx_vcs_diff", tool_input={}): Allow(explicit=True),
+        Input(tool="mcp__cc-context__ccx_vcs_pr", tool_input={}): Allow(explicit=True),
+        Input(
+            tool="mcp__plugin_cc-context_cc-context__ccx_vcs_pr",
+            tool_input={"repo": "yasyf/cc-unichat", "prs": [171, 173], "comments": True},
+        ): Allow(explicit=True),
         Input(tool="mcp__cc-context__ccx_exec_tools", tool_input={}): Allow(explicit=True),
         Input(tool="mcp__cc-context__list_created_documents", tool_input={}): Allow(explicit=True),
         Input(

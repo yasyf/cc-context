@@ -1,8 +1,9 @@
-"""Refuse the ``gh`` calls that spend the gh user's GitHub quota past ccx's gateway.
+"""Refuse quota-draining ``gh`` calls and steer ``gh pr list|view --json`` reads to ``ccx vcs pr view``.
 
 A ``while`` or ``until`` loop that calls ``gh`` polls until the quota every lander, proof and watch
 on the machine shares runs out; a read with ``GH_TOKEN`` or ``GITHUB_TOKEN`` set runs on that token
-instead of the GitHub App's.
+instead of the GitHub App's; and ``gh pr list|view --json`` reads pull requests one shell call at a
+time when ``ccx vcs pr view`` (or MCP ``ccx_vcs_pr``) reads them in one token-bounded call.
 """
 
 from __future__ import annotations
@@ -20,11 +21,13 @@ from captain_hook import (
     Event,
     Input,
     Tool,
+    Warn,
     hook,
+    nudge,
 )
 from captain_hook.bindings import tokens
 
-from .common import gh_read
+from .common import SHELL_TOOLS, gh_read
 
 if TYPE_CHECKING:
     from captain_hook import Call, Command
@@ -34,6 +37,7 @@ LOOP_OPENERS = POLLING_LOOPS | {"for", "select"}
 COMMAND_LEADERS = frozenset({"do", "then", "else", "elif", "if", "while", "until", "{", "!", "time"})
 REDIRECTS = frozenset({"<<<", "<<-", "<<", ">>", "&>", "<", ">"})
 TOKEN_VARIABLES = ("GH_TOKEN", "GITHUB_TOKEN")
+GH_PR_VIEW_VERBS = frozenset({"list", "view"})
 
 LOOP_BLOCK = (
     "A shell `while` or `until` loop that calls gh polls GitHub until the quota every lander, proof "
@@ -45,6 +49,10 @@ TOKEN_BLOCK = (
     "onto the token's own pool, which for a personal token is the gh user's. Drop the variable and "
     "let `ccx vcs gh` pick the token."
 )
+PR_VIEW_NUDGE = (
+    "`ccx vcs pr view [<n>...] [-R owner/name] [--body] [--comments]` (or MCP `ccx_vcs_pr`) "
+    "reads open or named pull requests in one token-bounded call instead of `gh pr list|view --json`."
+)
 
 
 def calls_gh(command: Command) -> bool:
@@ -53,6 +61,37 @@ def calls_gh(command: Command) -> bool:
             return True
         case "ccx", ("vcs", "gh", *_):
             return True
+        case _:
+            return False
+
+
+def after_separator(args: tuple[str, ...]) -> tuple[str, ...]:
+    return args[args.index("--") + 1 :] if "--" in args else args
+
+
+def unwrap_gh_args(command: Command) -> tuple[str, ...] | None:
+    cmd = command.unwrapped
+    match Path(cmd.executable).name, cmd.args:
+        case "gh", args:
+            return args
+        case "ccx", ("vcs", "gh", *rest):
+            return after_separator(tuple(rest))
+        case "ccx", ("format", *rest) if "--" in rest:
+            match rest[rest.index("--") + 1 :]:
+                case [exe, *inner] if Path(exe).name == "gh":
+                    return tuple(inner)
+                case [exe, "vcs", "gh", *inner] if Path(exe).name == "ccx":
+                    return after_separator(tuple(inner))
+                case _:
+                    return None
+        case _:
+            return None
+
+
+def gh_pr_json_read(command: Command) -> bool:
+    match unwrap_gh_args(command):
+        case ("pr", verb, *rest) if verb in GH_PR_VIEW_VERBS:
+            return any(a == "--json" or a.startswith("--json=") for a in rest)
         case _:
             return False
 
@@ -116,6 +155,11 @@ class GhReadOnPinnedToken(CustomCommandLineCondition):
         )
 
 
+class GhPrJsonRead(CustomCommandLineCondition):
+    def check_command_line(self, evt: BaseHookEvent, cl: CommandLine) -> bool:
+        return any(gh_pr_json_read(call.command) for call in evt.cmd.calls())
+
+
 hook(
     Event.PreToolUse,
     only_if=[Tool("Bash"), GhInPollingLoop()],
@@ -164,5 +208,44 @@ hook(
         Input(command="GH_TOKEN=x gh api graphql -f query='mutation { x }'"): Allow(),
         Input(command="GH_REPO=o/r gh pr view 1 --json state"): Allow(),
         Input(command="GH_TOKEN=x gh pr view 1 # ccx:raw"): Allow(),
+    },
+)
+
+nudge(
+    PR_VIEW_NUDGE,
+    only_if=[Tool(*SHELL_TOOLS), GhPrJsonRead()],
+    skip_if=[Annotated("raw")],
+    events=Event.PreToolUse,
+    max_fires=1,
+    tests={
+        Input(
+            command=(
+                "gh pr list --repo yasyf/cc-unichat --state open "
+                "--json number,title,mergeable,mergeStateStatus,additions,deletions,"
+                "headRefName,isDraft,updatedAt,statusCheckRollup --jq '...tsv...'"
+            )
+        ): Warn(pattern="ccx vcs pr view"),
+        Input(
+            command=(
+                "for n in 171 173 175 166; do gh pr view $n --repo yasyf/cc-unichat "
+                "--json body,reviewDecision,comments "
+                "--jq '(.body[0:900]), (.comments[-1].body)[0:500]'; done"
+            )
+        ): Warn(pattern="ccx vcs pr view"),
+        Input(command="gh pr view 171 --json number,mergeable,mergeStateStatus,files --jq '...'"): Warn(
+            pattern="ccx vcs pr view"
+        ),
+        Input(command="ccx vcs gh -- pr list --repo yasyf/cc-unichat --json number"): Warn(pattern="ccx vcs pr view"),
+        Input(command="ccx vcs gh -- pr view 171 --json=body"): Warn(pattern="ccx vcs pr view"),
+        Input(command="ccx format -- gh pr view 171 --json body"): Warn(pattern="ccx vcs pr view"),
+        Input(command="ccx format -- ccx vcs gh -- pr list --json number"): Warn(pattern="ccx vcs pr view"),
+        Input(command="gh pr merge 12 --squash"): Allow(),
+        Input(command="gh pr comment 12 --body hi"): Allow(),
+        Input(command="gh pr checks 12"): Allow(),
+        Input(command="gh pr checks 12 --json name,state"): Allow(),
+        Input(command="gh pr list --state open"): Allow(),
+        Input(command="gh pr view 171"): Allow(),
+        Input(command="ccx vcs pr view -R yasyf/cc-unichat"): Allow(),
+        Input(command="gh pr list --json number # ccx:raw"): Allow(),
     },
 )
