@@ -846,18 +846,6 @@ func inlineLocus(comment ghPRComment) string {
 	return fmt.Sprintf("%s:%d", comment.Path, *comment.Line)
 }
 
-// sanitizeReviewBody strips ANSI escapes and C0 control characters (besides
-// \n and \t) from a PR comment body before it reaches the terminal.
-func sanitizeReviewBody(body string) string {
-	body = ansiRE.ReplaceAllString(body, "")
-	return strings.Map(func(r rune) rune {
-		if r < 0x20 && r != '\n' && r != '\t' {
-			return -1
-		}
-		return r
-	}, body)
-}
-
 func writeReviewEvent(w io.Writer, event reviewEvent, budget int) error {
 	parts := []string{event.kind, event.author, fmt.Sprintf("pr#%d", event.target.Number)}
 	if event.locus != "" {
@@ -870,7 +858,7 @@ func writeReviewEvent(w io.Writer, event reviewEvent, budget int) error {
 	if _, err := fmt.Fprintf(w, "◆ %s\n", strings.Join(parts, shipSep)); err != nil {
 		return fmt.Errorf("reviews: write event header: %w", err)
 	}
-	if body := strings.TrimRight(render.Cap(sanitizeReviewBody(event.body), budget), "\n"); body != "" {
+	if body := strings.TrimRight(render.Cap(render.SanitizeBody(event.body), budget), "\n"); body != "" {
 		if _, err := fmt.Fprintf(w, "  %s\n", strings.ReplaceAll(body, "\n", "\n  ")); err != nil {
 			return fmt.Errorf("reviews: write event body: %w", err)
 		}

@@ -10,7 +10,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -62,11 +61,6 @@ var (
 	shipCIWatchInterval = time.Minute
 	shipCIWatchTimeout  = 12 * time.Hour
 )
-
-// ansiRE matches terminal escape sequences (CSI colour and cursor moves, OSC
-// titles and links, and short charset escapes) so a captured log can be stripped
-// to plain text before it is budget-capped.
-var ansiRE = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[ -/]*[0-~]`)
 
 var errShipMessageRequired = errors.New("ship: -m/--message is required unless --amend, --no-commit, or --pr-title")
 
@@ -2938,11 +2932,15 @@ func reportCIRuns(ctx context.Context, errW io.Writer, dir render.Dir, pr ciPR, 
 		return "CI failure", report, fmt.Errorf("ship: CI failed for %d run(s) on the pushed commit", len(reds))
 	}
 	switch {
-	case checks.State == prCIRed:
-		return "CI failure", report, fmt.Errorf("ship: CI failed on the pushed commit: %s", strings.Join(checks.Failing, ", "))
+	case checks.State == prstate.CIRed:
+		names := make([]string, len(checks.Failing))
+		for i, c := range checks.Failing {
+			names[i] = c.Name
+		}
+		return "CI failure", report, fmt.Errorf("ship: CI failed on the pushed commit: %s", strings.Join(names, ", "))
 	case awaitErr != nil:
 		return "CI error", report, fmt.Errorf("ship: the shared pull request cache could not follow the checks on %s: %w", shortSHA(sha), awaitErr)
-	case checks.State == prCIUnproven:
+	case checks.State == prstate.CIUnproven:
 		return "CI unconfirmed", report, fmt.Errorf("ship: a Buildkite build on %s passed as a redundant skip, and no full run on a pull request above it holds the head", shortSHA(sha))
 	}
 	if viewFailed {
@@ -2986,13 +2984,13 @@ func shipOpenPR(st prstate.State, branch string) prstate.PR {
 	return prstate.PR{}
 }
 
-func shipAwaitChecks(ctx context.Context, errW io.Writer, pr ciPR, sha string) (prstate.PR, prCIReport, error) {
+func shipAwaitChecks(ctx context.Context, errW io.Writer, pr ciPR, sha string) (prstate.PR, prstate.CIReport, error) {
 	if pr.nwo == "" {
-		return prstate.PR{}, prCIReport{}, nil
+		return prstate.PR{}, prstate.CIReport{}, nil
 	}
 	read, err := shipPRCache(ctx, pr.nwo)
 	if err != nil {
-		return prstate.PR{}, prCIReport{}, err
+		return prstate.PR{}, prstate.CIReport{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, shipCIWatchTimeout)
 	defer cancel()
@@ -3002,12 +3000,12 @@ func shipAwaitChecks(ctx context.Context, errW io.Writer, pr ciPR, sha string) (
 		st, err := read(ctx, prstate.Want{Prefixes: []string{pr.branch}, After: since})
 		if limited := (*prstate.LimitedError)(nil); errors.As(err, &limited) {
 			if err := sleepCtx(ctx, time.Until(limited.ProbeAt)); err != nil {
-				return prstate.PR{}, prCIReport{}, err
+				return prstate.PR{}, prstate.CIReport{}, err
 			}
 			continue
 		}
 		if err != nil {
-			return prstate.PR{}, prCIReport{}, err
+			return prstate.PR{}, prstate.CIReport{}, err
 		}
 		open := shipOpenPR(st, pr.branch)
 		seenAt := open.PolledAt
@@ -3015,7 +3013,7 @@ func shipAwaitChecks(ctx context.Context, errW io.Writer, pr ciPR, sha string) (
 			open.HeadRefOid, open.Rollup, seenAt = open.PushedHead, nil, open.PushedAt
 		}
 		if open.State != "OPEN" || open.HeadRefOid != sha {
-			return prstate.PR{}, prCIReport{}, nil
+			return prstate.PR{}, prstate.CIReport{}, nil
 		}
 		if headSince.IsZero() {
 			headSince = seenAt
@@ -3026,11 +3024,15 @@ func shipAwaitChecks(ctx context.Context, errW io.Writer, pr ciPR, sha string) (
 		}
 		switch prWatchCIState(snap, open.PolledAt.Sub(headSince)) {
 		case prWatchCIRed:
-			return open, prCIReport{State: prCIRed, Failing: snap.Failing}, nil
+			failing := make([]prstate.FailedCheck, len(snap.Failing))
+			for i, name := range snap.Failing {
+				failing[i] = prstate.FailedCheck{Name: name}
+			}
+			return open, prstate.CIReport{State: prstate.CIRed, Failing: failing}, nil
 		case prWatchCIGreen:
-			ci := prCIOf(open.Rollup)
+			ci := prstate.CIOf(open.Rollup)
 			prProveRedundantSkips(ctx, errW, pr.nwo, open, &ci)
-			if ci.State != prCIPending {
+			if ci.State != prstate.CIPending {
 				return open, ci, nil
 			}
 		}
@@ -3039,7 +3041,7 @@ func shipAwaitChecks(ctx context.Context, errW io.Writer, pr ciPR, sha string) (
 			announced = true
 		}
 		if err := sleepCtx(ctx, shipCIWatchInterval); err != nil {
-			return prstate.PR{}, prCIReport{}, err
+			return prstate.PR{}, prstate.CIReport{}, err
 		}
 	}
 }
@@ -3057,7 +3059,7 @@ func shipExternalChecks(rollup *prstate.Rollup) []string {
 				line += shipSep + c.TargetURL
 			}
 			lines = append(lines, line)
-		case c.CheckSuite.WorkflowRun.Workflow.DatabaseID == 0 && c.Name != gtMergeabilityCheck:
+		case c.CheckSuite.WorkflowRun.Workflow.DatabaseID == 0 && c.Name != prstate.GraphiteMergeabilityCheck:
 			lines = append(lines, c.Name+shipSep+strings.ToLower(cmp.Or(c.Conclusion, c.Status)))
 		}
 	}
@@ -3129,7 +3131,7 @@ func ciFailureDetail(ctx context.Context, dir render.Dir, id string, view ciView
 	}
 	if log, err := ghRead(ctx, dir, []string{"run", "view", id, "--log-failed"}); err != nil {
 		lines = append(lines, fmt.Sprintf("log unavailable: %v", err))
-	} else if excerpt := strings.TrimRight(render.Cap(ansiRE.ReplaceAllString(log, ""), budget), "\n"); excerpt != "" {
+	} else if excerpt := strings.TrimRight(render.Cap(render.ANSIRE.ReplaceAllString(log, ""), budget), "\n"); excerpt != "" {
 		lines = append(lines, excerpt)
 	}
 	return append(lines, fmt.Sprintf("full log: gh run view %s --log-failed", id)+shipSep+"triage: spawn the cc-context:ci-triage agent with this run id")

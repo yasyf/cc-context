@@ -175,7 +175,7 @@ func rangeDiffSummary(out string) string {
 		}
 	}
 	if counts["!"]+counts["<"]+counts[">"] == 0 {
-		return fmt.Sprintf("%s (%d %s)", rangeDiffIdentical, counts["="], plural(counts["="], "commit", "commits"))
+		return fmt.Sprintf("%s (%d %s)", rangeDiffIdentical, counts["="], render.Plural(counts["="], "commit", "commits"))
 	}
 	var parts []string
 	for _, m := range []struct{ mark, name string }{{"=", "identical"}, {"!", "changed"}, {">", "added"}, {"<", "dropped"}} {

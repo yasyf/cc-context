@@ -4204,7 +4204,7 @@ func TestShipAwaitChecks(t *testing.T) {
 	tests := []struct {
 		name     string
 		pr       prstate.PR
-		want     prCIState
+		want     prstate.CIState
 		wantWait bool
 	}{
 		{"closed", prstate.PR{State: "MERGED", HeadRefOid: sha}, "", false},
@@ -4214,8 +4214,8 @@ func TestShipAwaitChecks(t *testing.T) {
 		{"no check state yet", prstate.PR{State: "OPEN", HeadRefOid: sha, Rollup: rollup("", 0, "")}, "", true},
 		{"an Actions suite still open", prstate.PR{State: "OPEN", HeadRefOid: sha, Rollup: rollup("SUCCESS", 1, "SUCCESS")}, "", true},
 		{"checks still running", prstate.PR{State: "OPEN", HeadRefOid: sha, Rollup: rollup("PENDING", 0, "IN_PROGRESS")}, "", true},
-		{"green", prstate.PR{State: "OPEN", HeadRefOid: sha, Rollup: rollup("SUCCESS", 0, "SUCCESS")}, prCIGreen, false},
-		{"red", prstate.PR{State: "OPEN", HeadRefOid: sha, Rollup: rollup("FAILURE", 0, "FAILURE")}, prCIRed, false},
+		{"green", prstate.PR{State: "OPEN", HeadRefOid: sha, Rollup: rollup("SUCCESS", 0, "SUCCESS")}, prstate.CIGreen, false},
+		{"red", prstate.PR{State: "OPEN", HeadRefOid: sha, Rollup: rollup("FAILURE", 0, "FAILURE")}, prstate.CIRed, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

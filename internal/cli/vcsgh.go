@@ -533,7 +533,7 @@ func (p *ghPlainWriter) Close() error {
 		return nil
 	}
 	if !ghBinary(p.text[:min(len(p.text), ghSniffLen)]) {
-		p.text = ansiRE.ReplaceAll(p.text, nil)
+		p.text = render.ANSIRE.ReplaceAll(p.text, nil)
 	}
 	_, err := p.w.Write(p.text)
 	return err
@@ -543,7 +543,7 @@ func (p *ghPlainWriter) Close() error {
 // its escape sequences are gone, since the BEL closing an OSC hyperlink is a
 // control byte the sniff alone calls binary.
 func ghBinary(head []byte) bool {
-	return !strings.HasPrefix(http.DetectContentType(ansiRE.ReplaceAll(head, nil)), "text/")
+	return !strings.HasPrefix(http.DetectContentType(render.ANSIRE.ReplaceAll(head, nil)), "text/")
 }
 
 // ghReadMargin is the life an app token must have left before a read takes

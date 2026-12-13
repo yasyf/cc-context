@@ -6,35 +6,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
-)
 
-func TestStatusClassify(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		state string
-		want  statusClass
-	}{
-		{"SUCCESS", statusPassed},
-		{"SKIPPED", statusSkipped},
-		{"NEUTRAL", statusNeutral},
-		{"FAILURE", statusFailed},
-		{"CANCELLED", statusFailed},
-		{"TIMED_OUT", statusFailed},
-		{"ACTION_REQUIRED", statusFailed},
-		{"IN_PROGRESS", statusRunning},
-		{"EXPECTED", statusRunning},
-		{"A_STATE_ADDED_LATER", statusFailed},
-		{"", statusFailed},
-	}
-	for _, tt := range tests {
-		t.Run(tt.state, func(t *testing.T) {
-			t.Parallel()
-			if got := statusClassify(tt.state); got != tt.want {
-				t.Errorf("statusClassify(%q) = %v, want %v", tt.state, got, tt.want)
-			}
-		})
-	}
-}
+	"github.com/yasyf/cc-context/internal/prstate"
+)
 
 // TestStatusCheckBlockers pins the readings a green rollup hides. Each case is
 // a pull request whose rollup says success while something under it does not.
@@ -47,7 +21,7 @@ func TestStatusCheckBlockers(t *testing.T) {
 	}{
 		{
 			name: "a required neutral run is a hold, not a pass",
-			pr: statusPR{ChecksState: "SUCCESS", Checks: []statusCheck{
+			pr: statusPR{ChecksState: "SUCCESS", Checks: []prstate.Check{
 				{Name: "buildkite/test", State: "NEUTRAL", Required: true},
 				{Name: "ai-review", State: "SUCCESS"},
 			}},
@@ -55,7 +29,7 @@ func TestStatusCheckBlockers(t *testing.T) {
 		},
 		{
 			name: "optional neutral and absent checks do not hold a merge",
-			pr: statusPR{ChecksState: "SUCCESS", Required: []string{"buildkite/test"}, Absent: []string{"emergency-label"}, Checks: []statusCheck{
+			pr: statusPR{ChecksState: "SUCCESS", Required: []string{"buildkite/test"}, Absent: []string{"emergency-label"}, Checks: []prstate.Check{
 				{Name: "buildkite/test", State: "SUCCESS", Required: true},
 				{Name: "CodeQL", State: "NEUTRAL"},
 			}},
@@ -63,14 +37,14 @@ func TestStatusCheckBlockers(t *testing.T) {
 		},
 		{
 			name: "a required check that skipped reported without running",
-			pr: statusPR{ChecksState: "SUCCESS", Required: []string{"buildkite/test"}, Checks: []statusCheck{
+			pr: statusPR{ChecksState: "SUCCESS", Required: []string{"buildkite/test"}, Checks: []prstate.Check{
 				{Name: "buildkite/test", State: "SKIPPED", Required: true},
 			}},
 			want: "was skipped — it reported without running",
 		},
 		{
 			name: "a skipped check no rule requires is not a blocker",
-			pr: statusPR{ChecksState: "SUCCESS", Checks: []statusCheck{
+			pr: statusPR{ChecksState: "SUCCESS", Checks: []prstate.Check{
 				{Name: "guides / render", State: "SKIPPED"},
 				{Name: "lint", State: "SUCCESS"},
 			}},
@@ -78,28 +52,28 @@ func TestStatusCheckBlockers(t *testing.T) {
 		},
 		{
 			name: "a required check that never reported",
-			pr: statusPR{ChecksState: "SUCCESS", Head: "abcdef1234", Required: []string{"buildkite/test"}, Checks: []statusCheck{
+			pr: statusPR{ChecksState: "SUCCESS", Head: "abcdef1234", Required: []string{"buildkite/test"}, Checks: []prstate.Check{
 				{Name: "lint", State: "SUCCESS"},
 			}},
 			want: "required check buildkite/test has not reported on abcdef12",
 		},
 		{
 			name: "a cancelled build owning the commit status",
-			pr: statusPR{ChecksState: "FAILURE", Checks: []statusCheck{
+			pr: statusPR{ChecksState: "FAILURE", Checks: []prstate.Check{
 				{Name: "lint", State: "SUCCESS"},
 			}},
 			want: "a cancelled build owns the commit status",
 		},
 		{
 			name: "a failing rollup with a failing check under it needs no extra line",
-			pr: statusPR{ChecksState: "FAILURE", Checks: []statusCheck{
+			pr: statusPR{ChecksState: "FAILURE", Checks: []prstate.Check{
 				{Name: "lint", State: "FAILURE", Required: true},
 			}},
 			want: "required check lint is failure",
 		},
 		{
 			name: "a red no rule requires is not a blocker",
-			pr: statusPR{ChecksState: "SUCCESS", Checks: []statusCheck{
+			pr: statusPR{ChecksState: "SUCCESS", Checks: []prstate.Check{
 				{Name: "codeql", State: "FAILURE"},
 			}},
 			want: "",
@@ -128,7 +102,7 @@ func TestStatusChecksValueIsBounded(t *testing.T) {
 	t.Parallel()
 	pr := statusPR{ChecksState: "FAILURE"}
 	for i := range 200 {
-		pr.Checks = append(pr.Checks, statusCheck{Name: fmt.Sprintf("shard-%d", i), State: "FAILURE", Required: true})
+		pr.Checks = append(pr.Checks, prstate.Check{Name: fmt.Sprintf("shard-%d", i), State: "FAILURE", Required: true})
 	}
 	tally := statusChecksValue(pr)
 	if !strings.Contains(tally, "0 passed") || !strings.Contains(tally, "200 failed") {
@@ -150,7 +124,7 @@ func TestStatusChecksValueIsBounded(t *testing.T) {
 // before the things that merely have not finished.
 func TestStatusNotableValueOrdersWorstFirst(t *testing.T) {
 	t.Parallel()
-	checks := []statusCheck{
+	checks := []prstate.Check{
 		{Name: "running-one", State: "IN_PROGRESS"},
 		{Name: "skipped-required", State: "SKIPPED", Required: true},
 		{Name: "neutral-one", State: "NEUTRAL"},
@@ -168,7 +142,7 @@ func TestStatusNotableValueOrdersWorstFirst(t *testing.T) {
 	if got != want {
 		t.Errorf("notable = %q, want %q", got, want)
 	}
-	if statusNotableValue([]statusCheck{{Name: "only", State: "SUCCESS"}}) != "" {
+	if statusNotableValue([]prstate.Check{{Name: "only", State: "SUCCESS"}}) != "" {
 		t.Error("notable named something on an all-green pull request")
 	}
 }
@@ -177,7 +151,7 @@ func TestStatusNotableValueOrdersWorstFirst(t *testing.T) {
 // inside: an external status is one aggregate, and its shards never arrive.
 func TestStatusUnverifiedValue(t *testing.T) {
 	t.Parallel()
-	got := statusUnverifiedValue([]statusCheck{
+	got := statusUnverifiedValue([]prstate.Check{
 		{Name: "buildkite/test", State: "SUCCESS", External: true, Required: true},
 		{Name: "lint", State: "SUCCESS"},
 		{Name: "buildkite/other", State: "FAILURE", External: true},
@@ -191,7 +165,7 @@ func TestStatusUnverifiedValue(t *testing.T) {
 	if strings.Contains(got, "buildkite/other") {
 		t.Errorf("unverified = %q, want no check that already reports red", got)
 	}
-	if statusUnverifiedValue([]statusCheck{{Name: "lint", State: "SUCCESS"}}) != "" {
+	if statusUnverifiedValue([]prstate.Check{{Name: "lint", State: "SUCCESS"}}) != "" {
 		t.Error("unverified spoke up with no external status to caveat")
 	}
 }
@@ -241,7 +215,7 @@ func TestStatusAbsentChecksSeesAnUngradedHead(t *testing.T) {
 	if len(expected) != len(prPeerChecks) {
 		t.Fatalf("expected %d checks, want all %d that every peer carried", len(expected), len(prPeerChecks))
 	}
-	head := []statusCheck{
+	head := []prstate.Check{
 		{Name: "Socket Security: Pull Request Alerts", State: "NEUTRAL"},
 		{Name: "Socket Security: Project Report", State: "SUCCESS"},
 		{Name: "reconcile", State: "SKIPPED"},
@@ -255,8 +229,8 @@ func TestStatusAbsentChecksSeesAnUngradedHead(t *testing.T) {
 	if slices.Contains(absent, "reconcile") {
 		t.Errorf("absent = %v, want nothing that did report", absent)
 	}
-	if n := statusGraded(head); n != 1 {
-		t.Errorf("statusGraded = %d, want 1 — a skip grades nothing and a neutral withholds", n)
+	if n := prstate.GradedChecks(head); n != 1 {
+		t.Errorf("GradedChecks = %d, want 1 — a skip grades nothing and a neutral withholds", n)
 	}
 	if statusAbsentChecks(expected, checksNamed(prPeerChecks)) != nil {
 		t.Error("a head carrying the full set still reported something absent")
@@ -281,10 +255,10 @@ func TestStatusExpectedChecksNeedsAMajority(t *testing.T) {
 	}
 }
 
-func checksNamed(names []string) []statusCheck {
-	checks := make([]statusCheck, 0, len(names))
+func checksNamed(names []string) []prstate.Check {
+	checks := make([]prstate.Check, 0, len(names))
 	for _, name := range names {
-		checks = append(checks, statusCheck{Name: name, State: "SUCCESS"})
+		checks = append(checks, prstate.Check{Name: name, State: "SUCCESS"})
 	}
 	return checks
 }

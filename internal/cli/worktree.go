@@ -347,11 +347,11 @@ func parkRefusals(state vcs.TrunkState) error {
 	}
 	if state.Dirty > 0 {
 		return fmt.Errorf("worktree park: %s holds %s with %d uncommitted %s — commit or move that work first; park never touches it",
-			state.Holder, state.Trunk, state.Dirty, plural(state.Dirty, "file", "files"))
+			state.Holder, state.Trunk, state.Dirty, render.Plural(state.Dirty, "file", "files"))
 	}
 	if state.Contaminated() {
 		return fmt.Errorf("worktree park: local %s carries %d %s %s/%s does not (%s) — land or move them first; the fast-forward park runs would drop them",
-			state.Trunk, len(state.Foreign), plural(len(state.Foreign), "commit", "commits"), state.Remote, state.Trunk, parkForeign(state))
+			state.Trunk, len(state.Foreign), render.Plural(len(state.Foreign), "commit", "commits"), state.Remote, state.Trunk, parkForeign(state))
 	}
 	return nil
 }

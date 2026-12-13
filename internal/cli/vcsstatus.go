@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/yasyf/cc-context/internal/prstate"
 	"github.com/yasyf/cc-context/internal/render"
 	"github.com/yasyf/cc-context/internal/vcs"
 )
@@ -72,41 +73,27 @@ type statusBranch struct {
 // three-valued answer rather than a boolean, because UNKNOWN — which it returns
 // until it has computed the merge commit — is neither of the others.
 type statusPR struct {
-	Number         int            `json:"number"`
-	URL            string         `json:"url"`
-	State          string         `json:"state"`
-	Merged         bool           `json:"merged"`
-	Draft          bool           `json:"draft,omitempty"`
-	HasBody        bool           `json:"has_body"`
-	Head           string         `json:"head"`
-	Base           string         `json:"base"`
-	Files          int            `json:"files"`
-	Mergeable      string         `json:"mergeable"`
-	MergeState     string         `json:"merge_state"`
-	ReviewDecision string         `json:"review_decision,omitempty"`
-	Labels         []string       `json:"labels,omitempty"`
-	ChecksState    string         `json:"checks_state,omitempty"`
-	Required       []string       `json:"required_checks,omitempty"`
-	Absent         []string       `json:"absent_checks,omitempty"`
-	Checks         []statusCheck  `json:"checks,omitempty"`
-	Reviews        []statusReview `json:"reviews,omitempty"`
-	Queue          *statusQueue   `json:"queue,omitempty"`
-	Mergeability   string         `json:"mergeability,omitempty"`
-	Downstack      int            `json:"downstack,omitempty"`
-}
-
-// statusCheck is one check on the head commit. Required is membership of the
-// base branch's protection rule, and is false for every check when nobody may
-// read the rules — the report says nothing about requirements in that case.
-// External marks a check the API only relays: a build system reports one
-// aggregate status upstream, and the verdicts of the jobs inside it never
-// arrive here.
-type statusCheck struct {
-	Name     string `json:"name"`
-	State    string `json:"state"`
-	Required bool   `json:"required,omitempty"`
-	External bool   `json:"external,omitempty"`
-	ID       int64  `json:"-"`
+	Number         int             `json:"number"`
+	URL            string          `json:"url"`
+	State          string          `json:"state"`
+	Merged         bool            `json:"merged"`
+	Draft          bool            `json:"draft,omitempty"`
+	HasBody        bool            `json:"has_body"`
+	Head           string          `json:"head"`
+	Base           string          `json:"base"`
+	Files          int             `json:"files"`
+	Mergeable      string          `json:"mergeable"`
+	MergeState     string          `json:"merge_state"`
+	ReviewDecision string          `json:"review_decision,omitempty"`
+	Labels         []string        `json:"labels,omitempty"`
+	ChecksState    string          `json:"checks_state,omitempty"`
+	Required       []string        `json:"required_checks,omitempty"`
+	Absent         []string        `json:"absent_checks,omitempty"`
+	Checks         []prstate.Check `json:"checks,omitempty"`
+	Reviews        []statusReview  `json:"reviews,omitempty"`
+	Queue          *statusQueue    `json:"queue,omitempty"`
+	Mergeability   string          `json:"mergeability,omitempty"`
+	Downstack      int             `json:"downstack,omitempty"`
 }
 
 // statusReview is one reviewer's standing verdict. Stale means it was cast on a
@@ -448,7 +435,7 @@ func statusBlockers(b statusBranch) []string {
 			b.Parent, pr.Number, pr.Base))
 	}
 	if q := pr.Queue; q != nil && q.Drifted() {
-		noun := plural(len(q.Dropped), "commit", "commits")
+		noun := render.Plural(len(q.Dropped), "commit", "commits")
 		verb := fmt.Sprintf("is holding %s, so %d %s would not land", shortSHA(q.Held), len(q.Dropped), noun)
 		if pr.Merged {
 			verb = fmt.Sprintf("landed %s, so %d %s never landed", shortSHA(q.Held), len(q.Dropped), noun)
@@ -622,7 +609,7 @@ func statusDirtyValue(st vcsStatus) string {
 	if !st.Dirty {
 		return "no"
 	}
-	noun := plural(len(st.DirtyFiles), "file", "files")
+	noun := render.Plural(len(st.DirtyFiles), "file", "files")
 	named := st.DirtyFiles
 	rest := ""
 	if len(named) > statusDirtyPaths {
@@ -651,7 +638,7 @@ func statusTrunkValue(st vcsStatus) string {
 		case ts.Stale:
 			held += ", tree gone"
 		case ts.Dirty > 0:
-			held += fmt.Sprintf(", %d uncommitted %s", ts.Dirty, plural(ts.Dirty, "file", "files"))
+			held += fmt.Sprintf(", %d uncommitted %s", ts.Dirty, render.Plural(ts.Dirty, "file", "files"))
 		}
 		segs = append(segs, held)
 	}
@@ -708,7 +695,7 @@ func statusPRValue(pr statusPR) string {
 		segs = append(segs, "no body")
 	}
 	if pr.Files > 0 {
-		segs = append(segs, fmt.Sprintf("%d %s", pr.Files, plural(pr.Files, "file", "files")))
+		segs = append(segs, fmt.Sprintf("%d %s", pr.Files, render.Plural(pr.Files, "file", "files")))
 	}
 	return strings.Join(append(segs, shortSHA(pr.Head), pr.URL), shipSep)
 }

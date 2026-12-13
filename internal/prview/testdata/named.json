@@ -1,0 +1,55 @@
+{
+  "data": {
+    "repository": {
+      "p0": {
+        "number": 175,
+        "title": "fix: close race",
+        "state": "MERGED",
+        "mergeable": "UNKNOWN",
+        "reviewDecision": "APPROVED",
+        "additions": 5,
+        "deletions": 3,
+        "changedFiles": 1,
+        "baseRefName": "main",
+        "headRefName": "yasyf/fix",
+        "headRefOid": "daf60673e5d8a362d8057f1a1bb1188861f6fcd3",
+        "createdAt": "2026-12-10T15:00:00Z",
+        "updatedAt": "2026-12-13T14:00:00Z",
+        "commits": { "nodes": [{ "commit": { "statusCheckRollup": {
+          "state": "SUCCESS",
+          "contexts": { "nodes": [{ "__typename": "CheckRun", "name": "build", "conclusion": "SUCCESS" }] }
+        } } }] },
+        "files": { "nodes": [{ "path": "pkg/a.go", "additions": 5, "deletions": 3 }] },
+        "body": "\u001b[31mFix\u001b[0m the race.\r\nSecond\u0007 line.",
+        "comments": { "nodes": [
+          { "databaseId": 7001, "author": { "login": "alice" }, "createdAt": "2026-12-13T14:00:00Z", "body": "Looks good after \u001b[1mrebase\u001b[0m." }
+        ] },
+        "reviews": { "nodes": [
+          { "databaseId": 6001, "author": { "login": "bob" }, "state": "APPROVED", "submittedAt": "2026-12-13T13:00:00Z" },
+          { "databaseId": 6002, "author": { "login": "bot" }, "state": "COMMENTED", "submittedAt": "2026-12-13T12:00:00Z", "body": "One small nit." },
+          { "databaseId": 6003, "author": { "login": "bot" }, "state": "COMMENTED", "submittedAt": "2026-12-13T11:30:00Z" }
+        ] },
+        "reviewThreads": { "nodes": [
+          { "isResolved": true, "path": "pkg/a.go", "line": 42, "comments": { "nodes": [
+            { "databaseId": 4001, "author": { "login": "carol" }, "createdAt": "2026-12-13T11:00:00Z", "body": "Rename this helper." }
+          ] } },
+          { "isOutdated": true, "path": "pkg/old.go", "comments": { "nodes": [
+            { "databaseId": 4002, "createdAt": "2026-12-13T10:00:00Z", "body": "Old path note." }
+          ] } }
+        ] }
+      },
+      "p1": {
+        "number": 166,
+        "title": "old experiment",
+        "state": "CLOSED",
+        "mergeable": "UNKNOWN",
+        "reviewDecision": "CHANGES_REQUESTED",
+        "baseRefName": "main",
+        "headRefName": "yasyf/closed",
+        "headRefOid": "abcdef123456",
+        "createdAt": "2026-12-13T14:59:45Z",
+        "updatedAt": "2026-12-13T14:59:45Z"
+      }
+    }
+  }
+}

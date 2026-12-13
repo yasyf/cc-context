@@ -180,6 +180,7 @@ gap between push and attach. A `changes_requested` review points to
 ccx vcs info [--json] [--refresh] [--no-stack] [--no-gt]      # alias: lane
 ccx vcs status [--json] [--refresh] [--no-stack] [--no-gt] [--budget N]
 ccx vcs guidelines [--json] [--refresh] [--full] [--budget N] # alias: contributing
+ccx vcs pr view [<n>...] [-R owner/name] [--body] [--comments] [--budget N]
 ccx vcs pr status <n>... [-R owner/name]
 ccx vcs pr watch [o/r#]<n> [--repo o/r] [--job <name>] [--until ci]
 ccx vcs pr state <n>... --lane-prefix <prefix> [--wait]
@@ -205,6 +206,19 @@ ccx vcs job-log <job-id> [--failed-tests] [--budget N]
 - **`ccx vcs guidelines` (`contributing`):** fetches and caches (24h, local
   files re-read every run) PR templates, `CONTRIBUTING.md`, code of conduct,
   and issue config verbatim (`--full` adds issue-template bodies).
+- **`ccx vcs pr view [<n>...]` (MCP: `ccx_vcs_pr`):** reads open pull requests
+  (up to 30, most recently updated first) or a named set in any state, in
+  input order, in one GraphQL query inside `--budget` tokens (default 4000).
+  Reports title, state (`draft`, `ready`, `merged`, `closed`), mergeability
+  (re-asked once on `UNKNOWN`), rolled-up CI with failing `job <id>` pointers
+  for `ccx vcs job-log`, review decision, diff size, head SHA and branches,
+  age, and touched files (one per line). `--body` adds descriptions;
+  `--comments` merges issue comments, review summaries (with review ids for
+  `cc-context:pr-review-triage`), and review-thread comments (`path:line`,
+  `resolved`, `outdated`) newest first. Titles and status lines never cut;
+  files, body, and comments share the remaining budget fairly across PRs,
+  cutting any section over its share with an omission footer and ending with
+  one closing line naming the narrower `ccx vcs pr view` call.
 - **`ccx vcs pr status <n>...`:** pass all PR numbers in one call (never a
   shell loop or `| head`). Prints one line per PR in input order: repo, queue
   state (`queued`, `queued (failure handling)`, `not queued`, `evicted`,

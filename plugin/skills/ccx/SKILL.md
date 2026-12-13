@@ -37,12 +37,13 @@ and verify candidates by reading them (`--section` or `--full`), or spawn
 
 **CLI vs. MCP:** MCP tools mirror the query surface (`ccx_repo_overview`,
 `ccx_code_search`, `ccx_code_outline`, `ccx_code_read`, `ccx_code_edit`,
-`ccx_vcs_diff`, etc.), plus `ccx_exec`/`ccx_exec_tools`, `BashFormat`,
-`ccx_web_{outline,read,search}`, and `list_created_documents` (mirroring
-`ccx session docs`; clients may add an `mcp__…__` prefix).
+`ccx_vcs_diff`, `ccx_vcs_pr`, etc.), plus `ccx_exec`/`ccx_exec_tools`,
+`BashFormat`, `ccx_web_{outline,read,search}`, and `list_created_documents`
+(mirroring `ccx session docs`; clients may add an `mcp__…__` prefix).
 `ccx repo locate` and the mutating/inspection VCS commands (`ship`, `hunks`,
-`show`, `history`, `reviews`, `info`, `status`, `guidelines`, `pr`, `gh`,
-`job-log`, `auth`, `quota`, `stack`, `worktree`, `cleanup`) are CLI-only.
+`show`, `history`, `reviews`, `info`, `status`, `guidelines`,
+`pr status|watch|state|recreate`, `gh`, `job-log`, `auth`, `quota`, `stack`,
+`worktree`, `cleanup`) are CLI-only.
 
 ## Core workflow
 
@@ -87,7 +88,7 @@ ccx code edit internal/router/router.go --match 'return lookup(p)' --content '..
   `ccx vcs diff [ref] [paths...]`, `ccx vcs show [ref]`,
   `ccx vcs history <path> [-n N]`, `ccx vcs ship -m "<msg>" [paths...]`,
   `ccx vcs hunks`, `ccx vcs reviews`, `ccx vcs info`/`status`/`guidelines`,
-  `ccx vcs pr status|watch|state|recreate`, `ccx vcs gh -- <gh args>`,
+  `ccx vcs pr view|status|watch|state|recreate`, `ccx vcs gh -- <gh args>`,
   `ccx vcs job-log <id>`, `ccx vcs stack …`, `ccx vcs worktree …`,
   `ccx vcs cleanup …`. Full reference: [reference/vcs.md](reference/vcs.md).
 - **Web pages:** `ccx web outline <url>`, `ccx web read <url> --section <ref>`,

@@ -375,7 +375,7 @@ func TestPRStatusJSON(t *testing.T) {
 	}
 	want := []prStatusReport{{
 		prQueueReport: prQueueReport{Number: 25121, Queue: prQueueQueued, State: "OPEN", Head: "a37cf143f3cf1022fcb1c106059b3fb336e44203", Base: "dev", Enqueued: "b103a57671412a4e260ecd9763ba764e66053d15"},
-		CI:            &prCIReport{State: prCINone},
+		CI:            &prstate.CIReport{State: prstate.CINone},
 		Approval:      prApprovalReport{State: prApproved},
 		Verdict:       "queued",
 	}}
@@ -824,71 +824,6 @@ func rollupOf(state string, contexts ...prstate.Context) *prstate.Rollup {
 	return r
 }
 
-func checkRun(name, conclusion, status string) prstate.Context {
-	return prstate.Context{Typename: "CheckRun", Name: name, Conclusion: conclusion, Status: status}
-}
-
-func TestPRCIOf(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name   string
-		rollup *prstate.Rollup
-		want   prCIReport
-		line   string
-	}{
-		{"nothing reported", nil, prCIReport{State: prCINone}, "ci none"},
-		{"only skipped", rollupOf("SUCCESS", checkRun("request", "SKIPPED", "COMPLETED")), prCIReport{State: prCINone}, "ci none"},
-		{
-			"running with nothing failed",
-			rollupOf("PENDING", checkRun("lint", "SUCCESS", "COMPLETED"), checkRun("test", "", "IN_PROGRESS")),
-			prCIReport{State: prCIPending, Running: 1},
-			"ci pending: 1 running",
-		},
-		{
-			"only Graphite's mergeability check held open",
-			rollupOf("PENDING", checkRun("lint", "SUCCESS", "COMPLETED"), checkRun("Graphite / mergeability_check", "", "IN_PROGRESS")),
-			prCIReport{State: prCIGreen},
-			"ci green",
-		},
-		{
-			"every context green with a workflow still to report",
-			func() *prstate.Rollup {
-				rollup := rollupOf("SUCCESS", checkRun("Socket Security", "SUCCESS", "COMPLETED"))
-				rollup.UnfinishedActions = 2
-				return rollup
-			}(),
-			prCIReport{State: prCIPending, Running: 2},
-			"ci pending: 2 running",
-		},
-		{
-			"a failed rollup with nothing failing under it",
-			rollupOf("ERROR", checkRun("lint", "SUCCESS", "COMPLETED")),
-			prCIReport{State: prCIRed, Rollup: "ERROR"},
-			"ci red: rollup error",
-		},
-		{
-			"failures named and capped",
-			rollupOf("FAILURE", checkRun("a", "FAILURE", "COMPLETED"), checkRun("b", "CANCELLED", "COMPLETED"),
-				checkRun("c", "TIMED_OUT", "COMPLETED"), prstate.Context{Typename: "StatusContext", Context: "buildkite/test", State: "ERROR"},
-				checkRun("e", "", "IN_PROGRESS")),
-			prCIReport{State: prCIRed, Failing: []string{"a", "b", "c", "buildkite/test"}, Running: 1},
-			"ci red: a, b, c +1 more",
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			got := prCIOf(tt.rollup)
-			if !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("prCIOf = %+v, want %+v", got, tt.want)
-			}
-			if line := prCIValue(got); line != tt.line {
-				t.Errorf("prCIValue = %q, want %q", line, tt.line)
-			}
-		})
-	}
-}
-
 func TestPRApprovalOf(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -967,7 +902,7 @@ func TestPRApprovalCountsAnApprovalOnlyOnTheHead(t *testing.T) {
 	if line := prApprovalValue(got); got.State != prApprovedOlder || line != "approved on an older head by forge-pr-reviewer; bot waiting for restack" {
 		t.Errorf("prApprovalOf = %+v reading %q, want %s reading the reviewer on the older head and the bot's reason", got, line, prApprovedOlder)
 	}
-	if verdict := prVerdict(prStatusReport{prQueueReport: open, CI: &prCIReport{State: prCIGreen}, Approval: got}, pr); verdict != "blocked:unapproved" {
+	if verdict := prVerdict(prStatusReport{prQueueReport: open, CI: &prstate.CIReport{State: prstate.CIGreen}, Approval: got}, pr); verdict != "blocked:unapproved" {
 		t.Errorf("prVerdict = %q, want blocked:unapproved", verdict)
 	}
 	pr.Reviews[0].Commit = pr.HeadRefOid
@@ -978,7 +913,7 @@ func TestPRApprovalCountsAnApprovalOnlyOnTheHead(t *testing.T) {
 
 func TestPRVerdict(t *testing.T) {
 	t.Parallel()
-	green := &prCIReport{State: prCIGreen}
+	green := &prstate.CIReport{State: prstate.CIGreen}
 	approved := prApprovalReport{State: prApproved}
 	open := prQueueReport{Queue: prQueueNotQueued, State: "OPEN"}
 	tests := []struct {
@@ -991,11 +926,11 @@ func TestPRVerdict(t *testing.T) {
 		{"evicted but clear", prStatusReport{prQueueReport: prQueueReport{Queue: prQueueEvicted, State: "OPEN"}, CI: green, Approval: approved}, prstate.PR{}, "landable"},
 		{
 			"every cause named",
-			prStatusReport{prQueueReport: open, CI: &prCIReport{State: prCIPending}, Approval: prApprovalReport{State: prReviewRequired}},
+			prStatusReport{prQueueReport: open, CI: &prstate.CIReport{State: prstate.CIPending}, Approval: prApprovalReport{State: prReviewRequired}},
 			prstate.PR{Draft: true, Mergeable: "CONFLICTING"},
 			"blocked:draft,conflict,ci-pending,unapproved",
 		},
-		{"dirty merge state", prStatusReport{prQueueReport: open, CI: &prCIReport{State: prCIPending}, Approval: approved}, prstate.PR{Mergeable: "MERGEABLE", MergeStateStatus: "DIRTY"}, "blocked:conflict,ci-pending"},
+		{"dirty merge state", prStatusReport{prQueueReport: open, CI: &prstate.CIReport{State: prstate.CIPending}, Approval: approved}, prstate.PR{Mergeable: "MERGEABLE", MergeStateStatus: "DIRTY"}, "blocked:conflict,ci-pending"},
 		{"mergeability not computed", prStatusReport{prQueueReport: open, CI: green, Approval: approved}, prstate.PR{Mergeable: "UNKNOWN"}, "blocked:mergeable-unknown"},
 		{"changes requested", prStatusReport{prQueueReport: open, CI: green, Approval: prApprovalReport{State: prChangesRequested}}, prstate.PR{}, "blocked:changes-requested"},
 		{
@@ -1013,7 +948,7 @@ func TestPRVerdict(t *testing.T) {
 		},
 		{"ready as a stack", prStatusReport{prQueueReport: open, CI: green, Approval: approved, Mergeability: "READY_TO_MERGE_AS_STACK", Downstack: 31124}, prstate.PR{}, "landable"},
 		{"closed", prStatusReport{prQueueReport: prQueueReport{Queue: prQueueNotQueued, State: "CLOSED"}, CI: green, Approval: approved}, prstate.PR{}, "blocked:closed"},
-		{"queued", prStatusReport{prQueueReport: prQueueReport{Queue: prQueueQueued, State: "OPEN"}, CI: &prCIReport{State: prCIPending}}, prstate.PR{}, "queued"},
+		{"queued", prStatusReport{prQueueReport: prQueueReport{Queue: prQueueQueued, State: "OPEN"}, CI: &prstate.CIReport{State: prstate.CIPending}}, prstate.PR{}, "queued"},
 		{"landed", prStatusReport{prQueueReport: prQueueReport{Queue: prQueueLanded, State: "MERGED"}}, prstate.PR{}, "landed"},
 	}
 	for _, tt := range tests {
@@ -1030,7 +965,7 @@ func TestPRStatusMarksALineReadThroughREST(t *testing.T) {
 	t.Parallel()
 	report := prStatusReport{
 		prQueueReport: prQueueReport{Number: 37837, Queue: prQueueNotQueued, State: "OPEN", Source: prstate.SourceREST},
-		CI:            &prCIReport{State: prCIGreen},
+		CI:            &prstate.CIReport{State: prstate.CIGreen},
 		Approval:      prApprovalReport{State: prApproved, Approvers: []string{"poetic-svc"}},
 		Verdict:       prVerdictLandable,
 	}

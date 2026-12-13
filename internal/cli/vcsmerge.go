@@ -230,7 +230,7 @@ func vcsMergeGate(ctx context.Context, client *nativeapi.Client, req nativeapi.M
 	failedOnMain := map[string]bool{}
 	var failedJobs []int64
 	for _, job := range run.Jobs {
-		if statusClassify(strings.ToUpper(cmp.Or(job.Conclusion, job.Status))) == statusFailed {
+		if prstate.ClassifyCheck(strings.ToUpper(cmp.Or(job.Conclusion, job.Status))) == prstate.CheckFailed {
 			failedOnMain[job.Name] = true
 			failedJobs = append(failedJobs, job.ID)
 		}
@@ -332,11 +332,11 @@ func mergeReds(pr nativeapi.MergeCandidate) ([]mergeRed, error) {
 		if c.Typename == "CheckRun" {
 			red, state = mergeRed{pr: pr.Number, name: c.Name, job: true, id: c.DatabaseID, workflow: c.CheckSuite.WorkflowRun.Workflow.DatabaseID}, cmp.Or(c.Conclusion, c.Status)
 		}
-		if red.name != gtMergeabilityCheck && statusClassify(state) == statusFailed {
+		if red.name != prstate.GraphiteMergeabilityCheck && prstate.ClassifyCheck(state) == prstate.CheckFailed {
 			reds = append(reds, red)
 		}
 	}
-	if len(reds) == 0 && statusClassify(rollup.State) == statusFailed {
+	if len(reds) == 0 && prstate.ClassifyCheck(rollup.State) == prstate.CheckFailed {
 		reds = append(reds, mergeRed{pr: pr.Number, name: "rollup " + strings.ToLower(rollup.State)})
 	}
 	return reds, nil

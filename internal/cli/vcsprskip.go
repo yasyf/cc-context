@@ -52,8 +52,8 @@ type prSkipProof struct {
 	repo   string
 }
 
-func prProveRedundantSkips(ctx context.Context, warn io.Writer, repo string, pr prstate.PR, ci *prCIReport) {
-	if ci.State != prCIGreen || pr.Rollup == nil {
+func prProveRedundantSkips(ctx context.Context, warn io.Writer, repo string, pr prstate.PR, ci *prstate.CIReport) {
+	if ci.State != prstate.CIGreen || pr.Rollup == nil {
 		return
 	}
 	p := prSkipProof{ctx: ctx, client: reviewsAPI().ForRepo(repo), repo: repo}
@@ -71,7 +71,7 @@ func prProveRedundantSkips(ctx context.Context, warn io.Writer, repo string, pr 
 		case buildkiteFull:
 			continue
 		case buildkiteUnfinished:
-			ci.State, ci.Running = prCIPending, ci.Running+1
+			ci.State, ci.Running = prstate.CIPending, ci.Running+1
 			return
 		}
 		child, state, err := p.deferredRun(pr.HeadRefName, pr.HeadRefOid, c.Context)
@@ -79,19 +79,19 @@ func prProveRedundantSkips(ctx context.Context, warn io.Writer, repo string, pr 
 		case err != nil:
 			_, _ = fmt.Fprintf(warn, "pr status: #%d: %s is a redundant skip, and the run it deferred to could not be read: %v; kept GitHub's verdict\n", pr.Number, c.TargetURL, err)
 			return
-		case state == prCIGreen:
+		case state == prstate.CIGreen:
 			ci.Deferred = child
-		case state == prCIPending:
-			ci.State, ci.Running, ci.Deferred = prCIPending, ci.Running+1, child
+		case state == prstate.CIPending:
+			ci.State, ci.Running, ci.Deferred = prstate.CIPending, ci.Running+1, child
 			return
 		default:
-			ci.State = prCIUnproven
+			ci.State = prstate.CIUnproven
 			return
 		}
 	}
 }
 
-func (p prSkipProof) deferredRun(branch, head, statusContext string) (int, prCIState, error) {
+func (p prSkipProof) deferredRun(branch, head, statusContext string) (int, prstate.CIState, error) {
 	children, err := ghapi.Paginate[ghPull](p.ctx, p.client, fmt.Sprintf("repos/%s/pulls?base=%s&state=all&per_page=100", p.repo, url.QueryEscape(branch)))
 	if err != nil {
 		return 0, "", err
@@ -102,20 +102,20 @@ func (p prSkipProof) deferredRun(branch, head, statusContext string) (int, prCIS
 			continue
 		}
 		number, state, err := p.childRun(child, head, statusContext)
-		if err != nil || state == prCIGreen {
+		if err != nil || state == prstate.CIGreen {
 			return number, state, err
 		}
-		if state == prCIPending && pending == 0 {
+		if state == prstate.CIPending && pending == 0 {
 			pending = number
 		}
 	}
 	if pending != 0 {
-		return pending, prCIPending, nil
+		return pending, prstate.CIPending, nil
 	}
-	return 0, prCIUnproven, nil
+	return 0, prstate.CIUnproven, nil
 }
 
-func (p prSkipProof) childRun(child ghPull, head, statusContext string) (int, prCIState, error) {
+func (p prSkipProof) childRun(child ghPull, head, statusContext string) (int, prstate.CIState, error) {
 	status, err := ghapi.Get[ghCombinedStatus](p.ctx, p.client, fmt.Sprintf("repos/%s/commits/%s/status", p.repo, child.Head.SHA))
 	if err != nil {
 		return 0, "", err
@@ -126,9 +126,9 @@ func (p prSkipProof) childRun(child ghPull, head, statusContext string) (int, pr
 		}
 		switch {
 		case s.State == "pending":
-			return child.Number, prCIPending, nil
+			return child.Number, prstate.CIPending, nil
 		case s.State != "success" || !buildkiteBuildURL.MatchString(s.TargetURL):
-			return 0, prCIUnproven, nil
+			return 0, prstate.CIUnproven, nil
 		}
 		run, err := buildkiteRead(p.ctx, s.TargetURL)
 		if err != nil {
@@ -138,15 +138,15 @@ func (p prSkipProof) childRun(child ghPull, head, statusContext string) (int, pr
 		case buildkiteSkip:
 			return p.deferredRun(child.Head.Ref, head, statusContext)
 		case buildkiteUnfinished:
-			return child.Number, prCIPending, nil
+			return child.Number, prstate.CIPending, nil
 		}
 		contains, err := p.contains(head, child.Head.SHA)
 		if err != nil || !contains {
-			return 0, prCIUnproven, err
+			return 0, prstate.CIUnproven, err
 		}
-		return child.Number, prCIGreen, nil
+		return child.Number, prstate.CIGreen, nil
 	}
-	return 0, prCIUnproven, nil
+	return 0, prstate.CIUnproven, nil
 }
 
 func (p prSkipProof) contains(ancestor, head string) (bool, error) {
