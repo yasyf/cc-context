@@ -8,10 +8,8 @@
             "number": 190,
             "title": "daemon: resume followers after empty reconnect",
             "state": "OPEN",
-            "isDraft": false,
             "mergeable": "CONFLICTING",
             "mergeStateStatus": "DIRTY",
-            "reviewDecision": null,
             "additions": 410,
             "deletions": 72,
             "changedFiles": 2,
@@ -20,74 +18,20 @@
             "headRefOid": "6f945f47c79ee73d9b51edb2dc3905ec8cd9c990",
             "createdAt": "2026-12-11T15:00:00Z",
             "updatedAt": "2026-12-13T12:00:00Z",
-            "commits": {
-              "nodes": [
-                {
-                  "commit": {
-                    "statusCheckRollup": {
-                      "state": "FAILURE",
-                      "contexts": {
-                        "totalCount": 5,
-                        "nodes": [
-                          {
-                            "__typename": "CheckRun",
-                            "name": "denylist",
-                            "conclusion": "FAILURE",
-                            "status": "COMPLETED",
-                            "startedAt": "2026-12-13T11:50:00Z",
-                            "databaseId": 100,
-                            "checkSuite": { "databaseId": 500, "workflowRun": { "workflow": { "databaseId": 10 } } }
-                          },
-                          {
-                            "__typename": "CheckRun",
-                            "name": "denylist",
-                            "conclusion": "SUCCESS",
-                            "status": "COMPLETED",
-                            "startedAt": "2026-12-13T11:55:00Z",
-                            "databaseId": 101,
-                            "checkSuite": { "databaseId": 500, "workflowRun": { "workflow": { "databaseId": 10 } } }
-                          },
-                          {
-                            "__typename": "CheckRun",
-                            "name": "test (3.13)",
-                            "conclusion": "FAILURE",
-                            "status": "COMPLETED",
-                            "startedAt": "2026-12-13T11:55:00Z",
-                            "databaseId": 150123052436,
-                            "checkSuite": { "databaseId": 500, "workflowRun": { "workflow": { "databaseId": 10 } } }
-                          },
-                          {
-                            "__typename": "CheckRun",
-                            "name": "test (3.14)",
-                            "conclusion": "FAILURE",
-                            "status": "COMPLETED",
-                            "startedAt": "2026-12-13T11:55:00Z",
-                            "databaseId": 150123052702,
-                            "checkSuite": { "databaseId": 500, "workflowRun": { "workflow": { "databaseId": 10 } } }
-                          },
-                          {
-                            "__typename": "CheckRun",
-                            "name": "macos",
-                            "conclusion": "SKIPPED",
-                            "status": "COMPLETED",
-                            "startedAt": "2026-12-13T11:55:00Z",
-                            "databaseId": 102,
-                            "checkSuite": { "databaseId": 500, "workflowRun": { "workflow": { "databaseId": 10 } } }
-                          }
-                        ]
-                      }
-                    }
-                  }
-                }
-              ]
-            },
-            "files": {
-              "totalCount": 2,
-              "nodes": [
-                { "path": "src/a.py", "additions": 10, "deletions": 2 },
-                { "path": "src/b.py", "additions": 400, "deletions": 70 }
-              ]
-            }
+            "commits": { "nodes": [{ "commit": { "statusCheckRollup": {
+              "state": "FAILURE",
+              "contexts": { "totalCount": 5, "nodes": [
+                { "__typename": "CheckRun", "name": "denylist", "conclusion": "FAILURE", "startedAt": "2026-12-13T11:50:00Z", "databaseId": 100 },
+                { "__typename": "CheckRun", "name": "denylist", "conclusion": "SUCCESS", "startedAt": "2026-12-13T11:55:00Z", "databaseId": 101 },
+                { "__typename": "CheckRun", "name": "test (3.13)", "conclusion": "FAILURE", "databaseId": 150123052436 },
+                { "__typename": "CheckRun", "name": "test (3.14)", "conclusion": "FAILURE", "databaseId": 150123052702 },
+                { "__typename": "CheckRun", "name": "macos", "conclusion": "SKIPPED" }
+              ] }
+            } } }] },
+            "files": { "nodes": [
+              { "path": "src/a.py", "additions": 10, "deletions": 2 },
+              { "path": "src/b.py", "additions": 400, "deletions": 70 }
+            ] }
           },
           {
             "number": 189,
@@ -105,64 +49,18 @@
             "headRefOid": "9d00648211162e3e72f83508c58a3570aba1f23a",
             "createdAt": "2026-12-12T15:00:00Z",
             "updatedAt": "2026-12-13T14:40:00Z",
-            "commits": {
-              "nodes": [
-                {
-                  "commit": {
-                    "statusCheckRollup": {
-                      "state": "PENDING",
-                      "contexts": {
-                        "totalCount": 4,
-                        "nodes": [
-                          {
-                            "__typename": "CheckRun",
-                            "name": "lint",
-                            "conclusion": "SUCCESS",
-                            "status": "COMPLETED",
-                            "startedAt": "2026-12-13T14:35:00Z",
-                            "databaseId": 201,
-                            "checkSuite": { "databaseId": 501, "workflowRun": { "workflow": { "databaseId": 10 } } }
-                          },
-                          {
-                            "__typename": "CheckRun",
-                            "name": "test (3.13)",
-                            "conclusion": null,
-                            "status": "IN_PROGRESS",
-                            "startedAt": "2026-12-13T14:35:00Z",
-                            "databaseId": 202,
-                            "checkSuite": { "databaseId": 501, "workflowRun": { "workflow": { "databaseId": 10 } } }
-                          },
-                          {
-                            "__typename": "CheckRun",
-                            "name": "test (3.14)",
-                            "conclusion": null,
-                            "status": "IN_PROGRESS",
-                            "startedAt": "2026-12-13T14:35:00Z",
-                            "databaseId": 203,
-                            "checkSuite": { "databaseId": 501, "workflowRun": { "workflow": { "databaseId": 10 } } }
-                          },
-                          {
-                            "__typename": "CheckRun",
-                            "name": "Graphite / mergeability_check",
-                            "conclusion": null,
-                            "status": "IN_PROGRESS",
-                            "startedAt": "2026-12-13T14:35:00Z",
-                            "databaseId": 204,
-                            "checkSuite": { "databaseId": 502, "workflowRun": null }
-                          }
-                        ]
-                      }
-                    }
-                  }
-                }
-              ]
-            },
-            "files": {
-              "totalCount": 1,
-              "nodes": [
-                { "path": "src/reduce.py", "additions": 12, "deletions": 4 }
-              ]
-            }
+            "commits": { "nodes": [{ "commit": { "statusCheckRollup": {
+              "state": "PENDING",
+              "contexts": { "totalCount": 4, "nodes": [
+                { "__typename": "CheckRun", "name": "lint", "conclusion": "SUCCESS" },
+                { "__typename": "CheckRun", "name": "test (3.13)", "status": "IN_PROGRESS" },
+                { "__typename": "CheckRun", "name": "test (3.14)", "status": "IN_PROGRESS" },
+                { "__typename": "CheckRun", "name": "Graphite / mergeability_check", "status": "IN_PROGRESS" }
+              ] }
+            } } }] },
+            "files": { "nodes": [
+              { "path": "src/reduce.py", "additions": 12, "deletions": 4 }
+            ] }
           }
         ]
       }

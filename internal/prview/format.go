@@ -3,22 +3,15 @@ package prview
 import (
 	"cmp"
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/yasyf/cc-context/internal/prstate"
 	"github.com/yasyf/cc-context/internal/render"
 )
 
-const (
-	sep           = " · "
-	charsPerToken = 4
-)
-
-var ansiRE = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[ -/]*[0-~]`)
+const sep = " · "
 
 type commentItem struct {
 	at      time.Time
@@ -30,8 +23,8 @@ type commentItem struct {
 }
 
 type prSection struct {
-	full   string
-	render func(budgetBytes int) string
+	text    string
+	summary string
 }
 
 func formatPRs(repo string, prs []prNode, totalOpen int, openList, wantBody, wantComments bool, budgetTokens int, now time.Time) string {
@@ -49,11 +42,10 @@ func formatPRs(repo string, prs []prNode, totalOpen int, openList, wantBody, wan
 		if i > 0 {
 			fixedBytes++
 		}
-
-		secs := buildSections(repo, pr, wantBody, wantComments, budgetTokens, now)
+		secs := buildSections(pr, wantBody, wantComments, now)
 		sections[i] = secs
 		for _, sec := range secs {
-			wants[i] += len(sec.full)
+			wants[i] += len(sec.text)
 		}
 	}
 
@@ -63,15 +55,14 @@ func formatPRs(repo string, prs []prNode, totalOpen int, openList, wantBody, wan
 	}
 	if openList && totalOpen > len(prs) {
 		_, _ = fmt.Fprintf(&footers, "… +%d more open %s not shown — read any by number with: ccx vcs pr view %s#<number>\n",
-			totalOpen-len(prs), plural(totalOpen-len(prs), "pull request", "pull requests"), repo)
+			totalOpen-len(prs), render.Plural(totalOpen-len(prs), "pull request", "pull requests"), repo)
 	}
-	footerText := footers.String()
-	if footerText != "" {
-		fixedBytes += 1 + len(footerText)
+	if footers.Len() > 0 {
+		fixedBytes += 1 + footers.Len()
 	}
 
-	availBytes := max(render.BudgetBytes(budgetTokens)-fixedBytes, 0)
-	prAllocs := allocateFair(wants, availBytes)
+	prAllocs := allocateFair(wants, max(render.BudgetBytes(budgetTokens)-fixedBytes, 0))
+	anyCut := false
 
 	var out strings.Builder
 	for i := range prs {
@@ -85,20 +76,28 @@ func formatPRs(repo string, prs []prNode, totalOpen int, openList, wantBody, wan
 		}
 		secWants := make([]int, len(secs))
 		for j, sec := range secs {
-			secWants[j] = len(sec.full)
+			secWants[j] = len(sec.text)
 		}
 		secAllocs := allocateFair(secWants, prAllocs[i])
 		for j, sec := range secs {
-			if secAllocs[j] >= len(sec.full) {
-				out.WriteString(sec.full)
-			} else {
-				out.WriteString(sec.render(secAllocs[j]))
+			if sec.summary == "" || secAllocs[j] >= len(sec.text) {
+				out.WriteString(sec.text)
+				continue
 			}
+			anyCut = true
+			out.WriteString(trimSection(sec, secAllocs[j]))
 		}
 	}
-	if footerText != "" {
+	if anyCut {
+		ref := repo + "#<number>"
+		if len(prs) == 1 {
+			ref = fmt.Sprintf("%s#%d", repo, prs[0].Number)
+		}
+		_, _ = fmt.Fprintf(&footers, "narrow the read with: ccx vcs pr view %s [--body] [--comments] --budget <N>\n", ref)
+	}
+	if footers.Len() > 0 {
 		out.WriteByte('\n')
-		out.WriteString(footerText)
+		out.WriteString(footers.String())
 	}
 	return out.String()
 }
@@ -118,140 +117,106 @@ func renderHeader(repo string, pr prNode, now time.Time) (string, bool) {
 	segs = append(segs,
 		ciText,
 		reviewDecisionWord(pr.ReviewDecision),
-		fmt.Sprintf("+%d -%d in %d %s", pr.Additions, pr.Deletions, pr.ChangedFiles, plural(pr.ChangedFiles, "file", "files")),
-		fmt.Sprintf("head %s on %s → %s", shortSHA9(pr.HeadRefOid), sanitizeInline(pr.HeadRefName), sanitizeInline(pr.BaseRefName)),
+		fmt.Sprintf("+%d -%d in %d %s", pr.Additions, pr.Deletions, pr.ChangedFiles, render.Plural(pr.ChangedFiles, "file", "files")),
+		fmt.Sprintf("head %s on %s → %s", pr.HeadRefOid[:min(len(pr.HeadRefOid), 9)], sanitizeInline(pr.HeadRefName), sanitizeInline(pr.BaseRefName)),
 		fmt.Sprintf("opened %s ago", formatAge(now.Sub(pr.CreatedAt))),
 		fmt.Sprintf("updated %s ago", formatAge(now.Sub(pr.UpdatedAt))),
 	)
 	return fmt.Sprintf("%s#%d  %s\n  %s\n", repo, pr.Number, sanitizeInline(pr.Title), strings.Join(segs, sep)), hasJob
 }
 
-func buildSections(repo string, pr prNode, wantBody, wantComments bool, budgetTokens int, now time.Time) []prSection {
+func buildSections(pr prNode, wantBody, wantComments bool, now time.Time) []prSection {
 	secs := make([]prSection, 0, 3)
 	if len(pr.Files.Nodes) > 0 {
 		total := max(pr.Files.TotalCount, pr.ChangedFiles, len(pr.Files.Nodes))
-		entries := make([]string, len(pr.Files.Nodes))
-		for i, f := range pr.Files.Nodes {
-			entries[i] = fmt.Sprintf("%s +%d -%d", sanitizeInline(f.Path), f.Additions, f.Deletions)
+		var b strings.Builder
+		_, _ = fmt.Fprintf(&b, "  files (%d):\n", total)
+		for _, f := range pr.Files.Nodes {
+			_, _ = fmt.Fprintf(&b, "    %s +%d -%d\n", sanitizeInline(f.Path), f.Additions, f.Deletions)
 		}
-		full := renderFullFiles(entries, total)
-		prNum := pr.Number
+		if extra := total - len(pr.Files.Nodes); extra > 0 {
+			_, _ = fmt.Fprintf(&b, "    … +%d more (GitHub returns at most %d files)\n", extra, len(pr.Files.Nodes))
+		}
 		secs = append(secs, prSection{
-			full: full,
-			render: func(limit int) string {
-				return renderTrimmedFiles(repo, prNum, entries, total, len(full), limit, budgetTokens)
-			},
+			text:    b.String(),
+			summary: fmt.Sprintf("%d %s", total, render.Plural(total, "file", "files")),
 		})
 	}
 	if wantBody {
-		clean := strings.TrimSpace(sanitizeBody(pr.Body))
-		full := renderFullBody(clean)
-		prNum := pr.Number
-		secs = append(secs, prSection{
-			full: full,
-			render: func(limit int) string {
-				return renderTrimmedBody(repo, prNum, clean, len(full), limit, budgetTokens)
-			},
-		})
+		if clean := strings.TrimSpace(render.SanitizeBody(pr.Body)); clean == "" {
+			secs = append(secs, prSection{text: "  body: (empty)\n"})
+		} else {
+			lines := strings.Count(clean, "\n") + 1
+			secs = append(secs, prSection{
+				text:    "  body:\n    " + strings.ReplaceAll(clean, "\n", "\n    ") + "\n",
+				summary: fmt.Sprintf("body (%d %s)", lines, render.Plural(lines, "line", "lines")),
+			})
+		}
 	}
 	if wantComments {
 		items, serverOmitted := collectComments(pr)
-		full, itemTexts := renderFullComments(items, serverOmitted, now)
-		prNum := pr.Number
-		secs = append(secs, prSection{
-			full: full,
-			render: func(limit int) string {
-				return renderTrimmedComments(repo, prNum, items, itemTexts, serverOmitted, len(full), limit, budgetTokens, now)
-			},
-		})
+		if len(items) == 0 && serverOmitted == 0 {
+			secs = append(secs, prSection{text: "  comments: none\n"})
+		} else {
+			var b strings.Builder
+			_, _ = fmt.Fprintf(&b, "  comments (%d):\n", len(items))
+			for _, item := range items {
+				when := "pending"
+				if !item.at.IsZero() {
+					when = formatAge(now.Sub(item.at)) + " ago"
+				}
+				_, _ = fmt.Fprintf(&b, "    %s%s%s%s%s%s%s\n", when, sep, item.author, sep, item.kind, sep, item.idLabel)
+				if item.body != "" {
+					b.WriteString("      " + strings.ReplaceAll(item.body, "\n", "\n      ") + "\n")
+				}
+			}
+			if serverOmitted > 0 {
+				_, _ = fmt.Fprintf(&b, "    … +%d older %s not fetched\n", serverOmitted, render.Plural(serverOmitted, "item", "items"))
+			}
+			count := len(items) + serverOmitted
+			secs = append(secs, prSection{
+				text:    b.String(),
+				summary: fmt.Sprintf("%d %s", count, render.Plural(count, "comment", "comments")),
+			})
+		}
 	}
 	return secs
 }
 
-func renderFullFiles(entries []string, total int) string {
-	serverOmitted := total - len(entries)
-	if serverOmitted > 0 {
-		return fmt.Sprintf("  files: %s, +%d more (GitHub returns at most %d files)\n", strings.Join(entries, ", "), serverOmitted, len(entries))
+func trimSection(sec prSection, share int) string {
+	tokens := share / render.BudgetBytes(1)
+	if tokens > 0 && render.BudgetBytes(tokens) >= minSectionBytes(sec.text) {
+		return render.Cap(sec.text, tokens)
 	}
-	return "  files: " + strings.Join(entries, ", ") + "\n"
+	return fmt.Sprintf("  … %s omitted\n", sec.summary)
 }
 
-func renderTrimmedFiles(repo string, number int, entries []string, total, fullLen, limit, currentBudget int) string {
-	call := narrowCall(repo, number, "", currentBudget, fullLen)
-	sampleFooter := fmt.Sprintf("  … +%d files omitted — %s\n", total, call)
-	lineLimit := limit - len(sampleFooter)
-
-	const prefix = "  files: "
-	var b strings.Builder
-	shown := 0
-	for i, entry := range entries {
-		omittedAfter := total - (i + 1)
-		suffix := "\n"
-		if omittedAfter > 0 {
-			suffix = fmt.Sprintf(", +%d more\n", omittedAfter)
+func minSectionBytes(s string) int {
+	if nl1 := strings.IndexByte(s, '\n'); nl1 >= 0 {
+		if nl2 := strings.IndexByte(s[nl1+1:], '\n'); nl2 >= 0 {
+			return nl1 + nl2 + 2
 		}
-		sepLen := 0
-		if i > 0 {
-			sepLen = 2
-		}
-		nextLen := len(prefix) + b.Len() + sepLen + len(entry) + len(suffix)
-		if nextLen > lineLimit {
-			break
-		}
-		if i > 0 {
-			b.WriteString(", ")
-		}
-		b.WriteString(entry)
-		shown++
 	}
-	if shown == 0 {
-		return fmt.Sprintf("  … %d %s omitted — %s\n", total, plural(total, "file", "files"), call)
-	}
-	omitted := total - shown
-	return fmt.Sprintf("%s%s, +%d more\n  … +%d %s omitted — %s\n",
-		prefix, b.String(), omitted, omitted, plural(omitted, "file", "files"), call)
-}
-
-func renderFullBody(clean string) string {
-	if clean == "" {
-		return "  body: (empty)\n"
-	}
-	return "  body:\n    " + strings.ReplaceAll(clean, "\n", "\n    ") + "\n"
-}
-
-func renderTrimmedBody(repo string, number int, clean string, fullLen, limit, currentBudget int) string {
-	if clean == "" {
-		return "  body: (empty)\n"
-	}
-	call := narrowCall(repo, number, "--body", currentBudget, fullLen)
-	const header = "  body:\n"
-	footerReserve := len(call) + 52
-	kept, omittedLines, omittedTokens, trimmed := trimIndented(clean, "    ", limit-len(header)-footerReserve)
-	if !trimmed {
-		return header + kept
-	}
-	if kept == "" {
-		return fmt.Sprintf("  … body (%d %s, ~%d tokens) omitted — %s\n",
-			omittedLines, plural(omittedLines, "line", "lines"), omittedTokens, call)
-	}
-	return fmt.Sprintf("%s%s  … +%d %s, ~%d tokens of body omitted — %s\n",
-		header, kept, omittedLines, plural(omittedLines, "line", "lines"), omittedTokens, call)
+	return len(s)
 }
 
 func collectComments(pr prNode) ([]commentItem, int) {
 	items := make([]commentItem, 0, len(pr.Comments.Nodes)+len(pr.Reviews.Nodes)+len(pr.ReviewThreads.Nodes))
-	for _, c := range pr.Comments.Nodes {
+	addComment := func(kind string, c prComment) {
 		items = append(items, commentItem{
 			at:      c.CreatedAt,
 			id:      c.DatabaseID,
 			author:  authorLogin(c.Author),
-			kind:    "comment",
+			kind:    kind,
 			idLabel: fmt.Sprintf("id %d", c.DatabaseID),
-			body:    strings.TrimSpace(sanitizeBody(c.Body)),
+			body:    strings.TrimSpace(render.SanitizeBody(c.Body)),
 		})
 	}
+	for _, c := range pr.Comments.Nodes {
+		addComment("comment", c)
+	}
 	for _, r := range pr.Reviews.Nodes {
-		body := strings.TrimSpace(sanitizeBody(r.Body))
+		body := strings.TrimSpace(render.SanitizeBody(r.Body))
 		if r.State == "COMMENTED" && body == "" {
 			continue
 		}
@@ -259,7 +224,7 @@ func collectComments(pr prNode) ([]commentItem, int) {
 			at:      r.SubmittedAt,
 			id:      r.DatabaseID,
 			author:  authorLogin(r.Author),
-			kind:    fmt.Sprintf("review (%s)", reviewStateWord(r.State)),
+			kind:    fmt.Sprintf("review (%s)", strings.ReplaceAll(strings.ToLower(r.State), "_", " ")),
 			idLabel: fmt.Sprintf("review %d", r.DatabaseID),
 			body:    body,
 		})
@@ -281,14 +246,7 @@ func collectComments(pr prNode) ([]commentItem, int) {
 			kind += sep + "outdated"
 		}
 		for _, c := range thread.Comments.Nodes {
-			items = append(items, commentItem{
-				at:      c.CreatedAt,
-				id:      c.DatabaseID,
-				author:  authorLogin(c.Author),
-				kind:    kind,
-				idLabel: fmt.Sprintf("id %d", c.DatabaseID),
-				body:    strings.TrimSpace(sanitizeBody(c.Body)),
-			})
+			addComment(kind, c)
 		}
 	}
 	slices.SortStableFunc(items, func(a, b commentItem) int {
@@ -300,224 +258,49 @@ func collectComments(pr prNode) ([]commentItem, int) {
 	return items, serverOmitted
 }
 
-func formatCommentHeader(item commentItem, now time.Time) string {
-	when := "pending"
-	if !item.at.IsZero() {
-		when = formatAge(now.Sub(item.at)) + " ago"
-	}
-	return fmt.Sprintf("    %s%s%s%s%s%s%s\n", when, sep, item.author, sep, item.kind, sep, item.idLabel)
-}
-
-func renderFullComments(items []commentItem, serverOmitted int, now time.Time) (string, []string) {
-	if len(items) == 0 && serverOmitted == 0 {
-		return "  comments: none\n", nil
-	}
-	itemTexts := make([]string, len(items))
-	var b strings.Builder
-	_, _ = fmt.Fprintf(&b, "  comments (%d):\n", len(items))
-	for i, item := range items {
-		head := formatCommentHeader(item, now)
-		text := head
-		if item.body != "" {
-			text += "      " + strings.ReplaceAll(item.body, "\n", "\n      ") + "\n"
-		}
-		itemTexts[i] = text
-		b.WriteString(text)
-	}
-	if serverOmitted > 0 {
-		_, _ = fmt.Fprintf(&b, "  … +%d older %s not fetched\n", serverOmitted, plural(serverOmitted, "item", "items"))
-	}
-	return b.String(), itemTexts
-}
-
-func renderTrimmedComments(
-	repo string,
-	number int,
-	items []commentItem,
-	itemTexts []string,
-	serverOmitted, fullLen, limit, currentBudget int,
-	now time.Time,
-) string {
-	if len(items) == 0 && serverOmitted == 0 {
-		return "  comments: none\n"
-	}
-	call := narrowCall(repo, number, "--comments", currentBudget, fullLen)
-	hdr := fmt.Sprintf("  comments (%d):\n", len(items))
-	footerReserve := len(call) + 64
-	avail := limit - footerReserve
-	if avail <= len(hdr) {
-		return fmt.Sprintf("  … %d %s (~%d tokens) omitted — %s\n",
-			len(items)+serverOmitted, plural(len(items)+serverOmitted, "comment", "comments"), estTokens(fullLen), call)
-	}
-
-	var b strings.Builder
-	b.WriteString(hdr)
-	shown := 0
-	for _, text := range itemTexts {
-		if b.Len()+len(text) > avail {
-			break
-		}
-		b.WriteString(text)
-		shown++
-	}
-	if shown == 0 {
-		if len(items) > 0 {
-			head := formatCommentHeader(items[0], now)
-			if items[0].body != "" && len(hdr)+len(head) < avail {
-				kept, omLines, omTokens, trimmed := trimIndented(items[0].body, "      ", avail-len(hdr)-len(head))
-				if kept != "" && trimmed {
-					b.WriteString(head)
-					b.WriteString(kept)
-					older := len(items) - 1 + serverOmitted
-					if older > 0 {
-						restBytes := omTokens * charsPerToken
-						for _, t := range itemTexts[1:] {
-							restBytes += len(t)
-						}
-						_, _ = fmt.Fprintf(&b, "  … +%d %s of this comment and %d older %s (~%d tokens) omitted — %s\n",
-							omLines, plural(omLines, "line", "lines"), older, plural(older, "comment", "comments"), estTokens(restBytes), call)
-						return b.String()
-					}
-					_, _ = fmt.Fprintf(&b, "  … +%d %s, ~%d tokens of comment omitted — %s\n",
-						omLines, plural(omLines, "line", "lines"), omTokens, call)
-					return b.String()
-				}
-			}
-		}
-		return fmt.Sprintf("  … %d %s (~%d tokens) omitted — %s\n",
-			len(items)+serverOmitted, plural(len(items)+serverOmitted, "comment", "comments"), estTokens(fullLen), call)
-	}
-	older := len(items) - shown + serverOmitted
-	omittedBytes := 0
-	for _, t := range itemTexts[shown:] {
-		omittedBytes += len(t)
-	}
-	if omittedBytes == 0 && serverOmitted > 0 {
-		_, _ = fmt.Fprintf(&b, "  … +%d older %s not fetched\n", serverOmitted, plural(serverOmitted, "item", "items"))
-		return b.String()
-	}
-	_, _ = fmt.Fprintf(&b, "  … +%d older %s (~%d tokens) omitted — %s\n",
-		older, plural(older, "comment", "comments"), estTokens(omittedBytes), call)
-	return b.String()
-}
-
 func allocateFair(wants []int, avail int) []int {
-	n := len(wants)
-	alloc := make([]int, n)
-	if n == 0 || avail <= 0 {
-		return alloc
-	}
+	alloc := make([]int, len(wants))
 	rem := avail
-	active := make([]int, n)
-	for i := range n {
-		active[i] = i
-	}
-	for len(active) > 0 && rem > 0 {
-		share := rem / len(active)
-		if share == 0 {
-			break
-		}
-		next := make([]int, 0, len(active))
-		progressed := false
-		for _, idx := range active {
-			need := wants[idx] - alloc[idx]
-			if need <= share {
-				alloc[idx] += need
-				rem -= need
-				progressed = true
-			} else {
-				next = append(next, idx)
+	for rem > 0 {
+		unsat := 0
+		for i, w := range wants {
+			if alloc[i] < w {
+				unsat++
 			}
 		}
-		if !progressed {
-			per := rem / len(active)
-			extra := rem % len(active)
-			for i, idx := range active {
-				alloc[idx] += per
-				if i < extra {
-					alloc[idx]++
+		if unsat == 0 || rem < unsat {
+			break
+		}
+		share, extra, capped := rem/unsat, rem%unsat, false
+		for i, w := range wants {
+			if need := w - alloc[i]; need > 0 && need <= share {
+				alloc[i], rem, capped = w, rem-need, true
+			}
+		}
+		if !capped {
+			for i, w := range wants {
+				if alloc[i] < w {
+					alloc[i] += share
+					if extra > 0 {
+						alloc[i]++
+						extra--
+					}
 				}
 			}
 			break
 		}
-		active = next
 	}
 	return alloc
 }
 
-func trimIndented(text, indent string, budgetBytes int) (kept string, omittedLines, omittedTokens int, trimmed bool) {
-	lines := strings.Split(text, "\n")
-	if budgetBytes <= 0 {
-		return "", len(lines), estTokens(len(text)), true
-	}
-	var b strings.Builder
-	for i, line := range lines {
-		need := len(indent) + len(line) + 1
-		if b.Len()+need <= budgetBytes {
-			b.WriteString(indent)
-			b.WriteString(line)
-			b.WriteByte('\n')
-			continue
-		}
-		if i == 0 {
-			room := budgetBytes - len(indent) - 1
-			if room > 0 {
-				if cut := snapRuneStart(line, room); cut > 0 {
-					b.WriteString(indent)
-					b.WriteString(line[:cut])
-					b.WriteByte('\n')
-					omittedBytes := len(line[cut:])
-					for _, rest := range lines[1:] {
-						omittedBytes += 1 + len(rest)
-					}
-					return b.String(), len(lines), estTokens(omittedBytes), true
-				}
-			}
-			return "", len(lines), estTokens(len(text)), true
-		}
-		omittedBytes := 0
-		for j, rest := range lines[i:] {
-			if j > 0 {
-				omittedBytes++
-			}
-			omittedBytes += len(rest)
-		}
-		return b.String(), len(lines) - i, estTokens(omittedBytes), true
-	}
-	return b.String(), 0, 0, false
-}
-
-func narrowCall(repo string, number int, flag string, currentBudget, neededBytes int) string {
-	target := suggestedBudget(currentBudget, neededBytes)
-	if flag != "" {
-		return fmt.Sprintf("ccx vcs pr view %s#%d %s --budget %d", repo, number, flag, target)
-	}
-	return fmt.Sprintf("ccx vcs pr view %s#%d --budget %d", repo, number, target)
-}
-
-func suggestedBudget(currentTokens, neededBytes int) int {
-	neededTokens := (neededBytes+charsPerToken-1)/charsPerToken + 500
-	target := max(DefaultBudget, neededTokens)
-	if currentTokens >= DefaultBudget {
-		target = max(target, currentTokens*2)
-	}
-	return ((target + 999) / 1000) * 1000
-}
-
 func stateWord(pr prNode) string {
-	switch pr.State {
-	case "MERGED":
-		return "merged"
-	case "CLOSED":
-		return "closed"
-	case "OPEN":
+	if pr.State == "OPEN" {
 		if pr.IsDraft {
 			return "draft"
 		}
 		return "ready"
-	default:
-		return strings.ToLower(pr.State)
 	}
+	return strings.ToLower(pr.State)
 }
 
 func mergeabilityWord(mergeable, status string) string {
@@ -532,20 +315,10 @@ func mergeabilityWord(mergeable, status string) string {
 }
 
 func reviewDecisionWord(decision string) string {
-	switch decision {
-	case "APPROVED":
-		return "approved"
-	case "CHANGES_REQUESTED":
-		return "changes requested"
-	case "REVIEW_REQUIRED":
-		return "review required"
-	default:
+	if decision == "" {
 		return "no review"
 	}
-}
-
-func reviewStateWord(state string) string {
-	return strings.ReplaceAll(strings.ToLower(state), "_", " ")
+	return strings.ReplaceAll(strings.ToLower(decision), "_", " ")
 }
 
 func authorLogin(a *prAuthor) string {
@@ -553,13 +326,6 @@ func authorLogin(a *prAuthor) string {
 		return "ghost"
 	}
 	return sanitizeInline(a.Login)
-}
-
-func shortSHA9(oid string) string {
-	if len(oid) > 9 {
-		return oid[:9]
-	}
-	return oid
 }
 
 func formatAge(d time.Duration) string {
@@ -575,18 +341,8 @@ func formatAge(d time.Duration) string {
 	}
 }
 
-func sanitizeBody(body string) string {
-	body = ansiRE.ReplaceAllString(body, "")
-	return strings.Map(func(r rune) rune {
-		if r < 0x20 && r != '\n' && r != '\t' {
-			return -1
-		}
-		return r
-	}, body)
-}
-
 func sanitizeInline(s string) string {
-	s = ansiRE.ReplaceAllString(s, "")
+	s = render.ANSIRE.ReplaceAllString(s, "")
 	return strings.Map(func(r rune) rune {
 		if r == '\n' || r == '\r' || r == '\t' {
 			return ' '
@@ -596,24 +352,4 @@ func sanitizeInline(s string) string {
 		}
 		return r
 	}, s)
-}
-
-func snapRuneStart(s string, i int) int {
-	for j := i; j >= 0 && i-j < utf8.UTFMax; j-- {
-		if utf8.RuneStart(s[j]) {
-			return j
-		}
-	}
-	return i
-}
-
-func estTokens(bytes int) int {
-	return max(bytes/charsPerToken, 1)
-}
-
-func plural(n int, one, many string) string {
-	if n == 1 {
-		return one
-	}
-	return many
 }

@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"strings"
@@ -22,8 +23,6 @@ type PRIn struct {
 	Comments bool   `json:"comments,omitempty" jsonschema:"include issue comments, review summaries, and review-thread comments newest first"`
 	Budget   int    `json:"budget,omitempty" jsonschema:"token budget for the output; 0 or omitted = default 4000"`
 }
-
-var prViewAPI = ghapi.Default
 
 func prViewHandler() func(context.Context, *mcp.CallToolRequest, PRIn) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, req *mcp.CallToolRequest, in PRIn) (*mcp.CallToolResult, any, error) {
@@ -50,8 +49,8 @@ func prViewHandler() func(context.Context, *mcp.CallToolRequest, PRIn) (*mcp.Cal
 			Numbers:  in.PRs,
 			Body:     in.Body,
 			Comments: in.Comments,
-			Budget:   in.Budget,
-			Client:   prViewAPI(),
+			Budget:   cmp.Or(in.Budget, prview.DefaultBudget),
+			Client:   ghapi.Default(),
 		})
 		if err != nil {
 			return nil, nil, fmt.Errorf("%s: %w", req.Params.Name, err)
