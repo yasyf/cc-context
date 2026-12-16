@@ -1,5 +1,5 @@
 // Package harness detects the host coding-agent harness (Claude Code, Codex,
-// Cursor IDE/CLI, Cursor Cloud Agents, or Grok) and adapts MCP discovery,
+// pi, Cursor IDE/CLI, Cursor Cloud Agents, or Grok) and adapts MCP discovery,
 // commit trailers, CI watching, and pull-request policy accordingly.
 package harness
 
@@ -33,6 +33,8 @@ const (
 	KindCursorCloud Kind = "cursor-cloud"
 	// KindGrok is the Grok TUI harness.
 	KindGrok Kind = "grok"
+	// KindPi is the pi coding-agent harness.
+	KindPi Kind = "pi"
 )
 
 // Environment variables inspected for harness detection and session trailers.
@@ -41,6 +43,12 @@ const (
 	EnvClaudeSessionID      = "CLAUDE_CODE_SESSION_ID"
 	EnvClaudeConfigDir      = "CLAUDE_CONFIG_DIR"
 	EnvCodexThreadID        = "CODEX_THREAD_ID"
+	EnvPiSessionID          = "PI_SESSION_ID"
+	EnvPiSessionFile        = "PI_SESSION_FILE"
+	EnvPiCodingAgent        = "PI_CODING_AGENT"
+	EnvPiCodingAgentDir     = "PI_CODING_AGENT_DIR"
+	EnvPiProjectDir         = "PI_PROJECT_DIR"
+	EnvAIAgent              = "AI_AGENT"
 	EnvCursorAgentSocket    = "CURSOR_AGENT_SOCKET"
 	EnvCursorAgent          = "CURSOR_AGENT"
 	EnvCursorVersion        = "CURSOR_VERSION"
@@ -55,7 +63,7 @@ const (
 // Detect returns the host harness observed in ctx's environment.
 //
 // CCX_HARNESS overrides auto-detection (use "none" to force KindUnknown).
-// Claude Code and Codex session identifiers take precedence over ambient
+// Claude Code, Codex, and pi session identifiers take precedence over ambient
 // editor variables so launching them inside Cursor's terminal stays on their
 // native lane.
 func Detect(ctx context.Context) Kind {
@@ -67,6 +75,8 @@ func Detect(ctx context.Context) Kind {
 			return KindClaudeCode
 		case string(KindCodex):
 			return KindCodex
+		case string(KindPi):
+			return KindPi
 		case string(KindCursorIDE):
 			return KindCursorIDE
 		case string(KindCursorCloud):
@@ -80,6 +90,11 @@ func Detect(ctx context.Context) Kind {
 		return KindClaudeCode
 	case render.Getenv(ctx, EnvCodexThreadID) != "":
 		return KindCodex
+	case render.Getenv(ctx, EnvPiSessionID) != "",
+		render.Getenv(ctx, EnvPiSessionFile) != "",
+		render.Getenv(ctx, EnvPiCodingAgent) != "",
+		strings.EqualFold(strings.TrimSpace(render.Getenv(ctx, EnvAIAgent)), "pi"):
+		return KindPi
 	case render.Getenv(ctx, EnvCursorAgentSocket) != "":
 		return KindCursorCloud
 	case render.Getenv(ctx, EnvCursorAgent) != "",
@@ -102,6 +117,12 @@ func ClearEnv() []string {
 		EnvOverride + "=",
 		EnvClaudeSessionID + "=",
 		EnvCodexThreadID + "=",
+		EnvPiSessionID + "=",
+		EnvPiSessionFile + "=",
+		EnvPiCodingAgent + "=",
+		EnvPiCodingAgentDir + "=",
+		EnvPiProjectDir + "=",
+		EnvAIAgent + "=",
 		EnvCursorAgentSocket + "=",
 		EnvCursorAgent + "=",
 		EnvCursorVersion + "=",
@@ -128,9 +149,9 @@ func (k Kind) IsCloudAgent() bool {
 }
 
 // UsesCursorMCPConfig reports whether ccx exec should discover MCP servers
-// directly from Cursor/Grok config files instead of shelling out to claude.
+// directly from Cursor/Grok/pi config files instead of shelling out to claude.
 func (k Kind) UsesCursorMCPConfig() bool {
-	return k == KindCursorIDE || k == KindCursorCloud || k == KindGrok
+	return k == KindCursorIDE || k == KindCursorCloud || k == KindGrok || k == KindPi
 }
 
 // ShouldWatchCI reports whether ccx vcs ship should block on a foreground CI

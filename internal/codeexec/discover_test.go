@@ -273,6 +273,41 @@ func TestDiscoverCursorReadsConfigWithoutClaude(t *testing.T) {
 	}
 }
 
+func TestDiscoverOnPi(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".pi", "agent"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	userCfg := `{"mcpServers":{"cc-context":{"command":"ccx","args":["mcp"]},"cc-notes":{"command":"cc-notes","args":["mcp"]}}}`
+	if err := os.WriteFile(filepath.Join(home, ".pi", "agent", "mcp.json"), []byte(userCfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := append(harness.ClearEnv(),
+		"PATH="+t.TempDir(),
+		"HOME="+home,
+		harness.EnvPiSessionID+"=pi-sess-1",
+		"CCX_EXEC_MCP_ALLOW=",
+		"CCX_EXEC_MCP_DENY=",
+		"CCX_EXEC_MCP_TIMEOUT=",
+	)
+	ctx := workspace.WithRoot(render.WithEnv(t.Context(), env...), root)
+	inv, err := Discover(ctx)
+	if err != nil {
+		t.Fatalf("Discover on pi: %v", err)
+	}
+	want := []ServerSpec{
+		{Name: "cc-notes", Command: "cc-notes", Argv: []string{"mcp"}, Prefix: "cc_notes"},
+	}
+	if !reflect.DeepEqual(inv.Servers, want) {
+		t.Errorf("Servers = %+v, want %+v", inv.Servers, want)
+	}
+	if !containsSub(inv.Notes, "skipped cc-context: built-in deny") {
+		t.Errorf("Notes = %q, want built-in self-recursion deny for cc-context", inv.Notes)
+	}
+}
+
 func containsSub(notes []string, sub string) bool {
 	for _, n := range notes {
 		if strings.Contains(n, sub) {

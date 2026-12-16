@@ -26,6 +26,10 @@ func TestDetect(t *testing.T) {
 		{"plain shell", nil, KindUnknown},
 		{"claude session", []string{EnvClaudeSessionID + "=sess-1"}, KindClaudeCode},
 		{"codex thread", []string{EnvCodexThreadID + "=thread-1"}, KindCodex},
+		{"pi session id", []string{EnvPiSessionID + "=pi-1"}, KindPi},
+		{"pi session file", []string{EnvPiSessionFile + "=/tmp/pi.jsonl"}, KindPi},
+		{"pi coding agent marker", []string{EnvPiCodingAgent + "=true"}, KindPi},
+		{"ai agent pi marker", []string{EnvAIAgent + "=pi"}, KindPi},
 		{"cursor cloud socket", []string{EnvCursorAgentSocket + "=/tmp/cursor.sock"}, KindCursorCloud},
 		{"cursor agent env", []string{EnvCursorAgent + "=1"}, KindCursorIDE},
 		{"cursor version env", []string{EnvCursorVersion + "=0.50.0"}, KindCursorIDE},
@@ -35,8 +39,10 @@ func TestDetect(t *testing.T) {
 		{"grok session", []string{EnvGrokSessionID + "=g-1"}, KindGrok},
 		{"claude inside cursor terminal stays claude", []string{EnvClaudeSessionID + "=s1", EnvCursorVersion + "=1.0"}, KindClaudeCode},
 		{"codex inside cursor terminal stays codex", []string{EnvCodexThreadID + "=t1", EnvCursorVersion + "=1.0"}, KindCodex},
+		{"pi inside cursor terminal stays pi", []string{EnvPiSessionID + "=p1", EnvCursorVersion + "=1.0"}, KindPi},
 		{"cloud socket outranks cursor ide vars", []string{EnvCursorAgentSocket + "=/sock", EnvCursorAgent + "=1"}, KindCursorCloud},
 		{"explicit override wins", []string{EnvClaudeSessionID + "=s1", EnvOverride + "=cursor"}, KindCursorIDE},
+		{"explicit pi override wins", []string{EnvClaudeSessionID + "=s1", EnvOverride + "=pi"}, KindPi},
 		{"explicit none forces unknown", []string{EnvCursorAgentSocket + "=/sock", EnvOverride + "=none"}, KindUnknown},
 	}
 	for _, tt := range tests {
@@ -71,6 +77,17 @@ func TestPolicyHelpers(t *testing.T) {
 	t.Run("cursor ide skips CI watch but keeps PR mutations", func(t *testing.T) {
 		t.Parallel()
 		ctx := cleanCtx(t, "CCX_SHIP_NO_WATCH=", EnvCursorVersion+"=1.0")
+		if ShouldWatchCI(ctx) {
+			t.Error("ShouldWatchCI = true, want false")
+		}
+		if SkipPRCreation(ctx) {
+			t.Error("SkipPRCreation = true, want false")
+		}
+	})
+
+	t.Run("pi skips CI watch and keeps PR mutations", func(t *testing.T) {
+		t.Parallel()
+		ctx := cleanCtx(t, "CCX_SHIP_NO_WATCH=", EnvPiSessionID+"=pi-1")
 		if ShouldWatchCI(ctx) {
 			t.Error("ShouldWatchCI = true, want false")
 		}
@@ -220,6 +237,113 @@ url = "https://example.test/mcp"
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("DiscoverMCPServers(grok) = %+v, want %+v", got, want)
+	}
+}
+
+func TestDiscoverMCPServersPi(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".pi", "agent"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".cursor"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, ".pi"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".cursor", "mcp.json"), []byte(`{"mcpServers":{"cursor-only":{"command":"cursor-bin"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	userJSON := `{
+  "mcpServers": {
+    "cc-notes": {
+      "command": "~/bin/cc-notes",
+      "args": ["mcp", "--dir", "~/work"],
+      "env": {"TOKEN": "${PI_TOKEN}"}
+    },
+    "remote": {
+      "url": "https://example.test/mcp",
+      "headers": {"Authorization": "Bearer ${REMOTE_TOKEN}"}
+    },
+    "disabled-in-proj": {
+      "command": "old-bin"
+    },
+    "hidden-in-proj": {
+      "command": "secret-bin"
+    }
+  }
+}`
+	projectJSON := `{
+  "mcpServers": {
+    "cc-notes": {
+      "exposure": "direct"
+    },
+    "disabled-in-proj": {
+      "enabled": false
+    },
+    "hidden-in-proj": {
+      "exposure": "hidden"
+    },
+    "proj-tool": {
+      "command": "uvx",
+      "args": ["proj-mcp"]
+    }
+  }
+}`
+	if err := os.WriteFile(filepath.Join(home, ".pi", "agent", "mcp.json"), []byte(userJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".pi", "mcp.json"), []byte(projectJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := cleanCtx(t, "HOME="+home, EnvPiSessionID+"=pi-1", "PI_TOKEN=tok-1", "REMOTE_TOKEN=rem-2")
+	got, err := DiscoverMCPServers(ctx, root)
+	if err != nil {
+		t.Fatalf("DiscoverMCPServers(pi): %v", err)
+	}
+	want := []MCPServer{
+		{
+			Name:    "cc-notes",
+			Command: filepath.Join(home, "bin", "cc-notes"),
+			Argv:    []string{"mcp", "--dir", filepath.Join(home, "work")},
+			Env:     map[string]string{"TOKEN": "tok-1"},
+		},
+		{
+			Name:    "proj-tool",
+			Command: "uvx",
+			Argv:    []string{"proj-mcp"},
+		},
+		{
+			Name:    "remote",
+			URL:     "https://example.test/mcp",
+			Headers: map[string]string{"Authorization": "Bearer rem-2"},
+		},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("DiscoverMCPServers(pi) =\n%+v\nwant:\n%+v", got, want)
+	}
+}
+
+func TestDiscoverMCPServersPiAgentDirOverride(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	agentDir := t.TempDir()
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(agentDir, "mcp.json"), []byte(`{"mcpServers":{"cci":{"command":"cci","args":["mcp-stdio"]}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := cleanCtx(t, "HOME="+home, EnvPiCodingAgentDir+"="+agentDir, EnvPiSessionFile+"=/tmp/s.jsonl")
+	got, err := DiscoverMCPServers(ctx, root)
+	if err != nil {
+		t.Fatalf("DiscoverMCPServers(pi override): %v", err)
+	}
+	want := []MCPServer{
+		{Name: "cci", Command: "cci", Argv: []string{"mcp-stdio"}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("DiscoverMCPServers(pi override) = %+v, want %+v", got, want)
 	}
 }
 

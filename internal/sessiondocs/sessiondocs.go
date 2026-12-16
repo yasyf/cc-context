@@ -14,11 +14,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yasyf/cc-context/internal/harness"
 	"github.com/yasyf/cc-context/internal/render"
 )
 
-// ErrNoSession indicates neither an explicit session id nor CLAUDE_CODE_SESSION_ID was set.
-var ErrNoSession = errors.New("session id required: pass a session id or set CLAUDE_CODE_SESSION_ID")
+// ErrNoSession indicates neither an explicit session id nor a harness session env var was set.
+var ErrNoSession = errors.New("session id required: pass a session id or set CLAUDE_CODE_SESSION_ID or PI_SESSION_ID")
 
 // Document is one markdown document recorded in captain-hook session state.
 type Document struct {
@@ -32,12 +33,15 @@ type stateFile struct {
 	Documents []Document `json:"documents"`
 }
 
-// ResolveSessionID returns session if non-empty, else CLAUDE_CODE_SESSION_ID from ctx's environment.
+// ResolveSessionID returns session if non-empty, else CLAUDE_CODE_SESSION_ID or PI_SESSION_ID from ctx's environment.
 func ResolveSessionID(ctx context.Context, session string) (string, error) {
 	if id := strings.TrimSpace(session); id != "" {
 		return id, nil
 	}
-	if id := strings.TrimSpace(render.Getenv(ctx, "CLAUDE_CODE_SESSION_ID")); id != "" {
+	if id := strings.TrimSpace(render.Getenv(ctx, harness.EnvClaudeSessionID)); id != "" {
+		return id, nil
+	}
+	if id := strings.TrimSpace(render.Getenv(ctx, harness.EnvPiSessionID)); id != "" {
 		return id, nil
 	}
 	return "", ErrNoSession
