@@ -8,6 +8,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/yasyf/cc-context/internal/render"
+	"github.com/yasyf/cc-context/internal/workspace"
 )
 
 func fakeCatalog() *Catalog {
@@ -284,4 +290,255 @@ func TestReflectorSigs(t *testing.T) {
 	if got := r.Sigs(); !reflect.DeepEqual(got, want) {
 		t.Errorf("Sigs = %+v, want %+v", got, want)
 	}
+}
+
+func TestReflectorSnapshotIsolatesConcurrentSessionsAndKeysByContext(t *testing.T) {
+	t.Parallel()
+
+	var mu sync.Mutex
+	connects := map[string]int{}
+	connect := func(ctx context.Context, spec ServerSpec) (*mcp.ClientSession, error) {
+		tag := workspace.DeclaredFrom(ctx) + "|" + render.Getenv(ctx, "SESSION_TAG")
+		mu.Lock()
+		connects[spec.Name+":"+tag]++
+		mu.Unlock()
+
+		s := mcp.NewServer(&mcp.Implementation{Name: spec.Name, Version: "test"}, nil)
+		s.AddTool(&mcp.Tool{
+			Name:        "whoami",
+			Description: "Returns connect context tag.",
+			InputSchema: objSchema(map[string]any{}),
+		}, func(_ context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return textResult(tag), nil
+		})
+		ct, st := mcp.NewInMemoryTransports()
+		if _, err := s.Connect(ctx, st, nil); err != nil {
+			return nil, err
+		}
+		client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "test"}, nil)
+		return client.Connect(ctx, ct, nil)
+	}
+
+	r := NewReflector(connect)
+	t.Cleanup(func() { _ = r.Close() })
+
+	ctxA := workspace.WithRoot(render.WithEnv(t.Context(), "SESSION_TAG=A"), "/repo/a")
+	ctxB := workspace.WithRoot(render.WithEnv(t.Context(), "SESSION_TAG=B"), "/repo/b")
+
+	catA := &Catalog{
+		Hash: "a",
+		Servers: []ServerCatalog{
+			{
+				Spec:  ServerSpec{Name: "shared", Command: "shared-mcp", Prefix: "shared"},
+				Tools: []ToolInfo{{Server: "shared", Tool: "whoami", FuncName: "shared_whoami", ReadOnly: true}},
+			},
+			{
+				Spec:  ServerSpec{Name: "onlya", Command: "a-mcp", Prefix: "onlya"},
+				Tools: []ToolInfo{{Server: "onlya", Tool: "whoami", FuncName: "onlya_whoami", ReadOnly: true}},
+			},
+		},
+	}
+	catB := &Catalog{
+		Hash: "b",
+		Servers: []ServerCatalog{
+			{
+				Spec:  ServerSpec{Name: "shared", Command: "shared-mcp", Prefix: "shared"},
+				Tools: []ToolInfo{{Server: "shared", Tool: "whoami", FuncName: "shared_whoami", ReadOnly: true}},
+			},
+			{
+				Spec:  ServerSpec{Name: "onlyb", Command: "b-mcp", Prefix: "onlyb"},
+				Tools: []ToolInfo{{Server: "onlyb", Tool: "whoami", FuncName: "onlyb_whoami", ReadOnly: true}},
+			},
+		},
+	}
+
+	snapA, err := r.snapshot(ctxA, catA)
+	if err != nil {
+		t.Fatalf("snapshot A: %v", err)
+	}
+	defer func() { _ = snapA.Release() }()
+
+	snapB, err := r.snapshot(ctxB, catB)
+	if err != nil {
+		t.Fatalf("snapshot B: %v", err)
+	}
+	defer func() { _ = snapB.Release() }()
+
+	funcsA := snapA.Funcs()
+	funcsB := snapB.Funcs()
+	if want := []string{"onlya_whoami", "shared_whoami"}; !reflect.DeepEqual(sortedKeys(funcsA), want) {
+		t.Fatalf("snapA funcs = %v, want %v", sortedKeys(funcsA), want)
+	}
+	if want := []string{"onlyb_whoami", "shared_whoami"}; !reflect.DeepEqual(sortedKeys(funcsB), want) {
+		t.Fatalf("snapB funcs = %v, want %v", sortedKeys(funcsB), want)
+	}
+
+	valA, err := funcsA["shared_whoami"](ctxA, Call{})
+	if err != nil || valA != "/repo/a|A" {
+		t.Fatalf("snapA shared_whoami = (%v, %v), want /repo/a|A", valA, err)
+	}
+	valB, err := funcsB["shared_whoami"](ctxB, Call{})
+	if err != nil || valB != "/repo/b|B" {
+		t.Fatalf("snapB shared_whoami = (%v, %v), want /repo/b|B", valB, err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if connects["shared:/repo/a|A"] != 1 || connects["shared:/repo/b|B"] != 1 {
+		t.Fatalf("connects = %v, want 1 per caller context", connects)
+	}
+}
+
+func TestReflectorDefersCloseUntilLastBorrowerReleases(t *testing.T) {
+	t.Parallel()
+
+	makeSlowServer := func(entered, release chan struct{}) *mcp.Server {
+		var once sync.Once
+		s := mcp.NewServer(&mcp.Implementation{Name: "slow", Version: "test"}, nil)
+		s.AddTool(&mcp.Tool{
+			Name:        "run",
+			Description: "Blocks until released.",
+			InputSchema: objSchema(map[string]any{}),
+		}, func(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			once.Do(func() { close(entered) })
+			select {
+			case <-release:
+				return textResult("done"), nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		})
+		return s
+	}
+
+	slowCatalog := &Catalog{
+		Hash: "slow",
+		Servers: []ServerCatalog{{
+			Spec:  ServerSpec{Name: "slow", Command: "slow-mcp", Prefix: "slow"},
+			Tools: []ToolInfo{{Server: "slow", Tool: "run", FuncName: "slow_run"}},
+		}},
+	}
+	emptyCatalog := &Catalog{Hash: "empty"}
+
+	t.Run("snapshot replacement", func(t *testing.T) {
+		t.Parallel()
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		conn := newFakeConnector()
+		conn.servers["slow"] = makeSlowServer(entered, release)
+
+		r := NewReflector(conn.connect)
+		t.Cleanup(func() { _ = r.Close() })
+
+		ctx := workspace.WithRoot(t.Context(), "/repo/slow")
+		snap1, err := r.snapshot(ctx, slowCatalog)
+		if err != nil {
+			t.Fatalf("snapshot1: %v", err)
+		}
+
+		resCh := make(chan string, 1)
+		errCh := make(chan error, 1)
+		go func() {
+			val, callErr := snap1.Funcs()["slow_run"](ctx, Call{})
+			if callErr != nil {
+				errCh <- callErr
+				return
+			}
+			resCh <- val.(string)
+		}()
+
+		select {
+		case <-entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("slow_run did not enter server")
+		}
+
+		snap2, err := r.snapshot(ctx, emptyCatalog)
+		if err != nil {
+			t.Fatalf("snapshot2: %v", err)
+		}
+		defer func() { _ = snap2.Release() }()
+
+		if err := conn.session(t, "slow", 0).Ping(ctx, nil); err != nil {
+			t.Fatalf("retired session closed while in-flight call and snapshot still held it: %v", err)
+		}
+
+		close(release)
+		select {
+		case callErr := <-errCh:
+			t.Fatalf("in-flight slow_run failed: %v", callErr)
+		case got := <-resCh:
+			if got != "done" {
+				t.Fatalf("in-flight slow_run = %q, want done", got)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("in-flight slow_run did not finish")
+		}
+
+		if err := conn.session(t, "slow", 0).Ping(ctx, nil); err != nil {
+			t.Fatalf("retired session closed before snapshot1 released: %v", err)
+		}
+
+		if err := snap1.Release(); err != nil {
+			t.Fatalf("snap1.Release: %v", err)
+		}
+		if err := conn.session(t, "slow", 0).Ping(ctx, nil); err == nil {
+			t.Fatal("retired session still alive after last borrower released")
+		}
+	})
+
+	t.Run("SetCatalog replacement", func(t *testing.T) {
+		t.Parallel()
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		conn := newFakeConnector()
+		conn.servers["slow"] = makeSlowServer(entered, release)
+
+		r := NewReflector(conn.connect)
+		t.Cleanup(func() { _ = r.Close() })
+
+		if err := r.SetCatalog(slowCatalog); err != nil {
+			t.Fatalf("SetCatalog(slow): %v", err)
+		}
+
+		resCh := make(chan string, 1)
+		errCh := make(chan error, 1)
+		go func() {
+			val, callErr := r.Funcs()["slow_run"](t.Context(), Call{})
+			if callErr != nil {
+				errCh <- callErr
+				return
+			}
+			resCh <- val.(string)
+		}()
+
+		select {
+		case <-entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("slow_run did not enter server")
+		}
+
+		if err := r.SetCatalog(emptyCatalog); err != nil {
+			t.Fatalf("SetCatalog(empty): %v", err)
+		}
+		if err := conn.session(t, "slow", 0).Ping(t.Context(), nil); err != nil {
+			t.Fatalf("retired session closed while in-flight call held it: %v", err)
+		}
+
+		close(release)
+		select {
+		case callErr := <-errCh:
+			t.Fatalf("in-flight slow_run failed: %v", callErr)
+		case got := <-resCh:
+			if got != "done" {
+				t.Fatalf("in-flight slow_run = %q, want done", got)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("in-flight slow_run did not finish")
+		}
+
+		if err := conn.session(t, "slow", 0).Ping(t.Context(), nil); err == nil {
+			t.Fatal("retired session still alive after in-flight call released")
+		}
+	})
 }

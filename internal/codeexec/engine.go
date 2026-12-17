@@ -14,6 +14,12 @@ import (
 	"github.com/yasyf/cc-context/internal/render"
 )
 
+type probeState struct {
+	mu       sync.Mutex
+	failedAt time.Time
+	failErr  error
+}
+
 // Engine wires the sandbox runtime to the ccx builtins plus every reflected
 // MCP tool, resolving tool catalogs through a CatalogStore.
 type Engine struct {
@@ -25,9 +31,8 @@ type Engine struct {
 	reflector   *Reflector
 	now         func() time.Time
 
-	mu       sync.Mutex
-	failedAt time.Time
-	failErr  error
+	mu     sync.Mutex
+	probes map[string]*probeState
 }
 
 // Option configures an Engine's seams; defaults are the live Discover probe
@@ -59,6 +64,7 @@ func NewEngine(caller Caller, store CatalogStore, opts ...Option) *Engine {
 		discover:    Discover,
 		connect:     defaultConnect,
 		now:         time.Now,
+		probes:      map[string]*probeState{},
 	}
 	for _, opt := range opts {
 		opt(e)
@@ -71,15 +77,18 @@ func NewEngine(caller Caller, store CatalogStore, opts ...Option) *Engine {
 // reflected tool, returning the budget-capped output and the notes accumulated
 // while resolving the reflected surface.
 func (e *Engine) Exec(ctx context.Context, script string, budget int) (string, []string, error) {
-	notes, reflected, err := e.resolve(ctx, script)
+	snap, notes, err := e.resolve(ctx, script)
 	if err != nil {
 		return "", notes, err
 	}
+	if snap != nil {
+		defer func() { _ = snap.Release() }()
+	}
 	funcs := e.builtins()
-	if reflected {
-		e.reflector.Prewarm(ctx, referenced(script, e.reflector.FuncServers()))
+	if snap != nil {
+		snap.Prewarm(ctx, referenced(script, snap.FuncServers()))
 		var collisions []string
-		funcs, collisions = merge(funcs, e.reflector.Funcs())
+		funcs, collisions = merge(funcs, snap.Funcs())
 		notes = append(notes, collisions...)
 	}
 	out, err := NewRuntime(funcs).Run(ctx, script, budget)
@@ -89,13 +98,16 @@ func (e *Engine) Exec(ctx context.Context, script string, budget int) (string, [
 // Tools renders the full sandbox preamble — builtin plus reflected signatures
 // — and the notes explaining every skipped or degraded server.
 func (e *Engine) Tools(ctx context.Context) (string, []string, error) {
-	notes, reflected, err := e.resolve(ctx, "")
+	snap, notes, err := e.resolve(ctx, "")
 	if err != nil {
 		return "", notes, err
 	}
+	if snap != nil {
+		defer func() { _ = snap.Release() }()
+	}
 	var sigs []ToolSig
-	if reflected {
-		sigs = e.reflector.Sigs()
+	if snap != nil {
+		sigs = snap.Sigs()
 	}
 	return Preamble(sigs), notes, nil
 }
@@ -103,77 +115,75 @@ func (e *Engine) Tools(ctx context.Context) (string, []string, error) {
 // Close tears down every reflected session.
 func (e *Engine) Close() error { return e.reflector.Close() }
 
-// resolve readies the reflector for script's inventory, reporting whether any
-// reflected tools are available. An empty script is ungated: Tools and
-// --list-tools always refresh a cold or stale cache. A script naming no cached
-// server skips discovery, catalog resolution, and every note. CCX_EXEC_MCP=off
-// and an empty inventory both mean builtins only; refresh bypasses the cache.
-func (e *Engine) resolve(ctx context.Context, script string) ([]string, bool, error) {
+func (e *Engine) probeStateFor(key string) *probeState {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	state, ok := e.probes[key]
+	if !ok {
+		state = &probeState{}
+		e.probes[key] = state
+	}
+	return state
+}
+
+func (e *Engine) resolve(ctx context.Context, script string) (*reflectSnapshot, []string, error) {
 	mode := render.Getenv(ctx, "CCX_EXEC_MCP")
 	if mode == "off" {
-		return nil, false, nil
+		return nil, nil, nil
 	}
 	refresh := mode == "refresh"
 	entered := e.now()
 	inv, probedAt, cached := e.inventories.Load(ctx)
 
-	// Gate 1: any cached inventory short-circuits before a probe when the script
-	// names no reflected tool. Stale or fresh, a builtins-only script never pays.
 	if script != "" && cached && !refresh && !referencesMCP(script, inv.Servers) {
-		return nil, false, nil
+		return nil, nil, nil
 	}
 
 	var notes []string
 	if fresh := cached && e.now().Sub(probedAt) < inventoryTTL && !refresh; !fresh {
 		probed, probeNotes, degraded, err := e.probe(ctx, inv, probedAt, entered, cached)
 		if err != nil {
-			return nil, false, err
+			return nil, nil, err
 		}
 		if degraded {
-			return probeNotes, false, nil
+			return nil, probeNotes, nil
 		}
 		inv, notes = probed, probeNotes
-		// Gate 2: a cold or refreshed probe gates on its own fresh result.
 		if script != "" && !referencesMCP(script, inv.Servers) {
-			return nil, false, nil
+			return nil, nil, nil
 		}
 	}
 
 	notes = append(notes, inv.Notes...)
 	if len(inv.Servers) == 0 {
-		return notes, false, nil
+		return nil, notes, nil
 	}
 	cat, err := resolveCatalog(ctx, e.store, inv, e.connect)
 	if err != nil {
-		return notes, false, err
+		return nil, notes, err
 	}
 	for _, sc := range cat.Servers {
 		if sc.Note != "" {
 			notes = append(notes, sc.Note)
 		}
 	}
-	if err := e.reflector.SetCatalog(cat); err != nil {
+	snap, err := e.reflector.snapshot(ctx, cat)
+	if err != nil {
 		notes = append(notes, fmt.Sprintf("closing dropped servers: %v", err))
 	}
-	return notes, true, nil
+	return snap, notes, nil
 }
 
-// probe re-runs discovery under e.mu, first double-checking whether a racing
-// resolve in this wave already refreshed the cache (adopt it) or already failed
-// against the same claude (adopt that failure instead of serializing another
-// probe — a later wave, entered after the failure, still re-probes). A bad
-// CCX_EXEC_MCP_TIMEOUT is a hard error; any other probe failure falls back to
-// the cached inventory with a note, or degrades to builtins when nothing is
-// cached.
 func (e *Engine) probe(ctx context.Context, cachedInv Inventory, probedAt, entered time.Time, cached bool) (Inventory, []string, bool, error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	state := e.probeStateFor(inventoryKey(ctx))
+	state.mu.Lock()
+	defer state.mu.Unlock()
 
 	if latest, latestAt, ok := e.inventories.Load(ctx); ok && latestAt.After(probedAt) {
 		return latest, nil, false, nil
 	}
-	if !e.failedAt.IsZero() && e.failedAt.After(entered) {
-		return e.probeFailure(cachedInv, probedAt, cached, e.failErr)
+	if !state.failedAt.IsZero() && state.failedAt.After(entered) {
+		return e.probeFailure(cachedInv, probedAt, cached, state.failErr)
 	}
 
 	inv, err := e.discover(ctx)
@@ -186,12 +196,10 @@ func (e *Engine) probe(ctx context.Context, cachedInv Inventory, probedAt, enter
 		}
 		return inv, nil, false, nil
 	}
-	e.failedAt, e.failErr = e.now(), err
+	state.failedAt, state.failErr = e.now(), err
 	return e.probeFailure(cachedInv, probedAt, cached, err)
 }
 
-// probeFailure shapes a probe error into the stale-fallback (cached inventory
-// keeps reflecting, with a note) or no-cache degrade (builtins only) result.
 func (e *Engine) probeFailure(cachedInv Inventory, probedAt time.Time, cached bool, err error) (Inventory, []string, bool, error) {
 	if cached {
 		age := e.now().Sub(probedAt).Truncate(time.Second)
@@ -206,8 +214,6 @@ func (e *Engine) builtins() map[string]HostFunc {
 	return funcs
 }
 
-// merge overlays reflected onto builtin. A ccx builtin wins any name
-// collision, each noted so the model knows the reflected tool is shadowed.
 func merge(builtin, reflected map[string]HostFunc) (map[string]HostFunc, []string) {
 	merged := make(map[string]HostFunc, len(builtin)+len(reflected))
 	var notes []string

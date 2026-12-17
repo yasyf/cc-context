@@ -120,6 +120,9 @@ func discoverFromClaude(ctx context.Context) (Inventory, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, claude, "mcp", "list") //nolint:gosec // argv is fixed; claude is resolved against the PATH ctx carries for its children
+	if root := workspace.DeclaredFrom(ctx); root != "" {
+		cmd.Dir = root
+	}
 	cmd.Env = slices.Concat(os.Environ(), render.EnvFrom(ctx))
 	cmd.WaitDelay = probeWaitDelay
 	configureProbeCommand(cmd)

@@ -291,15 +291,12 @@ func serve(ctx context.Context) (*mcp.ServerSession, error) {
 		defer stop()
 	}
 
-	var eng *codeexec.Engine
-	if codeexec.Supported(ctx) {
-		inventories, err := codeexec.NewDiskInventoryStore(ctx)
-		if err != nil {
-			return nil, err
-		}
-		eng = codeexec.NewEngine(p, codeexec.NewMemoryStore(), codeexec.WithInventoryStore(inventories))
-		defer func() { _ = eng.Close() }()
+	inventories, err := codeexec.NewDiskInventoryStore(ctx)
+	if err != nil {
+		return nil, err
 	}
+	eng := codeexec.NewEngine(p, codeexec.NewMemoryStore(), codeexec.WithInventoryStore(inventories))
+	defer func() { _ = eng.Close() }()
 
 	s := newServer(newRootTracker())
 	register(s, p, eng)
@@ -327,81 +324,98 @@ var alwaysLoad = mcp.Meta{metaAlwaysLoad: true}
 // register wires every static tool to a handler that builds backend.Args and
 // proxies the call to the matching engine.
 func register(s *mcp.Server, p *proxy.Proxy, eng *codeexec.Engine) {
-	mcp.AddTool(s, &mcp.Tool{
+	registerInto(&registrar{srv: s}, p, eng)
+}
+
+func registerInto(r *registrar, p *proxy.Proxy, eng *codeexec.Engine) {
+	readLocal := ToolAnnotations{ReadOnly: true, Idempotent: true}
+	readWeb := ToolAnnotations{ReadOnly: true, Idempotent: true, OpenWorld: true}
+	writeLocal := ToolAnnotations{Destructive: true}
+	execWorld := ToolAnnotations{Destructive: true, OpenWorld: true}
+
+	addTool(r, &mcp.Tool{
 		Name:        "ccx_code_search",
 		Description: "Search code by intent (semantic), ast-grep structural pattern, or literal text — routed by query kind. Prefer over grep for where/how. Semantic search covers code+docs by default; pass content to narrow (code|docs|config|all). An https git URL repo runs in a shallow clone ccx keeps and fetches on every call. This server only builds the semantic index of the checkout it started in: any other repo, such a clone included, answers from the index it already has, or errors and points at ccx code grep.",
 		Meta:        alwaysLoad,
-	}, searchHandler(p))
+	}, readLocal, "parallel", searchHandler(p))
 
-	mcp.AddTool(s, &mcp.Tool{
+	addTool(r, &mcp.Tool{
 		Name:        "ccx_code_replace",
 		Description: "Structural find-replace (ast-grep): preview a diff by default, or apply — without reading the file into context.",
-	}, handler(p, backend.OpReplace, func(in ReplaceIn) backend.Args {
+	}, writeLocal, "sequential", rootedHandler(p, backend.OpReplace, func(ctx context.Context, in ReplaceIn) (backend.Args, error) {
+		paths, err := rootedPaths(ctx, "", in.Paths)
+		if err != nil {
+			return backend.Args{}, err
+		}
 		return backend.Args{
 			Pattern: in.Pattern,
 			Rewrite: in.Rewrite,
-			Paths:   in.Paths,
+			Paths:   paths,
 			Lang:    in.Lang,
 			Globs:   in.Globs,
 			Apply:   in.Apply,
 			Force:   in.Force,
 			Budget:  in.Budget,
-		}
+		}, nil
 	}))
 
-	mcp.AddTool(s, &mcp.Tool{
+	addTool(r, &mcp.Tool{
 		Name:        "ccx_code_edit",
 		Description: "WRITE an in-place edit: replace or delete a line range or anchored span. An anchored 'at' is hash-verified — refuses if the span vanished or resolves ambiguously; a bare numeric range is bounds-checked only. Applies immediately (no preview); a moved anchor comes back as a \"# anchor …\" note. Give exactly one of content or delete. match finds an exact byte sequence (optionally scoped by at) and replaces it — newlines in the needle and content normalize to the file's EOL (a standalone \r is preserved); fails loudly on 0 or ambiguous matches; all replaces every occurrence; the report echoes the written lines with fresh anchors.",
-	}, editHandler(p))
+	}, writeLocal, "sequential", editHandler(p))
 
-	mcp.AddTool(s, &mcp.Tool{
+	addTool(r, &mcp.Tool{
 		Name:        "ccx_code_related",
 		Description: "Find code semantically related to a file:line — follow-up to a search hit. Takes an anchored location too (f.go:12#a3fk). Covers code+docs by default; pass content to narrow (code|docs|config|all). This server only builds the semantic index of the checkout it started in: any other repo answers from the index it already has, or errors.",
-	}, rootedHandler(p, backend.OpRelated, func(ctx context.Context, in RelatedIn) (backend.Args, error) {
+	}, readLocal, "parallel", rootedHandler(p, backend.OpRelated, func(ctx context.Context, in RelatedIn) (backend.Args, error) {
 		repo, err := rootedPath(ctx, "", in.Repo)
 		if err != nil {
 			return backend.Args{}, err
 		}
-		return backend.Args{Query: in.Location, Path: repo, Kind: in.Content}, nil
+		loc, err := rootedLocation(ctx, in.Repo, in.Location)
+		if err != nil {
+			return backend.Args{}, err
+		}
+		return backend.Args{Query: loc, Path: repo, Kind: in.Content}, nil
 	}))
 
-	mcp.AddTool(s, &mcp.Tool{
+	addTool(r, &mcp.Tool{
 		Name:        "ccx_code_outline",
 		Description: "Outline a file or directory — top-level signatures + line numbers, budget-bounded; prefer over reading whole files. --deep/--full adds members. Routes to ast-grep (items, match, section window) or a native fallback (markdown headings, head window) by language.",
 		Meta:        alwaysLoad,
-	}, outlineHandler(p))
+	}, readLocal, "parallel", outlineHandler(p))
 
-	mcp.AddTool(s, &mcp.Tool{
+	addTool(r, &mcp.Tool{
 		Name:        "ccx_code_read",
 		Description: "Read a file by section, heading, anchor, or whole; pass section to avoid the entire file.",
 		Meta:        alwaysLoad,
-	}, rootedHandler(p, backend.OpRead, readArgs))
+	}, readLocal, "parallel", rootedHandler(p, backend.OpRead, readArgs))
 
-	mcp.AddTool(s, &mcp.Tool{
+	addTool(r, &mcp.Tool{
 		Name:        "ccx_code_symbol",
 		Description: "Grok a symbol: a terse locate card — signature, path:line#anchor, doc, and a refs/tests/siblings counts trailer — one call beats many greps. Body and caller/callee/sibling/test lists expand behind --body/--callers/--callees/--siblings/--tests/--full.",
-	}, handler(p, backend.OpSymbol, symbolArgs))
+	}, readLocal, "parallel", handler(p, backend.OpSymbol, symbolArgs))
 
-	mcp.AddTool(s, &mcp.Tool{
+	addTool(r, &mcp.Tool{
 		Name:        "ccx_code_deps",
 		Description: "A file's imports (classified local/std/external) and the files that import it (used by), each anchored — budget-bounded, syntactic (not a build graph).",
-	}, rootedHandler(p, backend.OpDeps, depsArgs))
+	}, readLocal, "parallel", rootedHandler(p, backend.OpDeps, depsArgs))
 
-	mcp.AddTool(s, &mcp.Tool{
+	addTool(r, &mcp.Tool{
 		Name:        "ccx_code_grep",
 		Description: "Grep literal or regex text across code — globbed or over explicit files; budget-bounded.",
 		Meta:        alwaysLoad,
-	}, rootedHandler(p, backend.OpGrep, grepArgs))
+	}, readLocal, "parallel", rootedHandler(p, backend.OpGrep, grepArgs))
 
-	mcp.AddTool(s, &mcp.Tool{
+	addTool(r, &mcp.Tool{
 		Name:        "ccx_repo_find",
 		Description: "List files matching globs with per-file token counts — gitignore-honoring, budget-capped; for orientation prefer ccx_repo_overview.",
-	}, handler(p, backend.OpFind, findArgs))
+	}, readLocal, "parallel", handler(p, backend.OpFind, findArgs))
 
-	mcp.AddTool(s, &mcp.Tool{
+	addTool(r, &mcp.Tool{
 		Name:        "ccx_vcs_diff",
 		Description: "VCS-aware diff (uncommitted|staged|<ref>), budget-bounded — prefer over a raw git diff pager.",
-	}, handler(p, backend.OpDiff, func(in DiffIn) backend.Args {
+	}, readLocal, "parallel", handler(p, backend.OpDiff, func(in DiffIn) backend.Args {
 		source := in.Source
 		if source == "" {
 			source = "uncommitted"
@@ -409,71 +423,71 @@ func register(s *mcp.Server, p *proxy.Proxy, eng *codeexec.Engine) {
 		return backend.Args{Source: source, Globs: in.Globs, RevealSecrets: in.RevealSecrets, Budget: in.Budget}
 	}))
 
-	mcp.AddTool(s, &mcp.Tool{
+	addTool(r, &mcp.Tool{
 		Name:        "ccx_repo_overview",
 		Description: "Repository overview (structure and entry points) — orient here before diving into files.",
-	}, handler(p, backend.OpOverview, func(OverviewIn) backend.Args {
+	}, readLocal, "parallel", handler(p, backend.OpOverview, func(OverviewIn) backend.Args {
 		return backend.Args{}
 	}))
 
-	mcp.AddTool(s, &mcp.Tool{
+	addTool(r, &mcp.Tool{
 		Name:        "ccx_web_outline",
 		Description: "Web page heading tree with stable section refs, budget-bounded — orient before reading.",
-	}, handler(p, backend.OpWebOutline, func(in WebOutlineIn) backend.Args {
+	}, readWeb, "parallel", handler(p, backend.OpWebOutline, func(in WebOutlineIn) backend.Args {
 		return backend.Args{URL: in.URL, Budget: in.Budget}
 	}))
 
-	mcp.AddTool(s, &mcp.Tool{
+	addTool(r, &mcp.Tool{
 		Name:        "ccx_web_read",
 		Description: "Read a web page by section ref (from ccx_web_outline) or whole — pass a section to avoid the whole page.",
-	}, handler(p, backend.OpWebRead, func(in WebReadIn) backend.Args {
+	}, readWeb, "parallel", handler(p, backend.OpWebRead, func(in WebReadIn) backend.Args {
 		return backend.Args{URL: in.URL, Section: in.Section, Full: in.Full, Offset: in.Offset, Budget: in.Budget}
 	}))
 
-	mcp.AddTool(s, &mcp.Tool{
+	addTool(r, &mcp.Tool{
 		Name:        "ccx_web_search",
 		Description: "Ask a web page a question — top-k relevant chunks with section-ref cites, budget-bounded.",
-	}, handler(p, backend.OpWebSearch, func(in WebSearchIn) backend.Args {
+	}, readWeb, "parallel", handler(p, backend.OpWebSearch, func(in WebSearchIn) backend.Args {
 		return backend.Args{URL: in.URL, Query: in.Query, K: in.K, Budget: in.Budget}
 	}))
 
-	mcp.AddTool(s, &mcp.Tool{
+	addTool(r, &mcp.Tool{
 		Name: "ccx_exec",
 		Description: "RUN a Python script in a sandbox; async host functions are every ccx op, a gated sh(cmd), and " +
 			"reflected MCP tools. It filters in-sandbox — only the return value comes back. Use over 2+ chained " +
 			"calls or post-processed output (sweep files, fan out with asyncio.gather). Call ccx_exec_tools first " +
 			"for the catalog and subset rules.",
-	}, execHandler(eng))
+	}, execWorld, "sequential", execHandler(eng))
 
-	mcp.AddTool(s, &mcp.Tool{
+	addTool(r, &mcp.Tool{
 		Name: "ccx_exec_tools",
 		Description: "List the host functions a ccx_exec script can call — ccx ops, sh, and reflected MCP tools " +
 			"(mutating tools labeled) — plus the allowed Python subset and an example. Call once per session; " +
 			"cached until the MCP inventory changes.",
-	}, execToolsHandler(eng))
+	}, readLocal, "parallel", execToolsHandler(eng))
 
-	mcp.AddTool(s, &mcp.Tool{
+	addTool(r, &mcp.Tool{
 		Name: "BashFormat",
 		Description: "RUN a command (argv, no shell) and token-compact its stdout — JSON/NDJSON re-encoded to the " +
 			"leanest shape (prose, CSV/TSV, TOON, TRON, JSONL, or compact JSON), other output passes through. " +
 			"Use for JSON-emitting commands (gh --json, kubectl -o json) so raw JSON never enters context. It " +
 			"executes the command — not a passive converter; it does not take a JSON string.",
-	}, bashFormatHandler())
+	}, execWorld, "sequential", bashFormatHandler())
 
-	mcp.AddTool(s, &mcp.Tool{
+	addTool(r, &mcp.Tool{
 		Name: "ccx_vcs_pr",
 		Description: "Read a repository's open pull requests or a named set in one token-bounded call instead of gh pr list or gh pr view. " +
 			"Returns each PR's title, draft/ready state, mergeability, rolled-up CI with failing job IDs, review decision, diff size, head SHA and branches, age, and touched files, plus optional body and newest-first issue/review/thread comments.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
-	}, prViewHandler())
+	}, readWeb, "parallel", prViewHandler())
 
-	mcp.AddTool(s, &mcp.Tool{
+	addTool(r, &mcp.Tool{
 		Name: "list_created_documents",
 		Description: "List every markdown file a Claude session wrote, newest first, with path, modified time, " +
 			"title and whether it was recorded or found beside one. Use after a compaction to find documents " +
 			"the restore did not show; the restore names the session id to pass.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
-	}, listCreatedDocumentsHandler())
+	}, readLocal, "parallel", listCreatedDocumentsHandler())
 }
 
 // searchHandler classifies the query through search.Route and dispatches the
@@ -534,18 +548,22 @@ func editHandler(p *proxy.Proxy) func(context.Context, *mcp.CallToolRequest, Edi
 	return func(ctx context.Context, req *mcp.CallToolRequest, in EditIn) (*mcp.CallToolResult, any, error) {
 		ctx = pinCall(ctx)
 		if (in.Content != nil) == in.Delete {
-			return nil, nil, fmt.Errorf("%s: provide exactly one of content or delete", req.Params.Name)
+			return nil, nil, fmt.Errorf("%s: %w", req.Params.Name, invalidArgs(errors.New("provide exactly one of content or delete")))
 		}
 		if in.Match != nil && *in.Match == "" {
-			return nil, nil, fmt.Errorf("%s: match must be non-empty", req.Params.Name)
+			return nil, nil, fmt.Errorf("%s: %w", req.Params.Name, invalidArgs(errors.New("match must be non-empty")))
 		}
 		if in.All && in.Match == nil {
-			return nil, nil, fmt.Errorf("%s: all requires match", req.Params.Name)
+			return nil, nil, fmt.Errorf("%s: %w", req.Params.Name, invalidArgs(errors.New("all requires match")))
 		}
 		if in.At == "" && in.Match == nil {
-			return nil, nil, fmt.Errorf("%s: provide at, match, or both", req.Params.Name)
+			return nil, nil, fmt.Errorf("%s: %w", req.Params.Name, invalidArgs(errors.New("provide at, match, or both")))
 		}
-		a := backend.Args{Path: in.Path, Section: in.At, Delete: in.Delete, All: in.All, Budget: in.Budget}
+		path, err := rootedPath(ctx, "", in.Path)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%s: %w", req.Params.Name, err)
+		}
+		a := backend.Args{Path: path, Section: in.At, Delete: in.Delete, All: in.All, Budget: in.Budget}
 		if in.Match != nil {
 			a.Match = *in.Match
 		}
@@ -596,6 +614,7 @@ func outlineHandler(p *proxy.Proxy) func(context.Context, *mcp.CallToolRequest, 
 // caller cannot parse.
 func execHandler(eng *codeexec.Engine) func(context.Context, *mcp.CallToolRequest, ExecIn) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, req *mcp.CallToolRequest, in ExecIn) (*mcp.CallToolResult, any, error) {
+		ctx = pinCall(ctx)
 		if !codeexec.Supported(ctx) {
 			return nil, nil, fmt.Errorf("%s: %s", req.Params.Name, codeexec.UnsupportedReason)
 		}
@@ -612,6 +631,7 @@ func execHandler(eng *codeexec.Engine) func(context.Context, *mcp.CallToolReques
 // block.
 func execToolsHandler(eng *codeexec.Engine) func(context.Context, *mcp.CallToolRequest, ExecToolsIn) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, req *mcp.CallToolRequest, _ ExecToolsIn) (*mcp.CallToolResult, any, error) {
+		ctx = pinCall(ctx)
 		if !codeexec.Supported(ctx) {
 			return nil, nil, fmt.Errorf("%s: %s", req.Params.Name, codeexec.UnsupportedReason)
 		}
@@ -745,6 +765,18 @@ func rootedPath(ctx context.Context, repo, path string) (string, error) {
 // gets none: pinRepo runs the engine in the root already, and a root operand
 // would read as an explicit path, which turns off the anchoring a slashed -g
 // needs to match anything.
+func rootedLocation(ctx context.Context, repo, loc string) (string, error) {
+	path, rest, ok := strings.Cut(loc, ":")
+	if !ok || path == "" {
+		return loc, nil
+	}
+	resolved, err := rootedPath(ctx, repo, path)
+	if err != nil {
+		return "", err
+	}
+	return resolved + ":" + rest, nil
+}
+
 func rootedPaths(ctx context.Context, repo string, paths []string) ([]string, error) {
 	if len(paths) == 0 {
 		return nil, nil
@@ -807,11 +839,11 @@ func bashFormatHandler() func(context.Context, *mcp.CallToolRequest, BashFormatI
 	return func(ctx context.Context, _ *mcp.CallToolRequest, in BashFormatIn) (*mcp.CallToolResult, any, error) {
 		fm, err := format.ParseFormat(in.Format)
 		if err != nil {
-			return nil, nil, fmt.Errorf("BashFormat: %w", err)
+			return nil, nil, fmt.Errorf("BashFormat: %w", invalidArgs(err))
 		}
 		delim, err := bashFormatDelimiter(in.Delimiter)
 		if err != nil {
-			return nil, nil, fmt.Errorf("BashFormat: %w", err)
+			return nil, nil, fmt.Errorf("BashFormat: %w", invalidArgs(err))
 		}
 		opts := format.Options{Format: fm, Indent: bashFormatIndent(in.Indent), Delimiter: delim}
 

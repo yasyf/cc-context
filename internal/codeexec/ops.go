@@ -3,12 +3,14 @@ package codeexec
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 
 	"github.com/yasyf/cc-context/internal/backend"
 	"github.com/yasyf/cc-context/internal/outline"
 	"github.com/yasyf/cc-context/internal/search"
+	"github.com/yasyf/cc-context/internal/workspace"
 )
 
 const defaultSnippetLines = 10
@@ -34,6 +36,7 @@ func Ops(c Caller) map[string]HostFunc {
 			if err := a.checkKwargs(); err != nil {
 				return nil, err
 			}
+			rootArgs(ctx, op, &ba)
 			out, err := c.Call(ctx, op, ba)
 			if err != nil {
 				return nil, err
@@ -113,6 +116,7 @@ func routed(c Caller, route func(*backend.Args) (backend.Op, string, error), bui
 		if err := p.checkKwargs(); err != nil {
 			return nil, err
 		}
+		rootArgs(ctx, "", &a)
 		op, note, err := route(&a)
 		if err != nil {
 			return nil, err
@@ -249,5 +253,31 @@ func (a *args) strs(name string, idx int) []string {
 func (a *args) fail(err error) {
 	if a.err == nil {
 		a.err = err
+	}
+}
+
+func rootArgs(ctx context.Context, op backend.Op, a *backend.Args) {
+	root := workspace.DeclaredFrom(ctx)
+	if root == "" {
+		return
+	}
+	if a.Path != "" && !filepath.IsAbs(a.Path) && !strings.HasPrefix(a.Path, "~") && !strings.Contains(a.Path, "://") {
+		a.Path = filepath.Join(root, a.Path)
+	}
+	if len(a.Paths) > 0 {
+		rooted := make([]string, len(a.Paths))
+		for i, p := range a.Paths {
+			if p != "" && !filepath.IsAbs(p) && !strings.HasPrefix(p, "~") {
+				rooted[i] = filepath.Join(root, p)
+			} else {
+				rooted[i] = p
+			}
+		}
+		a.Paths = rooted
+	}
+	if op == backend.OpRelated {
+		if path, rest, ok := strings.Cut(a.Query, ":"); ok && path != "" && !filepath.IsAbs(path) && !strings.HasPrefix(path, "~") {
+			a.Query = filepath.Join(root, path) + ":" + rest
+		}
 	}
 }

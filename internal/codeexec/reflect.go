@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -14,8 +15,6 @@ import (
 	"github.com/yasyf/cc-context/internal/version"
 )
 
-// connectFunc opens a live session to one discovered server; the engine
-// injects it so tests can substitute in-memory transports.
 type connectFunc func(ctx context.Context, spec ServerSpec) (*mcp.ClientSession, error)
 
 type headerRoundTripper struct {
@@ -45,150 +44,352 @@ func defaultConnect(ctx context.Context, spec ServerSpec) (*mcp.ClientSession, e
 	return mcpclient.ConnectWithEnv(ctx, "cc-context-codeexec", spec.Command, spec.Argv, spec.Env)
 }
 
-// lazyConn guards one server's resident session. Its own mutex serializes that
-// server's first connect without blocking a different server's.
 type lazyConn struct {
+	spec      ServerSpec
+	connectMu sync.Mutex
+
 	mu      sync.Mutex
-	spec    ServerSpec
 	session *mcp.ClientSession
+	holds   int
+	retired bool
 }
 
-func (lc *lazyConn) close() error {
+func (lc *lazyConn) pin() {
 	lc.mu.Lock()
-	defer lc.mu.Unlock()
-	if lc.session == nil {
-		return nil
-	}
-	err := lc.session.Close()
-	lc.session = nil
-	return err
+	lc.holds++
+	lc.mu.Unlock()
 }
 
-// Reflector turns a catalog's tools into sandbox host functions, opening each
-// server's session lazily on the first call to one of its tools and at most
-// once per server.
+func (lc *lazyConn) getSession(ctx context.Context, connect connectFunc) (*mcp.ClientSession, error) {
+	lc.mu.Lock()
+	sess := lc.session
+	lc.mu.Unlock()
+	if sess != nil {
+		return sess, nil
+	}
+	lc.connectMu.Lock()
+	defer lc.connectMu.Unlock()
+	lc.mu.Lock()
+	sess = lc.session
+	lc.mu.Unlock()
+	if sess != nil {
+		return sess, nil
+	}
+	sess, err := connect(context.WithoutCancel(ctx), lc.spec)
+	if err != nil {
+		return nil, fmt.Errorf("codeexec: connect %s: %w", lc.spec.Name, err)
+	}
+	lc.mu.Lock()
+	lc.session = sess
+	lc.mu.Unlock()
+	return sess, nil
+}
+
+func (lc *lazyConn) release() error {
+	lc.mu.Lock()
+	lc.holds--
+	var sess *mcp.ClientSession
+	if lc.retired && lc.holds == 0 {
+		sess = lc.session
+		lc.session = nil
+	}
+	lc.mu.Unlock()
+	if sess != nil {
+		return sess.Close()
+	}
+	return nil
+}
+
+func (lc *lazyConn) retire() error {
+	lc.mu.Lock()
+	lc.retired = true
+	var sess *mcp.ClientSession
+	if lc.holds == 0 {
+		sess = lc.session
+		lc.session = nil
+	}
+	lc.mu.Unlock()
+	if sess != nil {
+		return sess.Close()
+	}
+	return nil
+}
+
+func retireAll(conns []*lazyConn) error {
+	errs := make([]error, 0, len(conns))
+	for _, lc := range conns {
+		errs = append(errs, lc.retire())
+	}
+	return errors.Join(errs...)
+}
+
+const maxReflectorScopes = 32
+
+type scopePool struct {
+	conns    map[string]*lazyConn
+	lastUsed time.Time
+}
+
+// Reflector turns a catalog's tools into sandbox host functions, keying
+// resident sessions by effective caller context and retiring unused ones only
+// after their last borrower releases them.
 type Reflector struct {
 	connect connectFunc
 	prewarm sync.WaitGroup
 
-	mu    sync.Mutex
-	conns map[string]*lazyConn
-	tools []ToolInfo
+	mu     sync.Mutex
+	scopes map[string]*scopePool
+	tools  []ToolInfo
 }
 
 // NewReflector returns a Reflector with no sessions and no catalog yet.
 func NewReflector(connect connectFunc) *Reflector {
-	return &Reflector{connect: connect, conns: map[string]*lazyConn{}}
+	return &Reflector{
+		connect: connect,
+		scopes:  map[string]*scopePool{},
+	}
 }
 
-// SetCatalog swaps in cat's tool surface. A server still present with the same
-// launch spec keeps its live session; servers that dropped out (or relaunched
-// differently) have theirs closed, so a rebuild never orphans a child process.
-func (r *Reflector) SetCatalog(cat *Catalog) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+type reflectSnapshot struct {
+	reflector *Reflector
+	tools     []ToolInfo
+	conns     map[string]*lazyConn
+
+	releaseMu sync.Mutex
+	released  bool
+}
+
+func (r *Reflector) applyCatalogLocked(scopeKey string, cat *Catalog, pinAll bool) ([]ToolInfo, map[string]*lazyConn, []*lazyConn) {
+	pool, ok := r.scopes[scopeKey]
+	if !ok {
+		pool = &scopePool{conns: map[string]*lazyConn{}}
+		r.scopes[scopeKey] = pool
+	}
+	pool.lastUsed = time.Now()
+
 	next := make(map[string]*lazyConn, len(cat.Servers))
-	r.tools = nil
+	var tools []ToolInfo
 	for _, sc := range cat.Servers {
-		lc, ok := r.conns[sc.Spec.Name]
-		if !ok || lc.spec.commandLine() != sc.Spec.commandLine() {
+		lc, exists := pool.conns[sc.Spec.Name]
+		if !exists || lc.spec.commandLine() != sc.Spec.commandLine() {
 			lc = &lazyConn{spec: sc.Spec}
 		}
+		if pinAll {
+			lc.pin()
+		}
 		next[sc.Spec.Name] = lc
-		r.tools = append(r.tools, sc.Tools...)
+		tools = append(tools, sc.Tools...)
 	}
-	var errs []error
-	for name, lc := range r.conns {
+
+	var retired []*lazyConn
+	for name, lc := range pool.conns {
 		if next[name] != lc {
-			errs = append(errs, lc.close())
+			retired = append(retired, lc)
 		}
 	}
-	r.conns = next
+	pool.conns = next
+
+	if len(r.scopes) > maxReflectorScopes {
+		var oldestKey string
+		var oldestTime time.Time
+		for k, candidate := range r.scopes {
+			if k == scopeKey {
+				continue
+			}
+			if oldestKey == "" || candidate.lastUsed.Before(oldestTime) {
+				oldestKey = k
+				oldestTime = candidate.lastUsed
+			}
+		}
+		if oldestKey != "" {
+			for _, lc := range r.scopes[oldestKey].conns {
+				retired = append(retired, lc)
+			}
+			delete(r.scopes, oldestKey)
+		}
+	}
+
+	return tools, next, retired
+}
+
+func (r *Reflector) snapshot(ctx context.Context, cat *Catalog) (*reflectSnapshot, error) {
+	scopeKey := connectionScope(ctx)
+	r.mu.Lock()
+	tools, conns, retired := r.applyCatalogLocked(scopeKey, cat, true)
+	r.mu.Unlock()
+	err := retireAll(retired)
+	return &reflectSnapshot{
+		reflector: r,
+		tools:     tools,
+		conns:     conns,
+	}, err
+}
+
+func (s *reflectSnapshot) Funcs() map[string]HostFunc {
+	funcs := make(map[string]HostFunc, len(s.tools))
+	for _, t := range s.tools {
+		lc := s.conns[t.Server]
+		funcs[t.FuncName] = func(ctx context.Context, call Call) (any, error) {
+			if len(call.Args) > 0 {
+				return nil, fmt.Errorf("codeexec: %s takes keyword arguments only — call it as %s(%s)", t.FuncName, t.FuncName, kwargHint(t.Params))
+			}
+			if lc == nil {
+				return nil, fmt.Errorf("codeexec: no reflected server %q", t.Server)
+			}
+			lc.pin()
+			defer func() { _ = lc.release() }()
+			return callOnConn(ctx, lc, s.reflector.connect, t, call)
+		}
+	}
+	return funcs
+}
+
+func (s *reflectSnapshot) Prewarm(ctx context.Context, servers []string) {
+	for _, name := range servers {
+		lc, ok := s.conns[name]
+		if !ok {
+			continue
+		}
+		lc.pin()
+		s.reflector.prewarm.Add(1)
+		go func(conn *lazyConn) {
+			defer s.reflector.prewarm.Done()
+			defer func() { _ = conn.release() }()
+			_, _ = conn.getSession(ctx, s.reflector.connect)
+		}(lc)
+	}
+}
+
+func (s *reflectSnapshot) Sigs() []ToolSig {
+	return sigsFor(s.tools)
+}
+
+func (s *reflectSnapshot) FuncServers() map[string]string {
+	return funcServersFor(s.tools)
+}
+
+func (s *reflectSnapshot) Release() error {
+	s.releaseMu.Lock()
+	if s.released {
+		s.releaseMu.Unlock()
+		return nil
+	}
+	s.released = true
+	s.releaseMu.Unlock()
+
+	errs := make([]error, 0, len(s.conns))
+	for _, lc := range s.conns {
+		errs = append(errs, lc.release())
+	}
 	return errors.Join(errs...)
 }
 
-// Funcs returns one host function per catalog tool, keyed by FuncName.
+// SetCatalog swaps in cat's tool surface on the default scope, retiring any
+// dropped or changed servers once their active borrowers release them.
+func (r *Reflector) SetCatalog(cat *Catalog) error {
+	r.mu.Lock()
+	tools, _, retired := r.applyCatalogLocked("", cat, false)
+	r.tools = tools
+	r.mu.Unlock()
+	return retireAll(retired)
+}
+
+// Funcs returns one host function per catalog tool on the default scope.
 func (r *Reflector) Funcs() map[string]HostFunc {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	funcs := make(map[string]HostFunc, len(r.tools))
-	for _, t := range r.tools {
+	tools := append([]ToolInfo(nil), r.tools...)
+	r.mu.Unlock()
+	funcs := make(map[string]HostFunc, len(tools))
+	for _, t := range tools {
 		funcs[t.FuncName] = r.hostFunc(t)
 	}
 	return funcs
 }
 
-// hostFunc calls one reflected tool: kwargs only (positional args raise a
-// labeled error naming the function), transport and IsError failures raise
-// into the sandbox, and the result's text returns as a string so the per-call
-// valve applies.
+func (r *Reflector) borrowDefault(server string) (*lazyConn, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	pool := r.scopes[""]
+	if pool == nil {
+		return nil, fmt.Errorf("codeexec: no reflected server %q", server)
+	}
+	lc, ok := pool.conns[server]
+	if !ok {
+		return nil, fmt.Errorf("codeexec: no reflected server %q", server)
+	}
+	lc.pin()
+	return lc, nil
+}
+
 func (r *Reflector) hostFunc(t ToolInfo) HostFunc {
 	return func(ctx context.Context, call Call) (any, error) {
 		if len(call.Args) > 0 {
 			return nil, fmt.Errorf("codeexec: %s takes keyword arguments only — call it as %s(%s)", t.FuncName, t.FuncName, kwargHint(t.Params))
 		}
-		session, err := r.session(ctx, t.Server)
+		lc, err := r.borrowDefault(t.Server)
 		if err != nil {
 			return nil, err
 		}
-		args := make(map[string]any, len(call.Kwargs))
-		for k, v := range call.Kwargs {
-			args[k] = native(v)
-		}
-		res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: t.Tool, Arguments: args})
-		if err != nil {
-			return nil, fmt.Errorf("codeexec: %s: call %q on %s: %w", t.FuncName, t.Tool, t.Server, err)
-		}
-		text := mcpclient.TextOf(res)
-		if res.IsError {
-			return nil, fmt.Errorf("codeexec: %s: tool %q on %s failed: %s", t.FuncName, t.Tool, t.Server, text)
-		}
-		return text, nil
+		defer func() { _ = lc.release() }()
+		return callOnConn(ctx, lc, r.connect, t, call)
 	}
 }
 
-// session returns the server's resident session, connecting on first use. The
-// connection outlives the triggering call (context.WithoutCancel) so it stays
-// resident; a failed connect is not cached, so the next call retries.
-func (r *Reflector) session(ctx context.Context, server string) (*mcp.ClientSession, error) {
-	r.mu.Lock()
-	lc, ok := r.conns[server]
-	r.mu.Unlock()
-	if !ok {
-		return nil, fmt.Errorf("codeexec: no reflected server %q", server)
-	}
-	lc.mu.Lock()
-	defer lc.mu.Unlock()
-	if lc.session != nil {
-		return lc.session, nil
-	}
-	session, err := r.connect(context.WithoutCancel(ctx), lc.spec)
+func callOnConn(ctx context.Context, lc *lazyConn, connect connectFunc, t ToolInfo, call Call) (any, error) {
+	session, err := lc.getSession(ctx, connect)
 	if err != nil {
-		return nil, fmt.Errorf("codeexec: connect %s: %w", server, err)
+		return nil, err
 	}
-	lc.session = session
-	return session, nil
+	args := make(map[string]any, len(call.Kwargs))
+	for k, v := range call.Kwargs {
+		args[k] = native(v)
+	}
+	res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: t.Tool, Arguments: args})
+	if err != nil {
+		return nil, fmt.Errorf("codeexec: %s: call %q on %s: %w", t.FuncName, t.Tool, t.Server, err)
+	}
+	text := mcpclient.TextOf(res)
+	if res.IsError {
+		return nil, fmt.Errorf("codeexec: %s: tool %q on %s failed: %s", t.FuncName, t.Tool, t.Server, text)
+	}
+	return text, nil
 }
 
-// Prewarm opens sessions for the named servers concurrently, best-effort: a
-// failure here just defers the error to the first real call.
+// Prewarm opens sessions for the named servers on the default scope concurrently.
 func (r *Reflector) Prewarm(ctx context.Context, servers []string) {
 	for _, name := range servers {
+		lc, err := r.borrowDefault(name)
+		if err != nil {
+			continue
+		}
 		r.prewarm.Add(1)
-		go func() {
+		go func(conn *lazyConn) {
 			defer r.prewarm.Done()
-			_, _ = r.session(ctx, name)
-		}()
+			defer func() { _ = conn.release() }()
+			_, _ = conn.getSession(ctx, r.connect)
+		}(lc)
 	}
 }
 
-// Sigs renders the catalog tools for the Preamble: kwargs-only signatures, a
-// [writes] label on anything not explicitly read-only, and the origin server.
+// Sigs renders the default-scope catalog tools for the Preamble.
 func (r *Reflector) Sigs() []ToolSig {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	sigs := make([]ToolSig, len(r.tools))
-	for i, t := range r.tools {
+	tools := append([]ToolInfo(nil), r.tools...)
+	r.mu.Unlock()
+	return sigsFor(tools)
+}
+
+// FuncServers maps every default-scope reflected function name to its server name.
+func (r *Reflector) FuncServers() map[string]string {
+	r.mu.Lock()
+	tools := append([]ToolInfo(nil), r.tools...)
+	r.mu.Unlock()
+	return funcServersFor(tools)
+}
+
+func sigsFor(tools []ToolInfo) []ToolSig {
+	sigs := make([]ToolSig, len(tools))
+	for i, t := range tools {
 		sig := fmt.Sprintf("%s(%s)", t.FuncName, kwargHint(t.Params))
 		if !t.ReadOnly {
 			sig += " [writes]"
@@ -202,29 +403,28 @@ func (r *Reflector) Sigs() []ToolSig {
 	return sigs
 }
 
-// FuncServers maps every reflected function name to its server name, for the
-// pre-warm scan.
-func (r *Reflector) FuncServers() map[string]string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	m := make(map[string]string, len(r.tools))
-	for _, t := range r.tools {
+func funcServersFor(tools []ToolInfo) map[string]string {
+	m := make(map[string]string, len(tools))
+	for _, t := range tools {
 		m[t.FuncName] = t.Server
 	}
 	return m
 }
 
-// Close waits out in-flight pre-warms and tears down every open session.
+// Close waits out in-flight pre-warms and retires every open session across all scopes.
 func (r *Reflector) Close() error {
 	r.prewarm.Wait()
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	errs := make([]error, 0, len(r.conns))
-	for _, lc := range r.conns {
-		errs = append(errs, lc.close())
+	var retired []*lazyConn
+	for _, pool := range r.scopes {
+		for _, lc := range pool.conns {
+			retired = append(retired, lc)
+		}
 	}
-	r.conns = map[string]*lazyConn{}
-	return errors.Join(errs...)
+	r.scopes = map[string]*scopePool{}
+	r.tools = nil
+	r.mu.Unlock()
+	return retireAll(retired)
 }
 
 func kwargHint(params []string) string {
