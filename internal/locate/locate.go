@@ -3,6 +3,7 @@
 package locate
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -13,7 +14,10 @@ import (
 	"strconv"
 	"strings"
 
+	gitconfig "github.com/go-git/go-git/v5/plumbing/format/config"
+
 	"github.com/yasyf/cc-context/internal/ghremote"
+	"github.com/yasyf/cc-context/internal/gitdir"
 	"github.com/yasyf/cc-context/internal/render"
 )
 
@@ -71,7 +75,7 @@ type Result struct {
 // python3 — contribute no results and are not errors; only an unexpected
 // filesystem failure reading the workspace is returned.
 func Locate(ctx context.Context, name, workspace string) ([]Result, error) {
-	repos, err := resolveWorkspace(ctx, workspace, name)
+	repos, err := resolveWorkspace(workspace, name)
 	if err != nil {
 		return nil, err
 	}
@@ -82,14 +86,13 @@ func Locate(ctx context.Context, name, workspace string) ([]Result, error) {
 	return dedupe(results), nil
 }
 
-// resolveWorkspace matches name against the immediate children of the workspace
-// root in three tiers: an exact directory name wins outright, then a normalized
-// exact match (so cc_transcript resolves the cc-transcript dir), then up to
-// substringCap normalized substring matches. A checkout whose origin remote names
-// a different repository is never a match, so a clone left behind under an old
-// name after its remote was renamed or archived cannot stand in for the live repo.
-// A missing workspace is no match; any other read failure is returned.
-func resolveWorkspace(ctx context.Context, workspace, name string) ([]Result, error) {
+// resolveWorkspace matches name (or owner/name) against the immediate children
+// of the workspace root in priority order: verified exact origin match (preferring
+// exact/normalized directory name, then renamed/worktree checkouts), unverified
+// exact/normalized directory match (only when no owner was supplied), then up to
+// substringCap non-archived substring matches. Probe errors on git checkouts are
+// skipped rather than treated as verified.
+func resolveWorkspace(workspace, name string) ([]Result, error) {
 	entries, err := os.ReadDir(workspace)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -98,39 +101,173 @@ func resolveWorkspace(ctx context.Context, workspace, name string) ([]Result, er
 		return nil, fmt.Errorf("read workspace %q: %w", workspace, err)
 	}
 
-	for _, e := range entries {
-		if e.IsDir() && e.Name() == name && namedByOrigin(ctx, filepath.Join(workspace, name)) {
-			return []Result{{Kind: KindRepo, Path: filepath.Join(workspace, name)}}, nil
-		}
-	}
+	reqOwner, reqRepo := parseQuery(name)
+	needle := normalize(reqRepo)
+	wantArchive := isArchiveName(needle)
 
-	needle := normalize(name)
-	for _, e := range entries {
-		if e.IsDir() && normalize(e.Name()) == needle && namedByOrigin(ctx, filepath.Join(workspace, e.Name())) {
-			return []Result{{Kind: KindRepo, Path: filepath.Join(workspace, e.Name())}}, nil
-		}
-	}
+	var (
+		exactOriginDir     string
+		exactOriginNormDir string
+		exactOriginOther   []Result
+		exactDir           string
+		exactNormDir       string
+		subMatches         []Result
+	)
 
-	var results []Result
 	for _, e := range entries {
-		if !e.IsDir() || !strings.Contains(normalize(e.Name()), needle) || !namedByOrigin(ctx, filepath.Join(workspace, e.Name())) {
+		if !e.IsDir() {
 			continue
 		}
-		results = append(results, Result{Kind: KindRepo, Path: filepath.Join(workspace, e.Name())})
-		if len(results) == substringCap {
-			break
+		path := filepath.Join(workspace, e.Name())
+		orig := readOrigin(path)
+		if orig.kind == originError {
+			continue
+		}
+		dirNorm := normalize(e.Name())
+		if orig.kind == originRepo {
+			if reqOwner != "" && !strings.EqualFold(orig.owner, reqOwner) {
+				continue
+			}
+			origNorm := normalize(orig.repo)
+			if origNorm == needle {
+				switch {
+				case e.Name() == reqRepo && exactOriginDir == "":
+					exactOriginDir = path
+				case dirNorm == needle && exactOriginNormDir == "":
+					exactOriginNormDir = path
+				case len(exactOriginOther) < substringCap:
+					exactOriginOther = append(exactOriginOther, Result{Kind: KindRepo, Path: path})
+				}
+				continue
+			}
+			if !strings.Contains(origNorm, needle) || dirNorm == needle || (!wantArchive && isArchiveName(origNorm)) {
+				continue
+			}
+			if len(subMatches) < substringCap {
+				subMatches = append(subMatches, Result{Kind: KindRepo, Path: path})
+			}
+			continue
+		}
+		if reqOwner != "" {
+			continue
+		}
+		switch {
+		case e.Name() == reqRepo && exactDir == "":
+			exactDir = path
+		case dirNorm == needle && exactNormDir == "":
+			exactNormDir = path
+		case strings.Contains(dirNorm, needle) && (wantArchive || !isArchiveName(dirNorm)) && len(subMatches) < substringCap:
+			subMatches = append(subMatches, Result{Kind: KindRepo, Path: path})
 		}
 	}
-	return results, nil
+
+	switch {
+	case exactOriginDir != "":
+		return []Result{{Kind: KindRepo, Path: exactOriginDir}}, nil
+	case exactOriginNormDir != "":
+		return []Result{{Kind: KindRepo, Path: exactOriginNormDir}}, nil
+	case len(exactOriginOther) > 0:
+		return exactOriginOther, nil
+	case exactDir != "":
+		return []Result{{Kind: KindRepo, Path: exactDir}}, nil
+	case exactNormDir != "":
+		return []Result{{Kind: KindRepo, Path: exactNormDir}}, nil
+	default:
+		return subMatches, nil
+	}
 }
 
-func namedByOrigin(ctx context.Context, dir string) bool {
-	out, err := render.RunCLI(ctx, render.Dir(dir), "git", []string{"remote", "get-url", "origin"})
-	if err != nil {
-		return true
+type originKind int
+
+const (
+	originNone originKind = iota
+	originRepo
+	originError
+)
+
+type repoOrigin struct {
+	kind  originKind
+	owner string
+	repo  string
+}
+
+func parseQuery(name string) (owner, repo string) {
+	if o, r, ok := strings.Cut(name, "/"); ok && o != "" && r != "" && !strings.Contains(r, "/") {
+		return o, r
 	}
-	_, repo, ok := ghremote.Repo(strings.TrimSpace(out))
-	return !ok || normalize(repo) == normalize(filepath.Base(dir))
+	return "", name
+}
+
+func isArchiveName(norm string) bool {
+	for part := range strings.SplitSeq(norm, "_") {
+		if part == "archive" || part == "archived" {
+			return true
+		}
+	}
+	return false
+}
+
+func readOrigin(dir string) repoOrigin {
+	if _, err := os.Lstat(filepath.Join(dir, ".git")); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return repoOrigin{kind: originNone}
+		}
+		return repoOrigin{kind: originError}
+	}
+	gitDir := gitdir.Dir(dir)
+	commonDir := gitdir.CommonDir(dir)
+	if gitDir == "" || commonDir == "" {
+		return repoOrigin{kind: originError}
+	}
+	if filepath.Clean(gitDir) != filepath.Clean(commonDir) {
+		url, found, err := readConfigOriginURL(filepath.Join(gitDir, "config.worktree"))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return repoOrigin{kind: originError}
+		}
+		if found {
+			return parseOriginURL(url)
+		}
+	}
+	url, found, err := readConfigOriginURL(filepath.Join(commonDir, "config"))
+	if err != nil {
+		return repoOrigin{kind: originError}
+	}
+	if !found {
+		return repoOrigin{kind: originNone}
+	}
+	return parseOriginURL(url)
+}
+
+func readConfigOriginURL(path string) (string, bool, error) {
+	data, err := os.ReadFile(path) //nolint:gosec // path is a workspace checkout's git config
+	if err != nil {
+		return "", false, err
+	}
+	cfg := gitconfig.New()
+	if err := gitconfig.NewDecoder(bytes.NewReader(data)).Decode(cfg); err != nil {
+		return "", false, err
+	}
+	if !cfg.HasSection("remote") {
+		return "", false, nil
+	}
+	sec := cfg.Section("remote")
+	if !sec.HasSubsection("origin") {
+		return "", false, nil
+	}
+	if urls := sec.Subsection("origin").OptionAll("url"); len(urls) > 0 {
+		if url := strings.TrimSpace(urls[0]); url != "" {
+			return url, true, nil
+		}
+	}
+	return "", false, nil
+}
+
+func parseOriginURL(raw string) repoOrigin {
+	owner, repo, ok := ghremote.Repo(raw)
+	if !ok {
+		return repoOrigin{kind: originNone}
+	}
+	return repoOrigin{kind: originRepo, owner: owner, repo: repo}
 }
 
 // normalize folds a name to its PEP 503-flavored form: lowercased with '-' and

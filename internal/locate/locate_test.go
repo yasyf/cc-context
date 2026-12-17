@@ -8,8 +8,6 @@ import (
 	"testing"
 
 	"github.com/yasyf/cc-context/internal/execstub"
-	"github.com/yasyf/cc-context/internal/lookpath"
-
 	"github.com/yasyf/cc-context/internal/render"
 )
 
@@ -23,13 +21,6 @@ list)
   if [ -n "$FAKE_GOLIST" ]; then printf '%s\n' "$FAKE_GOLIST"; else exit 1; fi ;;
 *) exit 1 ;;
 esac
-`
-
-// gitScript is a fake `git` that answers `remote get-url origin` in a checkout
-// from its origin file with shell builtins alone, since the fake PATH holds no cat,
-// exiting nonzero like git does for a checkout with no origin.
-const gitScript = `#!/bin/sh
-read -r url < origin 2>/dev/null || exit 1; printf '%s\n' "$url"
 `
 
 // pyScript is a fake `python3` that echoes "$FAKE_PYPATH\t$FAKE_PYVERSION",
@@ -48,6 +39,8 @@ func TestLocate(t *testing.T) {
 		name       string
 		repos      []string
 		origins    map[string]string
+		worktrees  map[string]string
+		brokenGit  []string
 		withGo     bool
 		goList     func(cache string) string
 		cacheMods  []string
@@ -97,32 +90,53 @@ func TestLocate(t *testing.T) {
 			},
 		},
 		{
-			name:    "origin naming the same repo matches",
-			repos:   []string{"cc-context"},
-			origins: map[string]string{"cc-context": "git@github.com:yasyf/cc-context.git"},
-			query:   "cc-context",
-			want: func(ws, _ string) []Result {
-				return []Result{{Kind: KindRepo, Path: filepath.Join(ws, "cc-context")}}
-			},
-		},
-		{
-			name:       "clone whose origin was renamed yields to the installed package",
-			repos:      []string{"cc-unichat"},
-			origins:    map[string]string{"cc-unichat": "https://github.com/yasyf/cc-unichat-archive.git"},
+			name:       "archived clones yield to installed package",
+			repos:      []string{"widget", "widget-archive"},
+			origins:    map[string]string{"widget": "https://github.com/acme/widget-archive.git", "widget-archive": "https://github.com/acme/widget-archive.git"},
 			withPython: true,
-			pyPath:     "/py/site-packages/cc_unichat",
-			query:      "cc-unichat",
+			pyPath:     "/py/site-packages/widget",
+			query:      "widget",
 			want: func(_, _ string) []Result {
-				return []Result{{Kind: KindPackage, Path: "/py/site-packages/cc_unichat"}}
+				return []Result{{Kind: KindPackage, Path: "/py/site-packages/widget"}}
 			},
 		},
 		{
-			name:    "substring match skips a clone whose origin names another repo",
-			repos:   []string{"cc-unichat", "cc-unichat-web"},
-			origins: map[string]string{"cc-unichat": "https://github.com/yasyf/cc-unichat-archive"},
-			query:   "unichat",
+			name:      "exact origin worktree beats substring and archived dir",
+			repos:     []string{"widget", "widget-web"},
+			origins:   map[string]string{"widget": "https://github.com/acme/widget-archive.git", "widget-web": "https://github.com/acme/widget-web.git"},
+			worktrees: map[string]string{"live-wt": "git@github.com:acme/widget.git"},
+			query:     "widget",
 			want: func(ws, _ string) []Result {
-				return []Result{{Kind: KindRepo, Path: filepath.Join(ws, "cc-unichat-web")}}
+				return []Result{{Kind: KindRepo, Path: filepath.Join(ws, "live-wt")}}
+			},
+		},
+		{
+			name:    "owner-qualified query selects matching renamed clone",
+			repos:   []string{"widget", "alt-clone"},
+			origins: map[string]string{"widget": "https://github.com/other/widget.git", "alt-clone": "https://github.com/acme/widget.git"},
+			query:   "acme/widget",
+			want: func(ws, _ string) []Result {
+				return []Result{{Kind: KindRepo, Path: filepath.Join(ws, "alt-clone")}}
+			},
+		},
+		{
+			name:       "broken git probe is not treated as verified",
+			repos:      []string{"widget"},
+			brokenGit:  []string{"widget"},
+			withPython: true,
+			pyPath:     "/py/site-packages/widget",
+			query:      "widget",
+			want: func(_, _ string) []Result {
+				return []Result{{Kind: KindPackage, Path: "/py/site-packages/widget"}}
+			},
+		},
+		{
+			name:    "substring query skips archived clone",
+			repos:   []string{"widget", "widget-web"},
+			origins: map[string]string{"widget": "https://github.com/acme/widget-archive.git", "widget-web": "https://github.com/acme/widget-web.git"},
+			query:   "widg",
+			want: func(ws, _ string) []Result {
+				return []Result{{Kind: KindRepo, Path: filepath.Join(ws, "widget-web")}}
 			},
 		},
 		{
@@ -230,8 +244,14 @@ func TestLocate(t *testing.T) {
 				mustMkdir(t, filepath.Join(ws, d))
 			}
 			for d, url := range tt.origins {
-				if err := os.WriteFile(filepath.Join(ws, d, "origin"), []byte(url+"\n"), 0o600); err != nil {
-					t.Fatalf("write origin: %v", err)
+				writeGitOrigin(t, filepath.Join(ws, d), url)
+			}
+			for d, url := range tt.worktrees {
+				writeWorktreeOrigin(t, filepath.Join(ws, d), url)
+			}
+			for _, d := range tt.brokenGit {
+				if err := os.WriteFile(filepath.Join(ws, d, ".git"), []byte("gitdir: /nonexistent/worktree\n"), 0o600); err != nil {
+					t.Fatalf("write broken .git: %v", err)
 				}
 			}
 
@@ -239,10 +259,6 @@ func TestLocate(t *testing.T) {
 			cache := t.TempDir()
 			// VIRTUAL_ENV is carried empty so a dev's active venv cannot shadow the fake python3.
 			env := []string{"PATH=" + binDir, "VIRTUAL_ENV="}
-			if tt.origins != nil {
-				writeScript(t, binDir, "git", gitScript)
-				env = append(env, lookpath.GitEnv+"=")
-			}
 			if tt.withGo {
 				writeScript(t, binDir, "go", goScript)
 				goList := ""
@@ -419,4 +435,34 @@ func writeScript(t *testing.T, dir, name, body string) {
 	t.Helper()
 	path := filepath.Join(dir, name)
 	execstub.Write(t, path, body)
+}
+
+func writeGitOrigin(t *testing.T, dir, url string) {
+	t.Helper()
+	gitDir := filepath.Join(dir, ".git")
+	mustMkdir(t, gitDir)
+	writeGitConfig(t, gitDir, url)
+}
+
+func writeWorktreeOrigin(t *testing.T, dir, url string) {
+	t.Helper()
+	mustMkdir(t, dir)
+	common := filepath.Join(t.TempDir(), "common.git")
+	wtAdmin := filepath.Join(common, "worktrees", filepath.Base(dir))
+	mustMkdir(t, wtAdmin)
+	writeGitConfig(t, common, url)
+	if err := os.WriteFile(filepath.Join(wtAdmin, "commondir"), []byte("../..\n"), 0o600); err != nil {
+		t.Fatalf("write commondir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".git"), []byte("gitdir: "+wtAdmin+"\n"), 0o600); err != nil {
+		t.Fatalf("write .git pointer: %v", err)
+	}
+}
+
+func writeGitConfig(t *testing.T, gitDir, url string) {
+	t.Helper()
+	body := "[core]\n\tbare = false\n[remote \"origin\"]\n\turl = " + url + "\n[remote \"upstream\"]\n\turl = https://github.com/upstream/other.git\n"
+	if err := os.WriteFile(filepath.Join(gitDir, "config"), []byte(body), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
 }
