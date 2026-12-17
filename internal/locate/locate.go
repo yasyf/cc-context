@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/yasyf/cc-context/internal/ghremote"
 	"github.com/yasyf/cc-context/internal/render"
 )
 
@@ -70,7 +71,7 @@ type Result struct {
 // python3 — contribute no results and are not errors; only an unexpected
 // filesystem failure reading the workspace is returned.
 func Locate(ctx context.Context, name, workspace string) ([]Result, error) {
-	repos, err := resolveWorkspace(workspace, name)
+	repos, err := resolveWorkspace(ctx, workspace, name)
 	if err != nil {
 		return nil, err
 	}
@@ -84,9 +85,11 @@ func Locate(ctx context.Context, name, workspace string) ([]Result, error) {
 // resolveWorkspace matches name against the immediate children of the workspace
 // root in three tiers: an exact directory name wins outright, then a normalized
 // exact match (so cc_transcript resolves the cc-transcript dir), then up to
-// substringCap normalized substring matches. A missing workspace is no match; any
-// other read failure is returned.
-func resolveWorkspace(workspace, name string) ([]Result, error) {
+// substringCap normalized substring matches. A checkout whose origin remote names
+// a different repository is never a match, so a clone left behind under an old
+// name after its remote was renamed or archived cannot stand in for the live repo.
+// A missing workspace is no match; any other read failure is returned.
+func resolveWorkspace(ctx context.Context, workspace, name string) ([]Result, error) {
 	entries, err := os.ReadDir(workspace)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -96,21 +99,21 @@ func resolveWorkspace(workspace, name string) ([]Result, error) {
 	}
 
 	for _, e := range entries {
-		if e.IsDir() && e.Name() == name {
+		if e.IsDir() && e.Name() == name && namedByOrigin(ctx, filepath.Join(workspace, name)) {
 			return []Result{{Kind: KindRepo, Path: filepath.Join(workspace, name)}}, nil
 		}
 	}
 
 	needle := normalize(name)
 	for _, e := range entries {
-		if e.IsDir() && normalize(e.Name()) == needle {
+		if e.IsDir() && normalize(e.Name()) == needle && namedByOrigin(ctx, filepath.Join(workspace, e.Name())) {
 			return []Result{{Kind: KindRepo, Path: filepath.Join(workspace, e.Name())}}, nil
 		}
 	}
 
 	var results []Result
 	for _, e := range entries {
-		if !e.IsDir() || !strings.Contains(normalize(e.Name()), needle) {
+		if !e.IsDir() || !strings.Contains(normalize(e.Name()), needle) || !namedByOrigin(ctx, filepath.Join(workspace, e.Name())) {
 			continue
 		}
 		results = append(results, Result{Kind: KindRepo, Path: filepath.Join(workspace, e.Name())})
@@ -119,6 +122,15 @@ func resolveWorkspace(workspace, name string) ([]Result, error) {
 		}
 	}
 	return results, nil
+}
+
+func namedByOrigin(ctx context.Context, dir string) bool {
+	out, err := render.RunCLI(ctx, render.Ambient, "git", []string{"-C", dir, "remote", "get-url", "origin"})
+	if err != nil {
+		return true
+	}
+	_, repo, ok := ghremote.Repo(strings.TrimSpace(out))
+	return !ok || normalize(repo) == normalize(filepath.Base(dir))
 }
 
 // normalize folds a name to its PEP 503-flavored form: lowercased with '-' and

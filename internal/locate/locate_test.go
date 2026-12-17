@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/yasyf/cc-context/internal/execstub"
+	"github.com/yasyf/cc-context/internal/lookpath"
 
 	"github.com/yasyf/cc-context/internal/render"
 )
@@ -22,6 +23,13 @@ list)
   if [ -n "$FAKE_GOLIST" ]; then printf '%s\n' "$FAKE_GOLIST"; else exit 1; fi ;;
 *) exit 1 ;;
 esac
+`
+
+// gitScript is a fake `git` that answers `-C <dir> remote get-url origin`
+// from <dir>/origin with shell builtins alone, since the fake PATH holds no cat,
+// exiting nonzero like git does for a checkout with no origin.
+const gitScript = `#!/bin/sh
+read -r url < "$2/origin" 2>/dev/null || exit 1; printf '%s\n' "$url"
 `
 
 // pyScript is a fake `python3` that echoes "$FAKE_PYPATH\t$FAKE_PYVERSION",
@@ -39,6 +47,7 @@ func TestLocate(t *testing.T) {
 	tests := []struct {
 		name       string
 		repos      []string
+		origins    map[string]string
 		withGo     bool
 		goList     func(cache string) string
 		cacheMods  []string
@@ -85,6 +94,35 @@ func TestLocate(t *testing.T) {
 			query: "cc_transcript",
 			want: func(ws, _ string) []Result {
 				return []Result{{Kind: KindRepo, Path: filepath.Join(ws, "cc-transcript")}}
+			},
+		},
+		{
+			name:    "origin naming the same repo matches",
+			repos:   []string{"cc-context"},
+			origins: map[string]string{"cc-context": "git@github.com:yasyf/cc-context.git"},
+			query:   "cc-context",
+			want: func(ws, _ string) []Result {
+				return []Result{{Kind: KindRepo, Path: filepath.Join(ws, "cc-context")}}
+			},
+		},
+		{
+			name:       "clone whose origin was renamed yields to the installed package",
+			repos:      []string{"cc-unichat"},
+			origins:    map[string]string{"cc-unichat": "https://github.com/yasyf/cc-unichat-archive.git"},
+			withPython: true,
+			pyPath:     "/py/site-packages/cc_unichat",
+			query:      "cc-unichat",
+			want: func(_, _ string) []Result {
+				return []Result{{Kind: KindPackage, Path: "/py/site-packages/cc_unichat"}}
+			},
+		},
+		{
+			name:    "substring match skips a clone whose origin names another repo",
+			repos:   []string{"cc-unichat", "cc-unichat-web"},
+			origins: map[string]string{"cc-unichat": "https://github.com/yasyf/cc-unichat-archive"},
+			query:   "unichat",
+			want: func(ws, _ string) []Result {
+				return []Result{{Kind: KindRepo, Path: filepath.Join(ws, "cc-unichat-web")}}
 			},
 		},
 		{
@@ -191,11 +229,20 @@ func TestLocate(t *testing.T) {
 			for _, d := range tt.repos {
 				mustMkdir(t, filepath.Join(ws, d))
 			}
+			for d, url := range tt.origins {
+				if err := os.WriteFile(filepath.Join(ws, d, "origin"), []byte(url+"\n"), 0o600); err != nil {
+					t.Fatalf("write origin: %v", err)
+				}
+			}
 
 			binDir := t.TempDir()
 			cache := t.TempDir()
 			// VIRTUAL_ENV is carried empty so a dev's active venv cannot shadow the fake python3.
 			env := []string{"PATH=" + binDir, "VIRTUAL_ENV="}
+			if tt.origins != nil {
+				writeScript(t, binDir, "git", gitScript)
+				env = append(env, lookpath.GitEnv+"=")
+			}
 			if tt.withGo {
 				writeScript(t, binDir, "go", goScript)
 				goList := ""
