@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/yasyf/cc-context/internal/render"
 	"github.com/yasyf/cc-context/internal/workspace"
 )
 
@@ -325,5 +327,40 @@ func TestRunExecutesInTheRootTheContextResolves(t *testing.T) {
 	ctx = workspace.WithRoot(ctx, "")
 	if got := runIn(ctx, t, "pwd", "-P"); got != cwd {
 		t.Errorf("undeclared Run() ran in %q, want ccx's own %q", got, cwd)
+	}
+}
+
+func TestRunResolvesExecutableAgainstContextPATH(t *testing.T) {
+	writeBin := func(dir, name, body string) {
+		t.Helper()
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatalf("write %s: %v", p, err)
+		}
+		if err := os.Chmod(p, 0o700); err != nil { //nolint:gosec
+			t.Fatalf("chmod %s: %v", p, err)
+		}
+	}
+
+	daemonDir := t.TempDir()
+	callerDir := t.TempDir()
+	writeBin(daemonDir, "daemon-only-tool", "#!/bin/sh\necho '{\"from\":\"daemon\"}'\n")
+	writeBin(callerDir, "caller-only-tool", "#!/bin/sh\necho '{\"from\":\"caller\"}'\n")
+
+	t.Setenv("PATH", daemonDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	ctx := render.WithEnv(t.Context(), "PATH="+callerDir)
+
+	out, converted, code, err := Run(ctx, []string{"caller-only-tool"}, defaultOpts(), nil, &bytes.Buffer{})
+	if err != nil {
+		t.Fatalf("Run(caller-only-tool) error = %v", err)
+	}
+	if code != 0 || !converted || !strings.Contains(out, "caller") {
+		t.Fatalf("Run(caller-only-tool) = (%q, %v, %d), want caller JSON converted", out, converted, code)
+	}
+
+	_, _, _, err = Run(ctx, []string{"daemon-only-tool"}, defaultOpts(), nil, &bytes.Buffer{})
+	if !errors.Is(err, exec.ErrNotFound) {
+		t.Fatalf("Run(daemon-only-tool) error = %v, want exec.ErrNotFound", err)
 	}
 }

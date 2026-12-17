@@ -16,10 +16,17 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
 
+	"github.com/yasyf/cc-context/internal/lookpath"
 	"github.com/yasyf/cc-context/internal/render"
 	"github.com/yasyf/cc-context/internal/workspace"
 )
+
+const runWaitDelay = 2 * time.Second
 
 // Format names an output encoding.
 type Format string
@@ -146,6 +153,20 @@ func ParseFormat(name string) (Format, error) {
 	}
 }
 
+func resolveBin(name string, env []string) (string, error) {
+	if strings.ContainsRune(name, filepath.Separator) {
+		return name, nil
+	}
+	lp := lookpath.For(env)
+	if name == "git" && lp.Git != "" {
+		return lp.Git, nil
+	}
+	if resolved := lp.Find(name); resolved != "" {
+		return resolved, nil
+	}
+	return "", &exec.Error{Name: name, Err: exec.ErrNotFound}
+}
+
 // Run executes argv in the project root, capturing stdout and converting it via
 // Convert; stderr is written to errOut and stdin is forwarded from in. It returns
 // the converted stdout, whether a JSON re-encoding happened, and the child's exit
@@ -162,17 +183,26 @@ func Run(ctx context.Context, argv []string, opts Options, in io.Reader, errOut 
 		return "", false, 0, fmt.Errorf("run: resolve project root: %w", err)
 	}
 
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) //nolint:gosec // argv is the wrapped command supplied by the caller
-	cmd.Dir = root
-	if extra := render.EnvFrom(ctx); len(extra) > 0 {
-		cmd.Env = append(os.Environ(), extra...)
+	env := slices.Concat(os.Environ(), render.EnvFrom(ctx))
+	bin, err := resolveBin(argv[0], env)
+	if err != nil {
+		return "", false, 0, fmt.Errorf("run %s: %w", argv[0], err)
 	}
+
+	cmd := exec.CommandContext(ctx, bin, argv[1:]...) //nolint:gosec
+	cmd.Dir = root
+	cmd.Env = env
+	cmd.WaitDelay = runWaitDelay
+	configureRunCommand(cmd)
 	var stdout bytes.Buffer
 	cmd.Stdin = in
 	cmd.Stdout = &stdout
 	cmd.Stderr = errOut
 
 	runErr := cmd.Run()
+	if ctx.Err() != nil {
+		return "", false, 0, fmt.Errorf("run %s: %w", argv[0], ctx.Err())
+	}
 
 	out, converted, cerr := Convert(ctx, stdout.Bytes(), opts)
 	if cerr != nil {
@@ -181,9 +211,6 @@ func Run(ctx context.Context, argv []string, opts Options, in io.Reader, errOut 
 
 	if runErr == nil {
 		return out, converted, 0, nil
-	}
-	if ctx.Err() != nil {
-		return "", false, 0, fmt.Errorf("run %s: %w", argv[0], ctx.Err())
 	}
 	var exitErr *exec.ExitError
 	if errors.As(runErr, &exitErr) {

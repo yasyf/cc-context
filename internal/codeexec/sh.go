@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 
 	"github.com/yasyf/cc-context/internal/render"
 	"github.com/yasyf/cc-context/internal/workspace"
@@ -27,14 +28,19 @@ func Sh() HostFunc {
 		if err := shPolicy(cmd); err != nil {
 			return nil, err
 		}
-		c := exec.CommandContext(ctx, "/bin/sh", "-c", cmd) //nolint:gosec // sh is a deliberate host-trust escape hatch: the script's command runs with the caller's privileges, exactly like the Bash tool
+		c := exec.CommandContext(ctx, "/bin/sh", "-c", cmd) //nolint:gosec
 		if root := workspace.DeclaredFrom(ctx); root != "" {
 			c.Dir = root
 		}
 		if extra := render.EnvFrom(ctx); len(extra) > 0 {
-			c.Env = append(os.Environ(), extra...)
+			c.Env = slices.Concat(os.Environ(), extra)
 		}
+		c.WaitDelay = probeWaitDelay
+		configureProbeCommand(c)
 		out, err := c.CombinedOutput()
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("sh: %w", ctx.Err())
+		}
 		if err != nil {
 			var exit *exec.ExitError
 			if errors.As(err, &exit) {
