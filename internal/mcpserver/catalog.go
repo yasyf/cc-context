@@ -148,22 +148,15 @@ func OpenCatalog(ctx context.Context) (*Catalog, func(context.Context) error, er
 	p := proxy.New()
 	p.StartIdleSweeper(ctx)
 
-	var eng *codeexec.Engine
-	if codeexec.Supported(ctx) {
-		inventories, err := codeexec.NewDiskInventoryStore(ctx)
-		if err != nil {
-			_ = p.Close(context.WithoutCancel(ctx))
-			return nil, nil, err
-		}
-		eng = codeexec.NewEngine(p, codeexec.NewMemoryStore(), codeexec.WithInventoryStore(inventories))
+	inventories, err := codeexec.NewDiskInventoryStore(ctx)
+	if err != nil {
+		_ = p.Close(context.WithoutCancel(ctx))
+		return nil, nil, err
 	}
+	eng := codeexec.NewEngine(p, codeexec.NewMemoryStore(), codeexec.WithInventoryStore(inventories))
 
 	cleanup := func(closeCtx context.Context) error {
-		var engErr error
-		if eng != nil {
-			engErr = eng.Close()
-		}
-		return errors.Join(engErr, p.Close(closeCtx))
+		return errors.Join(eng.Close(), p.Close(closeCtx))
 	}
 	return NewCatalog(p, eng), cleanup, nil
 }

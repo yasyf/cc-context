@@ -1470,3 +1470,23 @@ func TestToolsResultEmptyTextEmitsTextField(t *testing.T) {
 		t.Fatalf("content[0] = %v, want explicit empty text field", block)
 	}
 }
+
+func TestBuildCallEnvMapsHarnessAndSession(t *testing.T) {
+	got := buildCallEnv(map[string]string{"FOO": "bar"}, "cursor-ide", "sess-1")
+	want := []string{"FOO=bar", "CLAUDE_CODE_SESSION_ID=sess-1", "CCX_HARNESS=cursor"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("buildCallEnv(cursor-ide) = %v, want %v", got, want)
+	}
+
+	gotPi := buildCallEnv(nil, "pi", "sess-2")
+	wantPi := []string{"CLAUDE_CODE_SESSION_ID=sess-2", "CCX_HARNESS=none"}
+	if !slices.Equal(gotPi, wantPi) {
+		t.Fatalf("buildCallEnv(pi) = %v, want %v", gotPi, wantPi)
+	}
+
+	gotOverride := buildCallEnv(map[string]string{"CCX_HARNESS": "claude", "CLAUDE_CODE_SESSION_ID": "explicit"}, "pi", "sess-3")
+	wantOverride := []string{"CCX_HARNESS=claude", "CLAUDE_CODE_SESSION_ID=explicit"}
+	if !slices.Equal(gotOverride, wantOverride) {
+		t.Fatalf("buildCallEnv(override) = %v, want %v", gotOverride, wantOverride)
+	}
+}

@@ -213,3 +213,40 @@ func TestInventoryStoreHarnessFingerprint(t *testing.T) {
 		t.Error("Load under cursor = hit, want miss (harness switch must invalidate)")
 	}
 }
+
+func TestDiskInventoryStoreFollowsCallerPluginDataAndEnvScope(t *testing.T) {
+	t.Parallel()
+	daemonDir := t.TempDir()
+	callerADir := t.TempDir()
+	callerBDir := t.TempDir()
+
+	store, err := NewDiskInventoryStore(render.WithEnv(t.Context(), "CLAUDE_PLUGIN_DATA="+daemonDir))
+	if err != nil {
+		t.Fatalf("NewDiskInventoryStore: %v", err)
+	}
+	disk := store.(*diskInventoryStore)
+
+	ctxA := workspace.WithRoot(render.WithEnv(t.Context(), "CLAUDE_PLUGIN_DATA="+callerADir, "CLAUDE_CODE_SESSION_ID=sess-a"), "/repo/shared")
+	ctxB := workspace.WithRoot(render.WithEnv(t.Context(), "CLAUDE_PLUGIN_DATA="+callerBDir, "CLAUDE_CODE_SESSION_ID=sess-b"), "/repo/shared")
+	ctxA2 := workspace.WithRoot(render.WithEnv(t.Context(), "CLAUDE_PLUGIN_DATA="+callerADir, "CLAUDE_CODE_SESSION_ID=sess-a2"), "/repo/shared")
+
+	pathA := mustPath(ctxA, t, disk)
+	if !strings.HasPrefix(pathA, callerADir) {
+		t.Fatalf("caller A path = %q, want under %q (not daemon dir %q)", pathA, callerADir, daemonDir)
+	}
+	if pathA == mustPath(ctxA2, t, disk) {
+		t.Fatalf("distinct session ids share inventory path %q", pathA)
+	}
+	if err := store.Save(ctxA, sampleInventory(), time.Now()); err != nil {
+		t.Fatalf("Save ctxA: %v", err)
+	}
+	if _, _, ok := store.Load(ctxA); !ok {
+		t.Fatal("Load ctxA = miss, want hit")
+	}
+	if _, _, ok := store.Load(ctxB); ok {
+		t.Fatal("Load ctxB = hit, want miss")
+	}
+	if _, _, ok := store.Load(ctxA2); ok {
+		t.Fatal("Load ctxA2 = hit, want miss")
+	}
+}

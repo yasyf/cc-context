@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/yasyf/cc-context/internal/render"
+	"github.com/yasyf/cc-context/internal/workspace"
 )
 
 // fakeDiscovery serves a fixed inventory and counts probes, for TTL and gate
@@ -505,4 +506,73 @@ func TestEngineConcurrentProbeCollapse(t *testing.T) {
 			t.Errorf("caller %d notes = %q, want stale-fallback note", i, ns)
 		}
 	}
+}
+
+func TestEngineConcurrentSessionsKeepIsolatedSnapshots(t *testing.T) {
+	t.Parallel()
+
+	conn := newFakeConnector()
+	conn.servers["alpha"] = echoServer()
+	conn.servers["beta"] = echoServer()
+
+	discover := func(ctx context.Context) (Inventory, error) {
+		switch workspace.DeclaredFrom(ctx) {
+		case "/repo/alpha":
+			return Inventory{
+				Hash:    "hash-alpha",
+				Servers: []ServerSpec{{Name: "alpha", Command: "alpha-mcp", Prefix: "alpha"}},
+			}, nil
+		case "/repo/beta":
+			return Inventory{
+				Hash:    "hash-beta",
+				Servers: []ServerSpec{{Name: "beta", Command: "beta-mcp", Prefix: "beta"}},
+			}, nil
+		default:
+			return Inventory{}, errors.New("unexpected root")
+		}
+	}
+
+	e := NewEngine(&fakeCaller{}, NewMemoryStore(), WithDiscover(discover), WithConnect(conn.connect))
+	t.Cleanup(func() { _ = e.Close() })
+
+	ctxA := workspace.WithRoot(render.WithEnv(engineCtx(t, ""), "CLAUDE_CODE_SESSION_ID=sess-a"), "/repo/alpha")
+	ctxB := workspace.WithRoot(render.WithEnv(engineCtx(t, ""), "CLAUDE_CODE_SESSION_ID=sess-b"), "/repo/beta")
+
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for range 4 {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			for range 10 {
+				preamble, _, err := e.Tools(ctxA)
+				if err != nil {
+					t.Errorf("Tools(ctxA): %v", err)
+					return
+				}
+				if !strings.Contains(preamble, "alpha_echo") || strings.Contains(preamble, "beta_echo") {
+					t.Errorf("session A saw wrong preamble:\n%s", preamble)
+					return
+				}
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			for range 10 {
+				preamble, _, err := e.Tools(ctxB)
+				if err != nil {
+					t.Errorf("Tools(ctxB): %v", err)
+					return
+				}
+				if !strings.Contains(preamble, "beta_echo") || strings.Contains(preamble, "alpha_echo") {
+					t.Errorf("session B saw wrong preamble:\n%s", preamble)
+					return
+				}
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
 }

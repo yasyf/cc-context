@@ -291,15 +291,12 @@ func serve(ctx context.Context) (*mcp.ServerSession, error) {
 		defer stop()
 	}
 
-	var eng *codeexec.Engine
-	if codeexec.Supported(ctx) {
-		inventories, err := codeexec.NewDiskInventoryStore(ctx)
-		if err != nil {
-			return nil, err
-		}
-		eng = codeexec.NewEngine(p, codeexec.NewMemoryStore(), codeexec.WithInventoryStore(inventories))
-		defer func() { _ = eng.Close() }()
+	inventories, err := codeexec.NewDiskInventoryStore(ctx)
+	if err != nil {
+		return nil, err
 	}
+	eng := codeexec.NewEngine(p, codeexec.NewMemoryStore(), codeexec.WithInventoryStore(inventories))
+	defer func() { _ = eng.Close() }()
 
 	s := newServer(newRootTracker())
 	register(s, p, eng)
@@ -634,6 +631,7 @@ func execHandler(eng *codeexec.Engine) func(context.Context, *mcp.CallToolReques
 // block.
 func execToolsHandler(eng *codeexec.Engine) func(context.Context, *mcp.CallToolRequest, ExecToolsIn) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, req *mcp.CallToolRequest, _ ExecToolsIn) (*mcp.CallToolResult, any, error) {
+		ctx = pinCall(ctx)
 		if !codeexec.Supported(ctx) {
 			return nil, nil, fmt.Errorf("%s: %s", req.Params.Name, codeexec.UnsupportedReason)
 		}

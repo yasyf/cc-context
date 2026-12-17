@@ -281,3 +281,26 @@ func containsSub(notes []string, sub string) bool {
 	}
 	return false
 }
+
+func TestDiscoverClaudeRunsInCallerCWDAndEnv(t *testing.T) {
+	t.Parallel()
+	callerDir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("EvalSymlinks: %v", err)
+	}
+	script := "#!/bin/sh\nprintf 'probe: /bin/probe %s %s %s - ✔ Connected\\n' \"$(pwd -P)\" \"$CCX_CALLER_TAG\" \"$CLAUDE_CODE_SESSION_ID\"\n"
+	ctx := fakeClaudeCtx(filterCtx(t, "", ""), t, script)
+	ctx = render.WithEnv(ctx, "CCX_EXEC_MCP_TIMEOUT=", "CCX_CALLER_TAG=caller-env", "CLAUDE_CODE_SESSION_ID=sess-99")
+	ctx = workspace.WithRoot(ctx, callerDir)
+	inv, err := Discover(ctx)
+	if err != nil {
+		t.Fatalf("Discover: %v", err)
+	}
+	if len(inv.Servers) != 1 {
+		t.Fatalf("Servers = %+v, want 1 server", inv.Servers)
+	}
+	wantArgv := []string{callerDir, "caller-env", "sess-99"}
+	if !reflect.DeepEqual(inv.Servers[0].Argv, wantArgv) {
+		t.Fatalf("discovered argv = %v, want %v", inv.Servers[0].Argv, wantArgv)
+	}
+}

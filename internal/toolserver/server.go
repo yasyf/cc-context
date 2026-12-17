@@ -732,7 +732,7 @@ func (s *Server) handleToolsCall(connCtx context.Context, cc *clientConn, line [
 		}()
 
 		runCtx := workspace.WithRoot(callCtx, req.Context.CWD)
-		if env := buildCallEnv(req.Context.Env, req.Context.SessionID); len(env) > 0 {
+		if env := buildCallEnv(req.Context.Env, req.Context.Harness, req.Context.SessionID); len(env) > 0 {
 			runCtx = render.WithEnv(runCtx, env...)
 		}
 
@@ -804,24 +804,50 @@ func (s *Server) handleToolsCall(connCtx context.Context, cc *clientConn, line [
 	}()
 }
 
-func buildCallEnv(env map[string]string, sessionID string) []string {
-	keys := make([]string, 0, len(env)+1)
+func buildCallEnv(env map[string]string, callerHarness, sessionID string) []string {
+	keys := make([]string, 0, len(env))
 	for k := range env {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	out := make([]string, 0, len(keys)+1)
+	out := make([]string, 0, len(keys)+2)
 	hasSession := false
+	hasHarness := false
 	for _, k := range keys {
-		if k == "CLAUDE_CODE_SESSION_ID" {
+		switch k {
+		case "CLAUDE_CODE_SESSION_ID":
 			hasSession = true
+		case "CCX_HARNESS":
+			hasHarness = true
 		}
 		out = append(out, k+"="+env[k])
 	}
 	if !hasSession && sessionID != "" {
 		out = append(out, "CLAUDE_CODE_SESSION_ID="+sessionID)
 	}
+	if !hasHarness {
+		if mapped := mapCallHarness(callerHarness); mapped != "" {
+			out = append(out, "CCX_HARNESS="+mapped)
+		}
+	}
 	return out
+}
+
+func mapCallHarness(h string) string {
+	switch h {
+	case "claude-code":
+		return "claude"
+	case "codex":
+		return "codex"
+	case "cursor-ide", "cursor-cli":
+		return "cursor"
+	case "cursor-cloud":
+		return "cursor-cloud"
+	case "pi":
+		return "none"
+	default:
+		return ""
+	}
 }
 
 func mapContextError(ctx context.Context, err error) *mcpserver.CallOutcome {
