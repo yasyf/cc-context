@@ -15,7 +15,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -236,22 +235,23 @@ func (a *appSource) token(ctx context.Context, repo string, margin time.Duration
 	var tok appToken
 	var id int64
 	err := cache.WithLock(ctx, a.dir, "mint", func() error {
-		if err := a.outage(); err != nil {
+		if err := a.outage(a.outagePath()); err != nil {
 			return err
 		}
 		mintCtx, cancel := context.WithTimeout(ctx, a.mintTimeout)
 		defer cancel()
 		var err error
 		tok, id, err = a.mintLocked(mintCtx, repo, margin, stale)
+		path := a.outagePath()
 		var lookup *lookupError
 		if errors.As(err, &lookup) {
-			if ctx.Err() == nil {
-				a.storeLookupOutage(repo, lookup.err)
+			err = lookup.err
+			if !appWide(err) {
+				path = a.lookupOutagePath()
 			}
-			return lookup.err
 		}
 		if err != nil && !errors.Is(err, errNotInstalled) && !errors.Is(err, errAppDown) && ctx.Err() == nil {
-			a.storeOutage(err)
+			a.storeOutage(path, err)
 		}
 		return err
 	})
@@ -262,7 +262,7 @@ func (a *appSource) mintLocked(ctx context.Context, repo string, margin time.Dur
 	bearer := sync.OnceValues(func() (string, error) { return a.jwt(ctx) })
 	id, known := a.cachedInstallation(repo)
 	if !known {
-		if err := a.lookupOutage(repo); err != nil {
+		if err := a.outage(a.lookupOutagePath()); err != nil {
 			return appToken{}, 0, err
 		}
 		jwt, err := bearer()
@@ -302,68 +302,42 @@ func (a *appSource) unavailable(err error) {
 	})
 }
 
-func (d appOutage) active(now time.Time) error {
-	if !now.Before(d.Until) {
-		return nil
+func appWide(err error) bool {
+	var status *StatusError
+	if errors.As(err, &status) && (status.Status == http.StatusUnauthorized || status.Status == http.StatusForbidden) {
+		return true
 	}
-	return fmt.Errorf("%w, reading as the gh user until %s: %s", errAppDown, d.Until.Local().Format(time.Kitchen), d.Reason)
+	_, limited := RateLimited(err)
+	return limited
 }
 
 func (a *appSource) outagePath() string {
 	return filepath.Join(a.dir, "outage.json")
 }
 
-func (a *appSource) outage() error {
-	raw, err := os.ReadFile(a.outagePath())
+func (a *appSource) lookupOutagePath() string {
+	return filepath.Join(a.dir, "lookup-outage.json")
+}
+
+func (a *appSource) outage(path string) error {
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil
 	}
 	var down appOutage
-	if json.Unmarshal(raw, &down) != nil {
+	if json.Unmarshal(raw, &down) != nil || !a.now().Before(down.Until) {
 		return nil
 	}
-	return down.active(a.now())
+	return fmt.Errorf("%w, reading as the gh user until %s: %s", errAppDown, down.Until.Local().Format(time.Kitchen), down.Reason)
 }
 
-func (a *appSource) storeOutage(cause error) {
+func (a *appSource) storeOutage(path string, cause error) {
 	raw, err := json.Marshal(appOutage{Until: a.now().Add(appDownFor), Reason: cause.Error()})
 	if err == nil {
-		err = cache.Store(a.outagePath(), raw, 0o600)
+		err = cache.Store(path, raw, 0o600)
 	}
 	if err != nil {
-		slog.Warn("ghapi: record github app outage", "app", a.cfg.Name, "err", err)
-	}
-}
-
-func (a *appSource) lookupOutagesPath() string {
-	return filepath.Join(a.dir, "lookup-outages.json")
-}
-
-func (a *appSource) readLookupOutages() map[string]appOutage {
-	downs := map[string]appOutage{}
-	raw, err := os.ReadFile(a.lookupOutagesPath())
-	if err != nil {
-		return downs
-	}
-	_ = json.Unmarshal(raw, &downs)
-	return downs
-}
-
-func (a *appSource) lookupOutage(repo string) error {
-	return a.readLookupOutages()[repo].active(a.now())
-}
-
-func (a *appSource) storeLookupOutage(repo string, cause error) {
-	now := a.now()
-	downs := a.readLookupOutages()
-	maps.DeleteFunc(downs, func(_ string, d appOutage) bool { return !now.Before(d.Until) })
-	downs[repo] = appOutage{Until: now.Add(appDownFor), Reason: cause.Error()}
-	raw, err := json.Marshal(downs)
-	if err == nil {
-		err = cache.Store(a.lookupOutagesPath(), raw, 0o600)
-	}
-	if err != nil {
-		slog.Warn("ghapi: record github app lookup outage", "app", a.cfg.Name, "repo", repo, "err", err)
+		slog.Warn("ghapi: record github app outage", "app", a.cfg.Name, "path", path, "err", err)
 	}
 }
 
