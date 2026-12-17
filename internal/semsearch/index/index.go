@@ -129,17 +129,14 @@ func Load(ctx context.Context, emb Embedder, root string, content []ContentType,
 		for i := 0; base == nil && i < len(priors); i++ {
 			base = loadPersisted(priors[i], modelID, contentK, chunkerID, emb.Dims())
 		}
-		if base == nil && famDir != "" {
-			candidates := siblingIndexes(famDir, dir)
-			for _, k := range priorKeys {
-				candidates = append(candidates, siblingIndexes(filepath.Join(filepath.Dir(famDir), k), dir)...)
-			}
+		if base == nil {
+			candidates := seedCandidates(ctx, root, dir, famDir, modelID, chunkerID, content, emb.Dims())
 			seedDir, err := bestSeed(ctx, root, exts, candidates)
 			if err != nil {
 				return err
 			}
 			if seedDir != "" {
-				base, trustMtime = loadPersisted(seedDir, modelID, contentK, chunkerID, emb.Dims()), false
+				base, trustMtime = loadSeed(seedDir, modelID, contentK, chunkerID, emb.Dims()), false
 			}
 		}
 		defer func() {
@@ -163,8 +160,8 @@ func Load(ctx context.Context, emb Embedder, root string, content []ContentType,
 		if stored {
 			enterBackground(ctx)
 			var segments []string
-			if prev != nil {
-				segments = append(segments, prev.manifest.Segments...)
+			if base != nil {
+				segments = append(segments, base.manifest.Segments...)
 			}
 			if famDir != "" {
 				segments = append(segments, familySegments(siblingIndexes(famDir, dir))...)
@@ -419,6 +416,47 @@ func build(ctx context.Context, emb Embedder, root string, exts []string, chunke
 	return res, nil
 }
 
+func seedCandidates(ctx context.Context, root, dir, famDir, modelID, chunkerID string, content []ContentType, dims int) []string {
+	contentK := ContentKey(content)
+	schemas := readableSchemas()
+	repoDir := filepath.Dir(dir)
+	var famRoot string
+	if famDir != "" {
+		famRoot = filepath.Dir(famDir)
+	}
+	seen := map[string]bool{filepath.Clean(dir): true}
+	var candidates []string
+	add := func(d string) {
+		d = filepath.Clean(d)
+		if seen[d] {
+			return
+		}
+		seen[d] = true
+		candidates = append(candidates, d)
+	}
+	for _, ck := range supersetContentKeys(content) {
+		for _, schema := range schemas {
+			k := variantKey(schema, modelID, ck, chunkerID, dims)
+			if ck != contentK {
+				if d := filepath.Join(repoDir, k); hasManifest(d) {
+					add(d)
+				}
+				for _, moved := range movedIndexes(ctx, rootKey(root), k) {
+					if hasManifest(moved) {
+						add(moved)
+					}
+				}
+			}
+			if famRoot != "" {
+				for _, sib := range siblingIndexes(filepath.Join(famRoot, k), dir) {
+					add(sib)
+				}
+			}
+		}
+	}
+	return candidates
+}
+
 // bestSeed picks the candidate index whose manifest shares the most file hashes
 // with root's current tree, or "" when none shares any.
 func bestSeed(ctx context.Context, root string, exts []string, candidates []string) (string, error) {
@@ -437,7 +475,7 @@ func bestSeed(ctx context.Context, root string, exts []string, candidates []stri
 		}
 		shared := 0
 		for _, f := range man.Files {
-			if hashes[f.Path] == f.Hash {
+			if h, ok := hashes[f.Path]; ok && h == f.Hash {
 				shared++
 			}
 		}
