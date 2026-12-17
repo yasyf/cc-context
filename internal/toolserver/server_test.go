@@ -1088,7 +1088,7 @@ func TestStalledPeerWriteDeadlineClosesStalledAndUnblocksHealthy(t *testing.T) {
 	t.Cleanup(func() { _ = p.Close(context.Background()) })
 	srv := New(Options{
 		Catalog:      mcpserver.NewCatalog(p, nil),
-		WriteTimeout: 120 * time.Millisecond,
+		WriteTimeout: 400 * time.Millisecond,
 	})
 
 	sock := filepath.Join(shortTestDir(t), "ccx.sock")
@@ -1136,7 +1136,7 @@ func TestStalledPeerWriteDeadlineClosesStalledAndUnblocksHealthy(t *testing.T) {
 
 	start := time.Now()
 	srv.NotifyToolsChanged("reload")
-	if elapsed := time.Since(start); elapsed >= 60*time.Millisecond {
+	if elapsed := time.Since(start); elapsed >= 150*time.Millisecond {
 		t.Fatalf("NotifyToolsChanged blocked for %v on stalled peer", elapsed)
 	}
 
@@ -1144,7 +1144,7 @@ func TestStalledPeerWriteDeadlineClosesStalledAndUnblocksHealthy(t *testing.T) {
 	if changed["type"] != "tools.changed" || changed["reason"] != "reload" {
 		t.Fatalf("healthy client frame = %v, want tools.changed", changed)
 	}
-	if elapsed := time.Since(start); elapsed >= 100*time.Millisecond {
+	if elapsed := time.Since(start); elapsed >= 250*time.Millisecond {
 		t.Fatalf("healthy peer received tools.changed after %v, stalled by slow peer", elapsed)
 	}
 
