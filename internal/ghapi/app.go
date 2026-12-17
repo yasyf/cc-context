@@ -320,7 +320,7 @@ func (a *appSource) lookupOutagePath() string {
 }
 
 func (a *appSource) outage(path string) error {
-	raw, err := os.ReadFile(path)
+	raw, err := os.ReadFile(path) //nolint:gosec // an outage file under the app's own cache dir
 	if err != nil {
 		return nil
 	}
