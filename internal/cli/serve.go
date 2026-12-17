@@ -53,5 +53,31 @@ func newServeCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&socketPath, "socket", "", "Unix domain socket path (default: <tools-dir>/ccx.sock)")
 	cmd.Flags().StringVar(&toolsDir, "tools-dir", "", "agent-core tools discovery directory (default: $AGENT_CORE_TOOLS_DIR or ~/.local/state/agent-core/tools)")
+	cmd.AddCommand(
+		&cobra.Command{
+			Use:   "install",
+			Short: "Install or reconcile the ccx serve launchd agent",
+			Args:  cobra.NoArgs,
+			RunE: func(cmd *cobra.Command, _ []string) error {
+				if err := installServeService(cmd.Context()); err != nil {
+					return err
+				}
+				_, err := fmt.Fprintln(cmd.OutOrStdout(), "installed: ccx serve launchd agent")
+				return err
+			},
+		},
+		&cobra.Command{
+			Use:   "uninstall",
+			Short: "Uninstall the ccx serve launchd agent",
+			Args:  cobra.NoArgs,
+			RunE: func(cmd *cobra.Command, _ []string) error {
+				if err := uninstallServeService(cmd.Context()); err != nil {
+					return err
+				}
+				_, err := fmt.Fprintln(cmd.OutOrStdout(), "uninstalled: ccx serve launchd agent")
+				return err
+			},
+		},
+	)
 	return cmd
 }
