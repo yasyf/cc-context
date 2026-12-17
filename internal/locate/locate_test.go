@@ -287,6 +287,30 @@ func TestLocate(t *testing.T) {
 	}
 }
 
+func TestResolveWorkspaceExactOriginSkipsScan(t *testing.T) {
+	t.Parallel()
+	ws := t.TempDir()
+	for _, d := range []string{"aaa", "widget", "zzz"} {
+		mustMkdir(t, filepath.Join(ws, d))
+	}
+	writeGitOrigin(t, filepath.Join(ws, "widget"), "https://github.com/acme/widget.git")
+
+	var probed []string
+	got, err := resolveWorkspace(ws, "widget", func(dir string) repoOrigin {
+		probed = append(probed, filepath.Base(dir))
+		return readOrigin(dir)
+	})
+	if err != nil {
+		t.Fatalf("resolveWorkspace() error = %v", err)
+	}
+	if want := []Result{{Kind: KindRepo, Path: filepath.Join(ws, "widget")}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("resolveWorkspace() = %#v, want %#v", got, want)
+	}
+	if !reflect.DeepEqual(probed, []string{"widget"}) {
+		t.Errorf("probed = %v, want [widget]", probed)
+	}
+}
+
 func TestLocateMissingWorkspaceIsNoError(t *testing.T) {
 	t.Parallel()
 	ctx := render.WithEnv(t.Context(), "PATH="+t.TempDir())

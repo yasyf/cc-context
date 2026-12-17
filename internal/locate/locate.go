@@ -75,7 +75,7 @@ type Result struct {
 // python3 — contribute no results and are not errors; only an unexpected
 // filesystem failure reading the workspace is returned.
 func Locate(ctx context.Context, name, workspace string) ([]Result, error) {
-	repos, err := resolveWorkspace(workspace, name)
+	repos, err := resolveWorkspace(workspace, name, readOrigin)
 	if err != nil {
 		return nil, err
 	}
@@ -92,7 +92,7 @@ func Locate(ctx context.Context, name, workspace string) ([]Result, error) {
 // exact/normalized directory match (only when no owner was supplied), then up to
 // substringCap non-archived substring matches. Probe errors on git checkouts are
 // skipped rather than treated as verified.
-func resolveWorkspace(workspace, name string) ([]Result, error) {
+func resolveWorkspace(workspace, name string, probe func(string) repoOrigin) ([]Result, error) {
 	entries, err := os.ReadDir(workspace)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -106,20 +106,33 @@ func resolveWorkspace(workspace, name string) ([]Result, error) {
 	wantArchive := isArchiveName(needle)
 
 	var (
-		exactOriginDir     string
-		exactOriginNormDir string
-		exactOriginOther   []Result
-		exactDir           string
-		exactNormDir       string
-		subMatches         []Result
+		exactOriginOther []Result
+		exactDir         string
+		exactNormDir     string
+		subMatches       []Result
 	)
 
 	for _, e := range entries {
-		if !e.IsDir() {
+		if !e.IsDir() || e.Name() != reqRepo {
 			continue
 		}
 		path := filepath.Join(workspace, e.Name())
-		orig := readOrigin(path)
+		orig := probe(path)
+		if orig.kind == originRepo && (reqOwner == "" || strings.EqualFold(orig.owner, reqOwner)) && normalize(orig.repo) == needle {
+			return []Result{{Kind: KindRepo, Path: path}}, nil
+		}
+		if orig.kind == originNone && reqOwner == "" {
+			exactDir = path
+		}
+		break
+	}
+
+	for _, e := range entries {
+		if !e.IsDir() || e.Name() == reqRepo {
+			continue
+		}
+		path := filepath.Join(workspace, e.Name())
+		orig := probe(path)
 		if orig.kind == originError {
 			continue
 		}
@@ -130,12 +143,10 @@ func resolveWorkspace(workspace, name string) ([]Result, error) {
 			}
 			origNorm := normalize(orig.repo)
 			if origNorm == needle {
-				switch {
-				case e.Name() == reqRepo && exactOriginDir == "":
-					exactOriginDir = path
-				case dirNorm == needle && exactOriginNormDir == "":
-					exactOriginNormDir = path
-				case len(exactOriginOther) < substringCap:
+				if dirNorm == needle {
+					return []Result{{Kind: KindRepo, Path: path}}, nil
+				}
+				if len(exactOriginOther) < substringCap {
 					exactOriginOther = append(exactOriginOther, Result{Kind: KindRepo, Path: path})
 				}
 				continue
@@ -152,8 +163,6 @@ func resolveWorkspace(workspace, name string) ([]Result, error) {
 			continue
 		}
 		switch {
-		case e.Name() == reqRepo && exactDir == "":
-			exactDir = path
 		case dirNorm == needle && exactNormDir == "":
 			exactNormDir = path
 		case strings.Contains(dirNorm, needle) && (wantArchive || !isArchiveName(dirNorm)) && len(subMatches) < substringCap:
@@ -162,10 +171,6 @@ func resolveWorkspace(workspace, name string) ([]Result, error) {
 	}
 
 	switch {
-	case exactOriginDir != "":
-		return []Result{{Kind: KindRepo, Path: exactOriginDir}}, nil
-	case exactOriginNormDir != "":
-		return []Result{{Kind: KindRepo, Path: exactOriginNormDir}}, nil
 	case len(exactOriginOther) > 0:
 		return exactOriginOther, nil
 	case exactDir != "":
@@ -214,56 +219,26 @@ func readOrigin(dir string) repoOrigin {
 		}
 		return repoOrigin{kind: originError}
 	}
-	gitDir := gitdir.Dir(dir)
 	commonDir := gitdir.CommonDir(dir)
-	if gitDir == "" || commonDir == "" {
+	if commonDir == "" {
 		return repoOrigin{kind: originError}
 	}
-	if filepath.Clean(gitDir) != filepath.Clean(commonDir) {
-		url, found, err := readConfigOriginURL(filepath.Join(gitDir, "config.worktree"))
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return repoOrigin{kind: originError}
-		}
-		if found {
-			return parseOriginURL(url)
-		}
-	}
-	url, found, err := readConfigOriginURL(filepath.Join(commonDir, "config"))
+	data, err := os.ReadFile(filepath.Join(commonDir, "config")) //nolint:gosec // path is a workspace checkout's git config
 	if err != nil {
 		return repoOrigin{kind: originError}
-	}
-	if !found {
-		return repoOrigin{kind: originNone}
-	}
-	return parseOriginURL(url)
-}
-
-func readConfigOriginURL(path string) (string, bool, error) {
-	data, err := os.ReadFile(path) //nolint:gosec // path is a workspace checkout's git config
-	if err != nil {
-		return "", false, err
 	}
 	cfg := gitconfig.New()
 	if err := gitconfig.NewDecoder(bytes.NewReader(data)).Decode(cfg); err != nil {
-		return "", false, err
+		return repoOrigin{kind: originError}
 	}
-	if !cfg.HasSection("remote") {
-		return "", false, nil
+	if !cfg.HasSection("remote") || !cfg.Section("remote").HasSubsection("origin") {
+		return repoOrigin{kind: originNone}
 	}
-	sec := cfg.Section("remote")
-	if !sec.HasSubsection("origin") {
-		return "", false, nil
+	urls := cfg.Section("remote").Subsection("origin").OptionAll("url")
+	if len(urls) == 0 {
+		return repoOrigin{kind: originNone}
 	}
-	if urls := sec.Subsection("origin").OptionAll("url"); len(urls) > 0 {
-		if url := strings.TrimSpace(urls[0]); url != "" {
-			return url, true, nil
-		}
-	}
-	return "", false, nil
-}
-
-func parseOriginURL(raw string) repoOrigin {
-	owner, repo, ok := ghremote.Repo(raw)
+	owner, repo, ok := ghremote.Repo(strings.TrimSpace(urls[0]))
 	if !ok {
 		return repoOrigin{kind: originNone}
 	}
