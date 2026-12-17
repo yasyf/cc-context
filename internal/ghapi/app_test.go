@@ -12,6 +12,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -789,5 +790,66 @@ func TestAPinnedInstallationTokenSpendsItsInstallationsPool(t *testing.T) {
 		if len(states) != 2 || states[pool] == nil {
 			t.Errorf("GH_TOKEN=%s read the pools %v, want its own %s", token, slices.Collect(maps.Keys(states)), pool)
 		}
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestALookupTimeoutDoesNotBlockAMintForAKnownInstallation(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 17, 15, 0, 0, 0, time.UTC)
+	var bLookups, aMints atomic.Int32
+	jsonResp := func(body string) *http.Response {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}
+	}
+	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/o/b/installation":
+			bLookups.Add(1)
+			return nil, context.DeadlineExceeded
+		case r.Method == http.MethodGet && r.URL.Path == "/app/installations/7":
+			return jsonResp(`{"permissions":{"contents":"write","checks":"read","workflows":"write"}}`), nil
+		case r.Method == http.MethodPost && r.URL.Path == "/app/installations/7/access_tokens":
+			aMints.Add(1)
+			return jsonResp(fmt.Sprintf(`{"token":"app-a","expires_at":%q,"permissions":{"contents":"read","checks":"read"}}`, now.Add(time.Hour).Format(time.RFC3339))), nil
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			return nil, errors.New("unexpected request")
+		}
+	})
+
+	dir := t.TempDir()
+	newSrc := func() *appSource {
+		src := testAppSource("https://github.invalid", dir)
+		src.http = &http.Client{Transport: transport}
+		src.now = func() time.Time { return now }
+		return src
+	}
+	if err := newSrc().storeInstallation("o/a", 7); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.Background()
+	if _, _, err := newSrc().token(ctx, "o/b", AppRefreshMargin, ""); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("first lookup for o/b err = %v, want DeadlineExceeded", err)
+	}
+	if _, _, err := newSrc().token(ctx, "o/b", AppRefreshMargin, ""); !errors.Is(err, errAppDown) {
+		t.Fatalf("second lookup for o/b err = %v, want errAppDown", err)
+	}
+	if n := bLookups.Load(); n != 1 {
+		t.Errorf("o/b lookups = %d, want 1", n)
+	}
+	tok, id, err := newSrc().token(ctx, "o/a", AppRefreshMargin, "")
+	if err != nil || tok.Token != "app-a" || id != 7 {
+		t.Fatalf("mint for known o/a = %q, %d, %v, want app-a on installation 7", tok.Token, id, err)
+	}
+	if n := aMints.Load(); n != 1 {
+		t.Errorf("o/a mints = %d, want 1", n)
 	}
 }

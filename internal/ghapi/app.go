@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -59,6 +60,12 @@ var (
 	errNotInstalled = errors.New("github app is not installed on the repository")
 	errAppDown      = errors.New("github app failed recently")
 )
+
+type lookupError struct{ err error }
+
+func (e *lookupError) Error() string { return e.err.Error() }
+
+func (e *lookupError) Unwrap() error { return e.err }
 
 type appConfig struct {
 	Name              string   `toml:"name"`
@@ -236,7 +243,14 @@ func (a *appSource) token(ctx context.Context, repo string, margin time.Duration
 		defer cancel()
 		var err error
 		tok, id, err = a.mintLocked(mintCtx, repo, margin, stale)
-		if err != nil && !errors.Is(err, errNotInstalled) && ctx.Err() == nil {
+		var lookup *lookupError
+		if errors.As(err, &lookup) {
+			if ctx.Err() == nil {
+				a.storeLookupOutage(repo, lookup.err)
+			}
+			return lookup.err
+		}
+		if err != nil && !errors.Is(err, errNotInstalled) && !errors.Is(err, errAppDown) && ctx.Err() == nil {
 			a.storeOutage(err)
 		}
 		return err
@@ -248,12 +262,15 @@ func (a *appSource) mintLocked(ctx context.Context, repo string, margin time.Dur
 	bearer := sync.OnceValues(func() (string, error) { return a.jwt(ctx) })
 	id, known := a.cachedInstallation(repo)
 	if !known {
+		if err := a.lookupOutage(repo); err != nil {
+			return appToken{}, 0, err
+		}
 		jwt, err := bearer()
 		if err != nil {
 			return appToken{}, 0, err
 		}
 		if id, err = a.lookupInstallation(ctx, jwt, repo); err != nil {
-			return appToken{}, 0, err
+			return appToken{}, 0, &lookupError{err}
 		}
 		if err := a.storeInstallation(repo, id); err != nil {
 			return appToken{}, 0, err
@@ -285,6 +302,13 @@ func (a *appSource) unavailable(err error) {
 	})
 }
 
+func (d appOutage) active(now time.Time) error {
+	if !now.Before(d.Until) {
+		return nil
+	}
+	return fmt.Errorf("%w, reading as the gh user until %s: %s", errAppDown, d.Until.Local().Format(time.Kitchen), d.Reason)
+}
+
 func (a *appSource) outagePath() string {
 	return filepath.Join(a.dir, "outage.json")
 }
@@ -295,10 +319,10 @@ func (a *appSource) outage() error {
 		return nil
 	}
 	var down appOutage
-	if json.Unmarshal(raw, &down) != nil || !a.now().Before(down.Until) {
+	if json.Unmarshal(raw, &down) != nil {
 		return nil
 	}
-	return fmt.Errorf("%w, reading as the gh user until %s: %s", errAppDown, down.Until.Local().Format(time.Kitchen), down.Reason)
+	return down.active(a.now())
 }
 
 func (a *appSource) storeOutage(cause error) {
@@ -308,6 +332,38 @@ func (a *appSource) storeOutage(cause error) {
 	}
 	if err != nil {
 		slog.Warn("ghapi: record github app outage", "app", a.cfg.Name, "err", err)
+	}
+}
+
+func (a *appSource) lookupOutagesPath() string {
+	return filepath.Join(a.dir, "lookup-outages.json")
+}
+
+func (a *appSource) readLookupOutages() map[string]appOutage {
+	downs := map[string]appOutage{}
+	raw, err := os.ReadFile(a.lookupOutagesPath())
+	if err != nil {
+		return downs
+	}
+	_ = json.Unmarshal(raw, &downs)
+	return downs
+}
+
+func (a *appSource) lookupOutage(repo string) error {
+	return a.readLookupOutages()[repo].active(a.now())
+}
+
+func (a *appSource) storeLookupOutage(repo string, cause error) {
+	now := a.now()
+	downs := a.readLookupOutages()
+	maps.DeleteFunc(downs, func(_ string, d appOutage) bool { return !now.Before(d.Until) })
+	downs[repo] = appOutage{Until: now.Add(appDownFor), Reason: cause.Error()}
+	raw, err := json.Marshal(downs)
+	if err == nil {
+		err = cache.Store(a.lookupOutagesPath(), raw, 0o600)
+	}
+	if err != nil {
+		slog.Warn("ghapi: record github app lookup outage", "app", a.cfg.Name, "repo", repo, "err", err)
 	}
 }
 
