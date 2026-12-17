@@ -30,6 +30,21 @@ type ContentBlock struct {
 	MimeType string `json:"mime_type,omitempty"`
 }
 
+// MarshalJSON encodes b, always emitting the text field for text blocks.
+func (b ContentBlock) MarshalJSON() ([]byte, error) {
+	if b.Type == "text" {
+		return json.Marshal(struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}{
+			Type: b.Type,
+			Text: b.Text,
+		})
+	}
+	type alias ContentBlock
+	return json.Marshal(alias(b))
+}
+
 // ToolError classifies a tool-level failure in Agent Core Protocol v1 format.
 type ToolError struct {
 	Code      string         `json:"code"`

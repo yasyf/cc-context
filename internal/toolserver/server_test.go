@@ -1430,3 +1430,43 @@ func TestProgressSerializedBeforeToolsResult(t *testing.T) {
 		}
 	}
 }
+
+func TestToolsResultEmptyTextEmitsTextField(t *testing.T) {
+	srv, _ := newTestServer(t)
+	tc, cleanup := dialTestServer(t, srv)
+	defer cleanup()
+
+	tc.sendJSON(map[string]any{
+		"v":    1,
+		"type": "tools.call",
+		"id":   "empty-text-1",
+		"name": "BashFormat",
+		"arguments": map[string]any{
+			"command": []string{"/bin/sh", "-c", "true"},
+		},
+		"context": map[string]any{
+			"harness":    "pi",
+			"session_id": "sess-empty",
+			"cwd":        t.TempDir(),
+		},
+	})
+	frame := tc.readFrame()
+	if frame["type"] != "tools.result" || frame["id"] != "empty-text-1" || frame["is_error"] != false {
+		t.Fatalf("unexpected frame = %v", frame)
+	}
+	content, ok := frame["content"].([]any)
+	if !ok || len(content) != 1 {
+		t.Fatalf("content = %v, want 1 block", frame["content"])
+	}
+	block, ok := content[0].(map[string]any)
+	if !ok {
+		t.Fatalf("content[0] = %T, want object", content[0])
+	}
+	if block["type"] != "text" {
+		t.Fatalf("content[0].type = %v, want text", block["type"])
+	}
+	textVal, hasText := block["text"]
+	if !hasText || textVal != "" {
+		t.Fatalf("content[0] = %v, want explicit empty text field", block)
+	}
+}
