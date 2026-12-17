@@ -746,12 +746,15 @@ func TestListenPermissionsStaleSocketAndPointerFile(t *testing.T) {
 		t.Fatalf("socket still exists after Close: %v", err)
 	}
 
-	if err := os.WriteFile(sockPath, nil, 0o600); err != nil {
-		t.Fatalf("seed stale file: %v", err)
+	staleLn, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatalf("seed stale socket: %v", err)
 	}
+	staleLn.(*net.UnixListener).SetUnlinkOnClose(false)
+	_ = staleLn.Close()
 	ln2, err := Listen(ListenOptions{Name: "ccx", Version: "1.0.0", ToolsDir: toolsDir})
 	if err != nil {
-		t.Fatalf("Listen over stale file: %v", err)
+		t.Fatalf("Listen over stale socket: %v", err)
 	}
 	_ = ln2.Close()
 
@@ -828,4 +831,80 @@ func TestProtocolGoldenRequests(t *testing.T) {
 	if firstBlock["type"] != "text" || !strings.Contains(firstBlock["text"].(string), "func Greet()") {
 		t.Fatalf("golden tools.result text = %v", firstBlock)
 	}
+}
+
+func TestListenRefusesNonSocketAndOnlyUnlinksStaleSocket(t *testing.T) {
+	dir := shortTestDir(t)
+
+	regPath := filepath.Join(dir, "regular.sock")
+	if err := os.WriteFile(regPath, []byte("do-not-delete"), 0o600); err != nil {
+		t.Fatalf("write regular file: %v", err)
+	}
+	if _, err := Listen(ListenOptions{SocketPath: regPath}); err == nil {
+		t.Fatal("Listen succeeded on a regular file, want error")
+	}
+	content, err := os.ReadFile(regPath)
+	if err != nil || string(content) != "do-not-delete" {
+		t.Fatalf("regular file was modified or removed: content=%q err=%v", content, err)
+	}
+
+	targetPath := filepath.Join(dir, "target.txt")
+	if err := os.WriteFile(targetPath, []byte("keep"), 0o600); err != nil {
+		t.Fatalf("write target: %v", err)
+	}
+	linkPath := filepath.Join(dir, "link.sock")
+	if err := os.Symlink(targetPath, linkPath); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	if _, err := Listen(ListenOptions{SocketPath: linkPath}); err == nil {
+		t.Fatal("Listen succeeded on a symlink, want error")
+	}
+	if info, err := os.Lstat(linkPath); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("symlink was removed or altered: info=%v err=%v", info, err)
+	}
+
+	dirPath := filepath.Join(dir, "subdir.sock")
+	if err := os.Mkdir(dirPath, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if _, err := Listen(ListenOptions{SocketPath: dirPath}); err == nil {
+		t.Fatal("Listen succeeded on a directory, want error")
+	}
+	if info, err := os.Lstat(dirPath); err != nil || !info.IsDir() {
+		t.Fatalf("directory was removed: info=%v err=%v", info, err)
+	}
+
+	if os.Geteuid() != 0 {
+		noPermPath := filepath.Join(dir, "noperm.sock")
+		noPermLn, err := net.Listen("unix", noPermPath)
+		if err != nil {
+			t.Fatalf("create noperm socket: %v", err)
+		}
+		noPermLn.(*net.UnixListener).SetUnlinkOnClose(false)
+		_ = noPermLn.Close()
+		if err := os.Chmod(noPermPath, 0o000); err != nil {
+			t.Fatalf("chmod noperm: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(noPermPath, 0o600) })
+		if _, err := Listen(ListenOptions{SocketPath: noPermPath}); err == nil {
+			t.Fatal("Listen succeeded on EACCES socket, want error")
+		}
+		if _, err := os.Lstat(noPermPath); err != nil {
+			t.Fatalf("EACCES socket was unlinked: %v", err)
+		}
+	}
+
+	stalePath := filepath.Join(dir, "stale.sock")
+	staleLn, err := net.Listen("unix", stalePath)
+	if err != nil {
+		t.Fatalf("create stale socket: %v", err)
+	}
+	staleLn.(*net.UnixListener).SetUnlinkOnClose(false)
+	_ = staleLn.Close()
+
+	recovered, err := Listen(ListenOptions{SocketPath: stalePath})
+	if err != nil {
+		t.Fatalf("Listen did not recover confirmed stale socket: %v", err)
+	}
+	_ = recovered.Close()
 }
