@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -76,14 +77,24 @@ func Announce(ctx context.Context, format string, args ...any) {
 	_, _ = fmt.Fprintf(w, "ccx: "+format+"\n", args...)
 }
 
-// Slow announces what once it has waited slowAfter, naming the elapsed time,
-// unless the returned stop runs first.
 func Slow(ctx context.Context, what string) (stop func()) {
 	start := time.Now()
+	var mu sync.Mutex
+	stopped := false
 	t := time.AfterFunc(slowAfter, func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if stopped {
+			return
+		}
 		Announce(ctx, "still waiting on %s after %s", what, time.Since(start).Round(time.Second))
 	})
-	return func() { t.Stop() }
+	return func() {
+		t.Stop()
+		mu.Lock()
+		stopped = true
+		mu.Unlock()
+	}
 }
 
 func describeChild(bin string, argv []string) string {

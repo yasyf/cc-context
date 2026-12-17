@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -755,3 +756,76 @@ func TestGHChildNamesOriginsRepository(t *testing.T) {
 		})
 	}
 }
+
+type blockingSlowWriter struct {
+	entered chan struct{}
+	release chan struct{}
+	writes  atomic.Int32
+}
+
+func (w *blockingSlowWriter) Write(p []byte) (int, error) {
+	if w.writes.Add(1) == 1 {
+		close(w.entered)
+		<-w.release
+	}
+	return len(p), nil
+}
+
+func TestSlowStopWaitsForInFlightAnnounce(t *testing.T) {
+	restore := slowAfter
+	slowAfter = 5 * time.Millisecond
+	t.Cleanup(func() { slowAfter = restore })
+
+	w := &blockingSlowWriter{
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	ctx := WithSlowWriter(t.Context(), w)
+	stop := Slow(ctx, "slow-op")
+
+	select {
+	case <-w.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Slow callback never fired")
+	}
+
+	stopDone := make(chan struct{})
+	go func() {
+		stop()
+		close(stopDone)
+	}()
+
+	select {
+	case <-stopDone:
+		t.Fatal("stop returned while Announce was still in flight")
+	case <-time.After(30 * time.Millisecond):
+	}
+
+	close(w.release)
+
+	select {
+	case <-stopDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("stop did not return after Announce finished")
+	}
+
+	if got := w.writes.Load(); got != 1 {
+		t.Fatalf("writes = %d, want 1", got)
+	}
+
+	var late atomic.Int32
+	slowAfter = 10 * time.Millisecond
+	stopEarly := Slow(WithSlowWriter(t.Context(), writerFunc(func(p []byte) (int, error) {
+		late.Add(1)
+		return len(p), nil
+	})), "early-op")
+	stopEarly()
+	time.Sleep(30 * time.Millisecond)
+	if got := late.Load(); got != 0 {
+		t.Fatalf("writes after early stop = %d, want 0", got)
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }

@@ -11,10 +11,10 @@ import (
 	"maps"
 	"net"
 	"os"
+	"os/exec"
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/yasyf/cc-context/internal/mcpserver"
@@ -23,43 +23,53 @@ import (
 	"github.com/yasyf/cc-context/internal/workspace"
 )
 
-// Options configures a protocol v1 tool daemon Server.
+const (
+	defaultWriteTimeout         = 5 * time.Second
+	defaultUpgradeCheckInterval = 5 * time.Second
+)
+
 type Options struct {
-	Name             string
-	Version          string
-	Namespace        ToolNamespace
-	DefaultExposure  string
-	Catalog          *mcpserver.Catalog
-	MaxFrameBytes    int
-	DefaultTimeoutMS int
-	Successor        func() string
+	Name                 string
+	Version              string
+	Namespace            ToolNamespace
+	DefaultExposure      string
+	Catalog              *mcpserver.Catalog
+	MaxFrameBytes        int
+	DefaultTimeoutMS     int
+	WriteTimeout         time.Duration
+	UpgradeCheckInterval time.Duration
+	Successor            func() string
 }
 
-// Server handles Agent Core Protocol v1 connections over a listener.
 type Server struct {
-	name             string
-	version          string
-	namespace        ToolNamespace
-	defaultExposure  string
-	maxFrameBytes    int
-	defaultTimeoutMS int
-	startedAt        time.Time
-	successor        func() string
+	name                 string
+	version              string
+	namespace            ToolNamespace
+	defaultExposure      string
+	maxFrameBytes        int
+	defaultTimeoutMS     int
+	writeTimeout         time.Duration
+	upgradeCheckInterval time.Duration
+	startedAt            time.Time
+	successor            func() string
 
-	catalogMu     sync.RWMutex
-	catalog       *mcpserver.Catalog
-	lastSuccessor string
+	catalogMu sync.RWMutex
+	catalog   *mcpserver.Catalog
 
-	connsMu sync.Mutex
-	conns   map[*clientConn]struct{}
+	connsMu  sync.Mutex
+	conns    map[*clientConn]struct{}
+	listener net.Listener
+	draining bool
 }
 
 type clientConn struct {
-	netConn net.Conn
-	writeMu sync.Mutex
+	netConn  net.Conn
+	writeMu  sync.Mutex
+	notifyCh chan toolsChanged
 
 	inflightMu sync.Mutex
 	inflight   map[string]context.CancelCauseFunc
+	draining   bool
 	closed     bool
 }
 
@@ -99,7 +109,24 @@ func (w *slowProgressWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// New constructs a Server with defaults suitable for ccx's tool daemon.
+func binarySuccessor(self, arg0 string) (func() string, error) {
+	started, err := os.Stat(self)
+	if err != nil {
+		return nil, err
+	}
+	return func() string {
+		installed, err := exec.LookPath(arg0)
+		if err != nil {
+			return ""
+		}
+		now, err := os.Stat(installed) //nolint:gosec
+		if err != nil || os.SameFile(started, now) {
+			return ""
+		}
+		return installed
+	}, nil
+}
+
 func New(opts Options) *Server {
 	name := opts.Name
 	if name == "" {
@@ -128,17 +155,27 @@ func New(opts Options) *Server {
 	if timeoutMS < 1 {
 		timeoutMS = DefaultTimeoutMS
 	}
+	writeTimeout := opts.WriteTimeout
+	if writeTimeout <= 0 {
+		writeTimeout = defaultWriteTimeout
+	}
+	upgradeInterval := opts.UpgradeCheckInterval
+	if upgradeInterval <= 0 {
+		upgradeInterval = defaultUpgradeCheckInterval
+	}
 	return &Server{
-		name:             name,
-		version:          ver,
-		namespace:        ns,
-		defaultExposure:  exposure,
-		maxFrameBytes:    maxFrame,
-		defaultTimeoutMS: timeoutMS,
-		startedAt:        time.Now(),
-		successor:        opts.Successor,
-		catalog:          opts.Catalog,
-		conns:            map[*clientConn]struct{}{},
+		name:                 name,
+		version:              ver,
+		namespace:            ns,
+		defaultExposure:      exposure,
+		maxFrameBytes:        maxFrame,
+		defaultTimeoutMS:     timeoutMS,
+		writeTimeout:         writeTimeout,
+		upgradeCheckInterval: upgradeInterval,
+		startedAt:            time.Now(),
+		successor:            opts.Successor,
+		catalog:              opts.Catalog,
+		conns:                map[*clientConn]struct{}{},
 	}
 }
 
@@ -148,7 +185,6 @@ func (s *Server) currentCatalog() *mcpserver.Catalog {
 	return s.catalog
 }
 
-// SetCatalog swaps the active tool catalog and notifies all connected clients.
 func (s *Server) SetCatalog(catalog *mcpserver.Catalog, reason string) {
 	s.catalogMu.Lock()
 	s.catalog = catalog
@@ -156,7 +192,15 @@ func (s *Server) SetCatalog(catalog *mcpserver.Catalog, reason string) {
 	s.NotifyToolsChanged(reason)
 }
 
-// NotifyToolsChanged broadcasts a tools.changed notification to all connected clients.
+func (s *Server) writePeer(cc *clientConn, v any, maxBytes int) error {
+	err := writeFrame(cc.netConn, &cc.writeMu, v, maxBytes, s.writeTimeout)
+	if err != nil && !errors.Is(err, errFrameTooLarge) {
+		s.removeConn(cc)
+		_ = cc.netConn.Close()
+	}
+	return err
+}
+
 func (s *Server) NotifyToolsChanged(reason string) {
 	msg := toolsChanged{
 		V:      ProtocolVersion,
@@ -170,31 +214,72 @@ func (s *Server) NotifyToolsChanged(reason string) {
 	}
 	s.connsMu.Unlock()
 	for _, cc := range targets {
-		_ = writeFrame(cc.netConn, &cc.writeMu, msg, DefaultControlFrameBytes)
+		select {
+		case cc.notifyCh <- msg:
+		default:
+			s.removeConn(cc)
+			_ = cc.netConn.Close()
+		}
 	}
 }
 
-func (s *Server) checkSuccessorUpgrade() {
-	if s.successor == nil {
+func (s *Server) isDraining() bool {
+	s.connsMu.Lock()
+	draining := s.draining
+	s.connsMu.Unlock()
+	return draining
+}
+
+func (s *Server) beginDrain(exclude *clientConn) {
+	s.connsMu.Lock()
+	if s.draining {
+		s.connsMu.Unlock()
 		return
 	}
-	installed := s.successor()
-	if installed == "" {
-		return
+	s.draining = true
+	ln := s.listener
+	targets := make([]*clientConn, 0, len(s.conns))
+	for cc := range s.conns {
+		targets = append(targets, cc)
 	}
-	s.catalogMu.Lock()
-	changed := installed != s.lastSuccessor
-	if changed {
-		s.lastSuccessor = installed
+	s.connsMu.Unlock()
+
+	if ln != nil {
+		_ = ln.Close()
 	}
-	s.catalogMu.Unlock()
-	if changed {
-		s.NotifyToolsChanged("binary_upgraded")
+	for _, cc := range targets {
+		cc.markDraining(cc != exclude)
 	}
 }
 
-// Serve accepts connections on ln until ctx is cancelled or ln closes.
+func (s *Server) checkUpgrade(exclude *clientConn) bool {
+	if s.isDraining() {
+		return true
+	}
+	if s.successor == nil || s.successor() == "" {
+		return false
+	}
+	s.beginDrain(exclude)
+	return true
+}
+
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
+	s.connsMu.Lock()
+	s.listener = ln
+	alreadyDraining := s.draining
+	s.connsMu.Unlock()
+	if alreadyDraining {
+		_ = ln.Close()
+		return nil
+	}
+	defer func() {
+		s.connsMu.Lock()
+		if s.listener == ln {
+			s.listener = nil
+		}
+		s.connsMu.Unlock()
+	}()
+
 	var wg sync.WaitGroup
 	stopClose := context.AfterFunc(ctx, func() {
 		_ = ln.Close()
@@ -202,20 +287,49 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	})
 	defer stopClose()
 
+	watchCtx, cancelWatch := context.WithCancel(ctx)
+	var watchWG sync.WaitGroup
+	if s.successor != nil {
+		watchWG.Add(1)
+		go func() {
+			defer watchWG.Done()
+			ticker := time.NewTicker(s.upgradeCheckInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-watchCtx.Done():
+					return
+				case <-ticker.C:
+					if s.checkUpgrade(nil) {
+						return
+					}
+				}
+			}
+		}()
+	}
+	defer func() {
+		cancelWatch()
+		watchWG.Wait()
+	}()
+
 	for {
 		netConn, err := ln.Accept()
 		if err != nil {
 			wg.Wait()
-			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+			if ctx.Err() != nil || s.isDraining() || errors.Is(err, net.ErrClosed) {
 				return nil
 			}
 			return err
 		}
 		cc := &clientConn{
 			netConn:  netConn,
+			notifyCh: make(chan toolsChanged, 16),
 			inflight: map[string]context.CancelCauseFunc{},
 		}
-		s.addConn(cc)
+		if !s.addConn(cc) {
+			_ = netConn.Close()
+			continue
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -224,10 +338,14 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	}
 }
 
-func (s *Server) addConn(cc *clientConn) {
+func (s *Server) addConn(cc *clientConn) bool {
 	s.connsMu.Lock()
+	defer s.connsMu.Unlock()
+	if s.draining {
+		return false
+	}
 	s.conns[cc] = struct{}{}
-	s.connsMu.Unlock()
+	return true
 }
 
 func (s *Server) removeConn(cc *clientConn) {
@@ -248,6 +366,25 @@ func (s *Server) closeAllConns() {
 	}
 }
 
+func (cc *clientConn) markDraining(closeIfIdle bool) {
+	cc.inflightMu.Lock()
+	cc.draining = true
+	idle := len(cc.inflight) == 0
+	cc.inflightMu.Unlock()
+	if closeIfIdle && idle {
+		_ = cc.netConn.Close()
+	}
+}
+
+func (cc *clientConn) closeIfDrained() {
+	cc.inflightMu.Lock()
+	shouldClose := cc.draining && len(cc.inflight) == 0
+	cc.inflightMu.Unlock()
+	if shouldClose {
+		_ = cc.netConn.Close()
+	}
+}
+
 func (cc *clientConn) cancelAll() {
 	cc.inflightMu.Lock()
 	cc.closed = true
@@ -262,23 +399,27 @@ func (cc *clientConn) cancelAll() {
 	}
 }
 
-func (cc *clientConn) registerInflight(id string, cancel context.CancelCauseFunc) bool {
+func (cc *clientConn) registerInflight(id string, cancel context.CancelCauseFunc) (admitted, draining bool) {
 	cc.inflightMu.Lock()
 	defer cc.inflightMu.Unlock()
-	if cc.closed {
-		return false
+	if cc.closed || cc.draining {
+		return false, cc.draining
 	}
 	if _, exists := cc.inflight[id]; exists {
-		return false
+		return false, false
 	}
 	cc.inflight[id] = cancel
-	return true
+	return true, false
 }
 
 func (cc *clientConn) finishInflight(id string) {
 	cc.inflightMu.Lock()
 	delete(cc.inflight, id)
+	shouldClose := cc.draining && len(cc.inflight) == 0
 	cc.inflightMu.Unlock()
+	if shouldClose {
+		_ = cc.netConn.Close()
+	}
 }
 
 func (cc *clientConn) cancelInflight(id, reason string) {
@@ -299,6 +440,21 @@ func (s *Server) serveConn(parentCtx context.Context, cc *clientConn) {
 		s.removeConn(cc)
 		_ = cc.netConn.Close()
 		callWG.Wait()
+	}()
+
+	callWG.Add(1)
+	go func() {
+		defer callWG.Done()
+		for {
+			select {
+			case <-connCtx.Done():
+				return
+			case msg := <-cc.notifyCh:
+				if err := s.writePeer(cc, msg, DefaultControlFrameBytes); err != nil {
+					return
+				}
+			}
+		}
 	}()
 
 	reader := bufio.NewReaderSize(cc.netConn, 64*1024)
@@ -367,7 +523,7 @@ func unsupportedVersionDetails() map[string]any {
 }
 
 func (s *Server) sendError(cc *clientConn, id, code, message string, details map[string]any) error {
-	return writeFrame(cc.netConn, &cc.writeMu, protocolError{
+	return s.writePeer(cc, protocolError{
 		V:       ProtocolVersion,
 		Type:    "error",
 		ID:      id,
@@ -375,6 +531,19 @@ func (s *Server) sendError(cc *clientConn, id, code, message string, details map
 		Message: message,
 		Details: details,
 	}, DefaultControlFrameBytes)
+}
+
+func (s *Server) sendClosing(cc *clientConn, id string) {
+	retryable := true
+	_ = s.writePeer(cc, protocolError{
+		V:         ProtocolVersion,
+		Type:      "error",
+		ID:        id,
+		Code:      "session_closing",
+		Message:   "daemon restarting for binary upgrade",
+		Retryable: &retryable,
+	}, DefaultControlFrameBytes)
+	cc.closeIfDrained()
 }
 
 func (s *Server) handleHello(cc *clientConn, line []byte, env envelope) bool {
@@ -400,7 +569,7 @@ func (s *Server) handleHello(cc *clientConn, line []byte, env envelope) bool {
 	if instr == "" && catalog != nil {
 		instr = catalog.Instructions()
 	}
-	_ = writeFrame(cc.netConn, &cc.writeMu, helloOK{
+	_ = s.writePeer(cc, helloOK{
 		V:         ProtocolVersion,
 		Type:      "hello.ok",
 		ID:        req.ID,
@@ -431,7 +600,7 @@ func (s *Server) handleHealthPing(cc *clientConn, line []byte) {
 		_ = s.sendError(cc, "", "invalid_request", "health.ping requires id", nil)
 		return
 	}
-	_ = writeFrame(cc.netConn, &cc.writeMu, healthOK{
+	_ = s.writePeer(cc, healthOK{
 		V:        ProtocolVersion,
 		Type:     "health.ok",
 		ID:       req.ID,
@@ -449,6 +618,10 @@ func (s *Server) handleToolsList(cc *clientConn, line []byte) {
 	}
 	if req.ID == "" {
 		_ = s.sendError(cc, "", "invalid_request", "tools.list requires id", nil)
+		return
+	}
+	if s.checkUpgrade(cc) {
+		s.sendClosing(cc, req.ID)
 		return
 	}
 	catalog := s.currentCatalog()
@@ -474,7 +647,7 @@ func (s *Server) handleToolsList(cc *clientConn, line []byte) {
 	if ns.Instructions == "" {
 		ns.Instructions = catalog.Instructions()
 	}
-	_ = writeFrame(cc.netConn, &cc.writeMu, ToolsListOK{
+	_ = s.writePeer(cc, ToolsListOK{
 		V:         ProtocolVersion,
 		Type:      "tools.list.ok",
 		ID:        req.ID,
@@ -506,6 +679,10 @@ func (s *Server) handleToolsCall(connCtx context.Context, cc *clientConn, line [
 		_ = s.sendError(cc, req.ID, "invalid_request", "tools.call requires id and name", nil)
 		return
 	}
+	if s.checkUpgrade(cc) {
+		s.sendClosing(cc, req.ID)
+		return
+	}
 	trimmedArgs := bytes.TrimSpace(req.Arguments)
 	if len(trimmedArgs) == 0 || trimmedArgs[0] != '{' {
 		_ = s.sendError(cc, req.ID, "invalid_request", "tools.call requires arguments object", nil)
@@ -521,16 +698,24 @@ func (s *Server) handleToolsCall(connCtx context.Context, cc *clientConn, line [
 		return
 	}
 
-	callCtx, cancelCause := context.WithCancelCause(connCtx)
-	var deadlineCancel context.CancelFunc
-	if req.Context.DeadlineUnixMS > 0 {
-		callCtx, deadlineCancel = context.WithDeadline(callCtx, time.UnixMilli(req.Context.DeadlineUnixMS))
+	if req.Context.DeadlineUnixMS < 0 {
+		_ = s.sendError(cc, req.ID, "invalid_request", "deadline_unix_ms must be non-negative", nil)
+		return
 	}
-	if !cc.registerInflight(req.ID, cancelCause) {
-		if deadlineCancel != nil {
-			deadlineCancel()
-		}
+	deadline := time.Now().Add(time.Duration(s.defaultTimeoutMS) * time.Millisecond)
+	if req.Context.DeadlineUnixMS > 0 {
+		deadline = time.UnixMilli(req.Context.DeadlineUnixMS)
+	}
+	callCtx, cancelCause := context.WithCancelCause(connCtx)
+	callCtx, deadlineCancel := context.WithDeadline(callCtx, deadline)
+	admitted, draining := cc.registerInflight(req.ID, cancelCause)
+	if !admitted {
+		deadlineCancel()
 		cancelCause(nil)
+		if draining {
+			s.sendClosing(cc, req.ID)
+			return
+		}
 		_ = s.sendError(cc, req.ID, "invalid_request", fmt.Sprintf("duplicate in-flight request id %q", req.ID), nil)
 		return
 	}
@@ -542,30 +727,31 @@ func (s *Server) handleToolsCall(connCtx context.Context, cc *clientConn, line [
 		defer callWG.Done()
 		defer cc.finishInflight(req.ID)
 		defer func() {
-			if deadlineCancel != nil {
-				deadlineCancel()
-			}
+			deadlineCancel()
 			cancelCause(nil)
 		}()
-
-		s.checkSuccessorUpgrade()
 
 		runCtx := workspace.WithRoot(callCtx, req.Context.CWD)
 		if env := buildCallEnv(req.Context.Env, req.Context.SessionID); len(env) > 0 {
 			runCtx = render.WithEnv(runCtx, env...)
 		}
+
+		var progressMu sync.Mutex
+		completed := false
 		if streamProgress {
-			var seq atomic.Int64
+			seq := 0
 			runCtx = mcpserver.WithProgress(runCtx, func(p mcpserver.Progress) {
-				if connCtx.Err() != nil {
+				progressMu.Lock()
+				defer progressMu.Unlock()
+				if completed || connCtx.Err() != nil {
 					return
 				}
-				n := int(seq.Add(1))
-				_ = writeFrame(cc.netConn, &cc.writeMu, toolsProgress{
+				seq++
+				_ = s.writePeer(cc, toolsProgress{
 					V:        ProtocolVersion,
 					Type:     "tools.progress",
 					ID:       req.ID,
-					Seq:      n,
+					Seq:      seq,
 					Message:  p.Message,
 					Progress: p.Progress,
 					Total:    p.Total,
@@ -590,10 +776,6 @@ func (s *Server) handleToolsCall(connCtx context.Context, cc *clientConn, line [
 		}
 		elapsedMS := float64(time.Since(start).Microseconds()) / 1000.0
 
-		if connCtx.Err() != nil {
-			return
-		}
-
 		result := ToolsResult{
 			V:         ProtocolVersion,
 			Type:      "tools.result",
@@ -611,9 +793,14 @@ func (s *Server) handleToolsCall(connCtx context.Context, cc *clientConn, line [
 		if outcome.IsError {
 			result.Error = outcome.Error
 		}
-		if err := writeFrame(cc.netConn, &cc.writeMu, result, s.maxFrameBytes); errors.Is(err, errFrameTooLarge) {
-			_ = s.sendError(cc, req.ID, "frame_too_large", fmt.Sprintf("tools.result exceeds %d byte limit", s.maxFrameBytes), nil)
+		progressMu.Lock()
+		completed = true
+		if connCtx.Err() == nil {
+			if err := s.writePeer(cc, result, s.maxFrameBytes); errors.Is(err, errFrameTooLarge) {
+				_ = s.sendError(cc, req.ID, "frame_too_large", fmt.Sprintf("tools.result exceeds %d byte limit", s.maxFrameBytes), nil)
+			}
 		}
+		progressMu.Unlock()
 	}()
 }
 
@@ -667,14 +854,19 @@ func mapContextError(ctx context.Context, err error) *mcpserver.CallOutcome {
 	}
 }
 
-// ServeUDS opens ccx's shared tool catalog, binds listenOpts, and serves Agent Core
-// Protocol v1 requests until ctx is cancelled.
 func ServeUDS(ctx context.Context, listenOpts ListenOptions) error {
 	catalog, cleanup, err := mcpserver.OpenCatalog(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = cleanup(context.WithoutCancel(ctx)) }()
+
+	var successor func() string
+	if self, err := os.Executable(); err == nil {
+		if succ, err := binarySuccessor(self, os.Args[0]); err == nil {
+			successor = succ
+		}
+	}
 
 	if listenOpts.Name == "" {
 		listenOpts.Name = "ccx"
@@ -699,6 +891,7 @@ func ServeUDS(ctx context.Context, listenOpts ListenOptions) error {
 		},
 		DefaultExposure: "direct",
 		Catalog:         catalog,
+		Successor:       successor,
 	})
 	return srv.Serve(ctx, ln)
 }

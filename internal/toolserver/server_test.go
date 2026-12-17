@@ -14,11 +14,13 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/yasyf/cc-context/internal/codeexec"
 	"github.com/yasyf/cc-context/internal/mcpserver"
 	"github.com/yasyf/cc-context/internal/proxy"
 )
@@ -907,4 +909,524 @@ func TestListenRefusesNonSocketAndOnlyUnlinksStaleSocket(t *testing.T) {
 		t.Fatalf("Listen did not recover confirmed stale socket: %v", err)
 	}
 	_ = recovered.Close()
+}
+
+func writeExecutable(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+	if err := os.Chmod(path, 0o700); err != nil { //nolint:gosec
+		t.Fatalf("chmod %s: %v", path, err)
+	}
+}
+
+func fakeUVDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	writeExecutable(t, filepath.Join(dir, "uv"), "#!/bin/sh\nexit 0\n")
+	return dir
+}
+
+func TestDefaultDeadlineAppliedWhenOmittedOrZero(t *testing.T) {
+	if DefaultTimeoutMS != 120_000 {
+		t.Fatalf("DefaultTimeoutMS = %d, want 120000", DefaultTimeoutMS)
+	}
+	p := proxy.New()
+	t.Cleanup(func() { _ = p.Close(context.Background()) })
+	cat := mcpserver.NewCatalog(p, nil)
+
+	defaultSrv := New(Options{Catalog: cat})
+	if defaultSrv.defaultTimeoutMS != 120_000 {
+		t.Fatalf("New defaultTimeoutMS = %d, want 120000", defaultSrv.defaultTimeoutMS)
+	}
+
+	srv := New(Options{
+		Catalog:          cat,
+		DefaultTimeoutMS: 80,
+	})
+	tc, cleanup := dialTestServer(t, srv)
+	defer cleanup()
+
+	repo := t.TempDir()
+
+	tc.sendJSON(map[string]any{
+		"v":         1,
+		"type":      "tools.call",
+		"id":        "omit-deadline",
+		"name":      "BashFormat",
+		"arguments": map[string]any{"command": []string{"/bin/sh", "-c", "sleep 5"}},
+		"context": map[string]any{
+			"harness":    "pi",
+			"session_id": "sess-omit",
+			"cwd":        repo,
+		},
+	})
+	var omitRes ToolsResult
+	if err := json.Unmarshal(tc.readRawLine(), &omitRes); err != nil {
+		t.Fatalf("unmarshal omit result: %v", err)
+	}
+	if omitRes.ID != "omit-deadline" || !omitRes.IsError || omitRes.Error == nil || omitRes.Error.Code != "timeout" {
+		t.Fatalf("omitted deadline result = %+v, want timeout", omitRes)
+	}
+
+	tc.sendJSON(map[string]any{
+		"v":         1,
+		"type":      "tools.call",
+		"id":        "zero-deadline",
+		"name":      "BashFormat",
+		"arguments": map[string]any{"command": []string{"/bin/sh", "-c", "sleep 5"}},
+		"context": map[string]any{
+			"harness":          "pi",
+			"session_id":       "sess-zero",
+			"cwd":              repo,
+			"deadline_unix_ms": 0,
+		},
+	})
+	var zeroRes ToolsResult
+	if err := json.Unmarshal(tc.readRawLine(), &zeroRes); err != nil {
+		t.Fatalf("unmarshal zero result: %v", err)
+	}
+	if zeroRes.ID != "zero-deadline" || !zeroRes.IsError || zeroRes.Error == nil || zeroRes.Error.Code != "timeout" {
+		t.Fatalf("zero deadline result = %+v, want timeout", zeroRes)
+	}
+
+	tc.sendJSON(map[string]any{
+		"v":         1,
+		"type":      "tools.call",
+		"id":        "neg-deadline",
+		"name":      "BashFormat",
+		"arguments": map[string]any{"command": []string{"/bin/sh", "-c", "true"}},
+		"context": map[string]any{
+			"harness":          "pi",
+			"session_id":       "sess-neg",
+			"cwd":              repo,
+			"deadline_unix_ms": -1,
+		},
+	})
+	negFrame := tc.readFrame()
+	if negFrame["type"] != "error" || negFrame["code"] != "invalid_request" || negFrame["id"] != "neg-deadline" {
+		t.Fatalf("negative deadline frame = %v, want invalid_request", negFrame)
+	}
+}
+
+type stallWriteConn struct {
+	net.Conn
+	stall atomic.Bool
+
+	mu            sync.Mutex
+	writeDeadline time.Time
+	closeOnce     sync.Once
+	closed        chan struct{}
+}
+
+func newStallWriteConn(c net.Conn) *stallWriteConn {
+	return &stallWriteConn{
+		Conn:   c,
+		closed: make(chan struct{}),
+	}
+}
+
+func (c *stallWriteConn) SetWriteDeadline(t time.Time) error {
+	c.mu.Lock()
+	c.writeDeadline = t
+	c.mu.Unlock()
+	return c.Conn.SetWriteDeadline(t)
+}
+
+func (c *stallWriteConn) Write(p []byte) (int, error) {
+	if !c.stall.Load() {
+		return c.Conn.Write(p)
+	}
+	c.mu.Lock()
+	dl := c.writeDeadline
+	c.mu.Unlock()
+	if dl.IsZero() {
+		<-c.closed
+		return 0, net.ErrClosed
+	}
+	wait := time.Until(dl)
+	if wait <= 0 {
+		return 0, os.ErrDeadlineExceeded
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-c.closed:
+		return 0, net.ErrClosed
+	case <-timer.C:
+		return 0, os.ErrDeadlineExceeded
+	}
+}
+
+func (c *stallWriteConn) Close() error {
+	c.closeOnce.Do(func() { close(c.closed) })
+	return c.Conn.Close()
+}
+
+type interceptFirstListener struct {
+	net.Listener
+	firstOnce sync.Once
+	wrappedCh chan *stallWriteConn
+}
+
+func (l *interceptFirstListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	l.firstOnce.Do(func() {
+		sc := newStallWriteConn(conn)
+		conn = sc
+		l.wrappedCh <- sc
+	})
+	return conn, nil
+}
+
+func TestStalledPeerWriteDeadlineClosesStalledAndUnblocksHealthy(t *testing.T) {
+	p := proxy.New()
+	t.Cleanup(func() { _ = p.Close(context.Background()) })
+	srv := New(Options{
+		Catalog:      mcpserver.NewCatalog(p, nil),
+		WriteTimeout: 120 * time.Millisecond,
+	})
+
+	sock := filepath.Join(shortTestDir(t), "ccx.sock")
+	rawLn, err := Listen(ListenOptions{Name: "ccx", Version: "test", SocketPath: sock})
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	ln := &interceptFirstListener{
+		Listener:  rawLn,
+		wrappedCh: make(chan *stallWriteConn, 1),
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(ctx, ln) }()
+	defer func() {
+		cancel()
+		_ = rawLn.Close()
+		<-done
+	}()
+
+	dial := func() *testClient {
+		conn, err := net.DialTimeout("unix", sock, 2*time.Second)
+		if err != nil {
+			t.Fatalf("Dial: %v", err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		return &testClient{t: t, conn: conn, reader: bufio.NewReader(conn)}
+	}
+
+	stalledClient := dial()
+	stalledConn := <-ln.wrappedCh
+	stalledClient.sendJSON(map[string]any{"v": 1, "type": "health.ping", "id": "s-1"})
+	if frame := stalledClient.readFrame(); frame["type"] != "health.ok" {
+		t.Fatalf("stalled client ping = %v", frame)
+	}
+
+	healthyClient := dial()
+	healthyClient.sendJSON(map[string]any{"v": 1, "type": "health.ping", "id": "h-1"})
+	if frame := healthyClient.readFrame(); frame["type"] != "health.ok" {
+		t.Fatalf("healthy client ping = %v", frame)
+	}
+
+	stalledConn.stall.Store(true)
+
+	start := time.Now()
+	srv.NotifyToolsChanged("reload")
+	if elapsed := time.Since(start); elapsed >= 60*time.Millisecond {
+		t.Fatalf("NotifyToolsChanged blocked for %v on stalled peer", elapsed)
+	}
+
+	changed := healthyClient.readFrame()
+	if changed["type"] != "tools.changed" || changed["reason"] != "reload" {
+		t.Fatalf("healthy client frame = %v, want tools.changed", changed)
+	}
+	if elapsed := time.Since(start); elapsed >= 100*time.Millisecond {
+		t.Fatalf("healthy peer received tools.changed after %v, stalled by slow peer", elapsed)
+	}
+
+	select {
+	case <-stalledConn.closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("stalled peer was not closed after WriteTimeout")
+	}
+
+	srv.connsMu.Lock()
+	remaining := len(srv.conns)
+	srv.connsMu.Unlock()
+	if remaining != 1 {
+		t.Fatalf("remaining conns = %d, want 1", remaining)
+	}
+
+	healthyClient.sendJSON(map[string]any{"v": 1, "type": "health.ping", "id": "h-2"})
+	if frame := healthyClient.readFrame(); frame["type"] != "health.ok" || frame["id"] != "h-2" {
+		t.Fatalf("healthy client follow-up ping = %v", frame)
+	}
+}
+
+func TestUpgradeDrainsInFlightRejectsNewCallsAndExits(t *testing.T) {
+	p := proxy.New()
+	t.Cleanup(func() { _ = p.Close(context.Background()) })
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var enterOnce sync.Once
+	eng := codeexec.NewEngine(p, codeexec.NewMemoryStore(), codeexec.WithDiscover(func(ctx context.Context) (codeexec.Inventory, error) {
+		enterOnce.Do(func() { close(entered) })
+		select {
+		case <-release:
+			return codeexec.Inventory{}, nil
+		case <-ctx.Done():
+			return codeexec.Inventory{}, ctx.Err()
+		}
+	}))
+	t.Cleanup(func() { _ = eng.Close() })
+
+	var upgraded atomic.Bool
+	srv := New(Options{
+		Catalog:              mcpserver.NewCatalog(p, eng),
+		UpgradeCheckInterval: 20 * time.Millisecond,
+		Successor: func() string {
+			if upgraded.Load() {
+				return "/usr/local/bin/ccx-new"
+			}
+			return ""
+		},
+	})
+
+	sock := filepath.Join(shortTestDir(t), "ccx.sock")
+	ln, err := Listen(ListenOptions{Name: "ccx", Version: "test", SocketPath: sock})
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(ctx, ln) }()
+
+	dial := func() *testClient {
+		conn, err := net.DialTimeout("unix", sock, 2*time.Second)
+		if err != nil {
+			t.Fatalf("Dial: %v", err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		return &testClient{t: t, conn: conn, reader: bufio.NewReader(conn)}
+	}
+
+	busyClient := dial()
+	idleClient := dial()
+	busyClient.sendJSON(map[string]any{"v": 1, "type": "health.ping", "id": "b-1"})
+	_ = busyClient.readFrame()
+	idleClient.sendJSON(map[string]any{"v": 1, "type": "health.ping", "id": "i-1"})
+	_ = idleClient.readFrame()
+
+	uvDir := fakeUVDir(t)
+	repo := t.TempDir()
+	busyClient.sendJSON(map[string]any{
+		"v":         1,
+		"type":      "tools.call",
+		"id":        "inflight-1",
+		"name":      "ccx_exec_tools",
+		"arguments": map[string]any{},
+		"context": map[string]any{
+			"harness":    "pi",
+			"session_id": "sess-busy",
+			"cwd":        repo,
+			"env":        map[string]string{"PATH": uvDir},
+		},
+	})
+
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("in-flight call never entered discover")
+	}
+
+	upgraded.Store(true)
+
+	if err := idleClient.conn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatalf("SetReadDeadline idle: %v", err)
+	}
+	if _, err := idleClient.reader.ReadByte(); !errors.Is(err, io.EOF) {
+		t.Fatalf("idle peer read = %v, want EOF", err)
+	}
+
+	select {
+	case err := <-done:
+		t.Fatalf("Serve exited prematurely while call was in-flight: %v", err)
+	default:
+	}
+
+	if conn, err := net.DialTimeout("unix", sock, 200*time.Millisecond); err == nil {
+		_ = conn.Close()
+		t.Fatal("dial succeeded while daemon is draining for upgrade")
+	}
+
+	busyClient.sendJSON(map[string]any{
+		"v":         1,
+		"type":      "tools.call",
+		"id":        "rejected-call",
+		"name":      "ccx_repo_overview",
+		"arguments": map[string]any{},
+		"context": map[string]any{
+			"harness":    "pi",
+			"session_id": "sess-busy",
+			"cwd":        repo,
+		},
+	})
+	rejCall := busyClient.readFrame()
+	if rejCall["type"] != "error" || rejCall["id"] != "rejected-call" || rejCall["code"] != "session_closing" || rejCall["retryable"] != true {
+		t.Fatalf("rejected call frame = %v, want retryable session_closing", rejCall)
+	}
+
+	busyClient.sendJSON(map[string]any{"v": 1, "type": "tools.list", "id": "rejected-list"})
+	rejList := busyClient.readFrame()
+	if rejList["type"] != "error" || rejList["id"] != "rejected-list" || rejList["code"] != "session_closing" || rejList["retryable"] != true {
+		t.Fatalf("rejected list frame = %v, want retryable session_closing", rejList)
+	}
+
+	close(release)
+
+	var res ToolsResult
+	if err := json.Unmarshal(busyClient.readRawLine(), &res); err != nil {
+		t.Fatalf("unmarshal inflight result: %v", err)
+	}
+	if res.ID != "inflight-1" || res.IsError {
+		t.Fatalf("in-flight result = %+v, want success", res)
+	}
+
+	if err := busyClient.conn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatalf("SetReadDeadline busy: %v", err)
+	}
+	if _, err := busyClient.reader.ReadByte(); !errors.Is(err, io.EOF) {
+		t.Fatalf("busy peer after drain = %v, want EOF", err)
+	}
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Serve returned error after drain: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Serve did not exit after draining in-flight call")
+	}
+}
+
+func TestSuccessorDetectsBinaryReplacement(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "ccx")
+	writeExecutable(t, bin, "#!/bin/sh\necho v1\n")
+	t.Setenv("PATH", dir)
+
+	succ, err := binarySuccessor(bin, "ccx")
+	if err != nil {
+		t.Fatalf("binarySuccessor: %v", err)
+	}
+	if got := succ(); got != "" {
+		t.Fatalf("before upgrade Successor() = %q, want empty", got)
+	}
+
+	next := filepath.Join(dir, "ccx.new")
+	writeExecutable(t, next, "#!/bin/sh\necho v2\n")
+	if err := os.Rename(next, bin); err != nil {
+		t.Fatalf("rename replacement: %v", err)
+	}
+	if got := succ(); got != bin {
+		t.Fatalf("after upgrade Successor() = %q, want %q", got, bin)
+	}
+}
+
+func TestProgressSerializedBeforeToolsResult(t *testing.T) {
+	p := proxy.New()
+	t.Cleanup(func() { _ = p.Close(context.Background()) })
+
+	stopSpam := make(chan struct{})
+	var spamWG sync.WaitGroup
+	t.Cleanup(func() {
+		close(stopSpam)
+		spamWG.Wait()
+	})
+
+	eng := codeexec.NewEngine(p, codeexec.NewMemoryStore(), codeexec.WithDiscover(func(ctx context.Context) (codeexec.Inventory, error) {
+		mcpserver.ReportProgress(ctx, mcpserver.Progress{Message: "step-1"})
+		mcpserver.ReportProgress(ctx, mcpserver.Progress{Message: "step-2"})
+		for range 4 {
+			spamWG.Add(1)
+			go func() {
+				defer spamWG.Done()
+				for {
+					select {
+					case <-stopSpam:
+						return
+					default:
+						mcpserver.ReportProgress(ctx, mcpserver.Progress{Message: "tick"})
+					}
+				}
+			}()
+		}
+		time.Sleep(10 * time.Millisecond)
+		return codeexec.Inventory{}, nil
+	}))
+	t.Cleanup(func() { _ = eng.Close() })
+
+	srv := New(Options{Catalog: mcpserver.NewCatalog(p, eng)})
+	tc, cleanup := dialTestServer(t, srv)
+	defer cleanup()
+
+	stream := true
+	tc.sendJSON(map[string]any{
+		"v":         1,
+		"type":      "tools.call",
+		"id":        "prog-1",
+		"name":      "ccx_exec_tools",
+		"arguments": map[string]any{},
+		"context": map[string]any{
+			"harness":         "pi",
+			"session_id":      "sess-prog",
+			"cwd":             t.TempDir(),
+			"stream_progress": stream,
+			"env":             map[string]string{"PATH": fakeUVDir(t)},
+		},
+	})
+
+	sawResult := false
+	lastSeq := 0
+	progressCount := 0
+	for {
+		frame := tc.readFrame()
+		switch frame["type"] {
+		case "tools.progress":
+			if sawResult {
+				t.Fatalf("received tools.progress after tools.result: %v", frame)
+			}
+			seq := int(frame["seq"].(float64))
+			if seq != lastSeq+1 {
+				t.Fatalf("non-monotonic progress seq = %d after %d", seq, lastSeq)
+			}
+			lastSeq = seq
+			progressCount++
+		case "tools.result":
+			if sawResult {
+				t.Fatalf("duplicate tools.result: %v", frame)
+			}
+			if frame["id"] != "prog-1" || frame["is_error"] != false {
+				t.Fatalf("unexpected tools.result: %v", frame)
+			}
+			sawResult = true
+			time.Sleep(15 * time.Millisecond)
+			tc.sendJSON(map[string]any{"v": 1, "type": "health.ping", "id": "after-1"})
+		case "health.ok":
+			if frame["id"] == "after-1" {
+				if progressCount < 2 {
+					t.Fatalf("progressCount = %d, want >= 2", progressCount)
+				}
+				return
+			}
+		default:
+			t.Fatalf("unexpected frame: %v", frame)
+		}
+	}
 }
