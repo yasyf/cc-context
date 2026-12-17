@@ -14,8 +14,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 
+	"github.com/yasyf/cc-context/internal/render"
 	"github.com/yasyf/cc-context/internal/workspace"
 )
 
@@ -162,6 +164,9 @@ func Run(ctx context.Context, argv []string, opts Options, in io.Reader, errOut 
 
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) //nolint:gosec // argv is the wrapped command supplied by the caller
 	cmd.Dir = root
+	if extra := render.EnvFrom(ctx); len(extra) > 0 {
+		cmd.Env = append(os.Environ(), extra...)
+	}
 	var stdout bytes.Buffer
 	cmd.Stdin = in
 	cmd.Stdout = &stdout
@@ -176,6 +181,9 @@ func Run(ctx context.Context, argv []string, opts Options, in io.Reader, errOut 
 
 	if runErr == nil {
 		return out, converted, 0, nil
+	}
+	if ctx.Err() != nil {
+		return "", false, 0, fmt.Errorf("run %s: %w", argv[0], ctx.Err())
 	}
 	var exitErr *exec.ExitError
 	if errors.As(runErr, &exitErr) {

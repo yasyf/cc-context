@@ -40,6 +40,7 @@ func NewRootCmd() *cobra.Command {
 		newExecCmd(),
 		newFormatCmd(),
 		newMCPCmd(),
+		newServeCmd(),
 	)
 	root.PersistentPreRun = func(cmd *cobra.Command, _ []string) {
 		ctx := render.WithChildDone(render.WithMeter(gtDedupe(cmd.Context()), chargeGHChild), ghExpireForChild)

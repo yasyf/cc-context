@@ -4,8 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"regexp"
+
+	"github.com/yasyf/cc-context/internal/render"
+	"github.com/yasyf/cc-context/internal/workspace"
 )
 
 // Sh returns a host function that runs a shell command and returns its combined
@@ -23,7 +27,14 @@ func Sh() HostFunc {
 		if err := shPolicy(cmd); err != nil {
 			return nil, err
 		}
-		out, err := exec.CommandContext(ctx, "/bin/sh", "-c", cmd).CombinedOutput() //nolint:gosec // sh is a deliberate host-trust escape hatch: the script's command runs with the caller's privileges, exactly like the Bash tool
+		c := exec.CommandContext(ctx, "/bin/sh", "-c", cmd) //nolint:gosec // sh is a deliberate host-trust escape hatch: the script's command runs with the caller's privileges, exactly like the Bash tool
+		if root := workspace.DeclaredFrom(ctx); root != "" {
+			c.Dir = root
+		}
+		if extra := render.EnvFrom(ctx); len(extra) > 0 {
+			c.Env = append(os.Environ(), extra...)
+		}
+		out, err := c.CombinedOutput()
 		if err != nil {
 			var exit *exec.ExitError
 			if errors.As(err, &exit) {

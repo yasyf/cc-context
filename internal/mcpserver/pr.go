@@ -29,7 +29,7 @@ func prViewHandler() func(context.Context, *mcp.CallToolRequest, PRIn) (*mcp.Cal
 		ctx = pinCall(ctx)
 		for _, n := range in.PRs {
 			if n <= 0 {
-				return nil, nil, fmt.Errorf("%s: pull request number %d must be positive", req.Params.Name, n)
+				return nil, nil, fmt.Errorf("%s: %w", req.Params.Name, invalidArgs(fmt.Errorf("pull request number %d must be positive", n)))
 			}
 		}
 		repo := strings.TrimSpace(in.Repo)
