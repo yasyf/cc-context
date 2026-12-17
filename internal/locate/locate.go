@@ -125,7 +125,7 @@ func resolveWorkspace(ctx context.Context, workspace, name string) ([]Result, er
 }
 
 func namedByOrigin(ctx context.Context, dir string) bool {
-	out, err := render.RunCLI(ctx, render.Ambient, "git", []string{"-C", dir, "remote", "get-url", "origin"})
+	out, err := render.RunCLI(ctx, render.Dir(dir), "git", []string{"remote", "get-url", "origin"})
 	if err != nil {
 		return true
 	}

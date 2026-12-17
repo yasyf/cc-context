@@ -25,11 +25,11 @@ list)
 esac
 `
 
-// gitScript is a fake `git` that answers `-C <dir> remote get-url origin`
-// from <dir>/origin with shell builtins alone, since the fake PATH holds no cat,
+// gitScript is a fake `git` that answers `remote get-url origin` in a checkout
+// from its origin file with shell builtins alone, since the fake PATH holds no cat,
 // exiting nonzero like git does for a checkout with no origin.
 const gitScript = `#!/bin/sh
-read -r url < "$2/origin" 2>/dev/null || exit 1; printf '%s\n' "$url"
+read -r url < origin 2>/dev/null || exit 1; printf '%s\n' "$url"
 `
 
 // pyScript is a fake `python3` that echoes "$FAKE_PYPATH\t$FAKE_PYVERSION",
