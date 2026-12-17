@@ -77,6 +77,8 @@ func Announce(ctx context.Context, format string, args ...any) {
 	_, _ = fmt.Fprintf(w, "ccx: "+format+"\n", args...)
 }
 
+// Slow announces what once it has waited slowAfter, naming the elapsed time,
+// unless the returned stop runs first.
 func Slow(ctx context.Context, what string) (stop func()) {
 	start := time.Now()
 	var mu sync.Mutex

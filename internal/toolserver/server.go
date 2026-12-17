@@ -28,6 +28,7 @@ const (
 	defaultUpgradeCheckInterval = 5 * time.Second
 )
 
+// Options configures a Server: its catalog, frame limits, timeouts and upgrade handling.
 type Options struct {
 	Name                 string
 	Version              string
@@ -41,6 +42,7 @@ type Options struct {
 	Successor            func() string
 }
 
+// Server serves one tool catalog to every connected session over Agent Core Protocol v1.
 type Server struct {
 	name                 string
 	version              string
@@ -127,6 +129,7 @@ func binarySuccessor(self, arg0 string) (func() string, error) {
 	}, nil
 }
 
+// New returns a Server for opts that is ready to Serve.
 func New(opts Options) *Server {
 	name := opts.Name
 	if name == "" {
@@ -185,6 +188,7 @@ func (s *Server) currentCatalog() *mcpserver.Catalog {
 	return s.catalog
 }
 
+// SetCatalog swaps the served catalog and tells every connected session the tool list changed.
 func (s *Server) SetCatalog(catalog *mcpserver.Catalog, reason string) {
 	s.catalogMu.Lock()
 	s.catalog = catalog
@@ -201,6 +205,7 @@ func (s *Server) writePeer(cc *clientConn, v any, maxBytes int) error {
 	return err
 }
 
+// NotifyToolsChanged sends tools.changed with reason to every connected session.
 func (s *Server) NotifyToolsChanged(reason string) {
 	msg := toolsChanged{
 		V:      ProtocolVersion,
@@ -263,6 +268,7 @@ func (s *Server) checkUpgrade(exclude *clientConn) bool {
 	return true
 }
 
+// Serve accepts sessions on ln until ctx ends or the binary is upgraded, then drains in-flight calls.
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	s.connsMu.Lock()
 	s.listener = ln
@@ -880,6 +886,7 @@ func mapContextError(ctx context.Context, err error) *mcpserver.CallOutcome {
 	}
 }
 
+// ServeUDS listens on the Unix socket listenOpts names and serves ccx's catalog on it until ctx ends.
 func ServeUDS(ctx context.Context, listenOpts ListenOptions) error {
 	catalog, cleanup, err := mcpserver.OpenCatalog(ctx)
 	if err != nil {

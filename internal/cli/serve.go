@@ -56,25 +56,25 @@ func newServeCmd() *cobra.Command {
 	cmd.AddCommand(
 		&cobra.Command{
 			Use:   "install",
-			Short: "Install or reconcile the ccx serve launchd agent",
+			Short: "Install or reconcile the launchd agent that runs ccx serve",
 			Args:  cobra.NoArgs,
 			RunE: func(cmd *cobra.Command, _ []string) error {
 				if err := installServeService(cmd.Context()); err != nil {
 					return err
 				}
-				_, err := fmt.Fprintln(cmd.OutOrStdout(), "installed: ccx serve launchd agent")
+				_, err := fmt.Fprintln(cmd.OutOrStdout(), "installed: the launchd agent for ccx serve")
 				return err
 			},
 		},
 		&cobra.Command{
 			Use:   "uninstall",
-			Short: "Uninstall the ccx serve launchd agent",
+			Short: "Uninstall the launchd agent that runs ccx serve",
 			Args:  cobra.NoArgs,
 			RunE: func(cmd *cobra.Command, _ []string) error {
 				if err := uninstallServeService(cmd.Context()); err != nil {
 					return err
 				}
-				_, err := fmt.Fprintln(cmd.OutOrStdout(), "uninstalled: ccx serve launchd agent")
+				_, err := fmt.Fprintln(cmd.OutOrStdout(), "uninstalled: the launchd agent for ccx serve")
 				return err
 			},
 		},
