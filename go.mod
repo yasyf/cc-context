@@ -2,12 +2,12 @@ module github.com/yasyf/cc-context
 
 go 1.26.6
 
-toolchain go1.26.11
+toolchain go1.26.12
 
 require (
 	github.com/modelcontextprotocol/go-sdk v1.6.1
 	github.com/spf13/cobra v1.10.2
-	golang.org/x/sys v0.49.0
+	golang.org/x/sys v0.50.0
 )
 
 require (
@@ -23,8 +23,8 @@ require (
 	github.com/tetratelabs/wazero v1.12.0
 	github.com/yasyf/daemonkit v0.35.2
 	github.com/yuin/goldmark v1.8.2
-	golang.org/x/net v0.62.0
-	golang.org/x/sync v0.24.0
+	golang.org/x/net v0.64.0
+	golang.org/x/sync v0.25.0
 	modernc.org/sqlite v1.57.0
 )
 
@@ -36,7 +36,7 @@ require (
 	github.com/klauspost/cpuid/v2 v2.3.0 // indirect
 	github.com/pjbgf/sha1cd v0.6.0 // indirect
 	go.etcd.io/bbolt v1.5.0 // indirect
-	golang.org/x/crypto v0.58.0 // indirect
+	golang.org/x/crypto v0.60.0 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 )
 
@@ -62,7 +62,7 @@ require (
 	github.com/yasyf/cc-notes v0.82.16
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
 	golang.org/x/oauth2 v0.35.0 // indirect
-	golang.org/x/text v0.43.0 // indirect
+	golang.org/x/text v0.44.0 // indirect
 	gopkg.in/warnings.v0 v0.1.2 // indirect
 	modernc.org/libc v1.74.4 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
