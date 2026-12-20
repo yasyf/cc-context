@@ -254,11 +254,19 @@ func ResolveRoot(root string) (string, error) {
 // match it is rejected (rebuilt) so mismatched vectors never reach rank.Cosine.
 // A legacy-schema cache loads its chunks onto the heap and carries no terms.
 func loadPersisted(dir, model, content, chunker string, dims int) *persisted {
+	return loadIndex(dir, model, chunker, dims, func(have string) bool { return have == content })
+}
+
+func loadSeed(dir, model, content, chunker string, dims int) *persisted {
+	return loadIndex(dir, model, chunker, dims, func(have string) bool { return contentSuperset(have, content) })
+}
+
+func loadIndex(dir, model, chunker string, dims int, matchContent func(string) bool) *persisted {
 	man, err := readManifest(dir)
 	if err != nil {
 		return nil
 	}
-	if man.Model != model || man.Content != content || man.Chunker != chunker {
+	if man.Model != model || !matchContent(man.Content) || man.Chunker != chunker {
 		return nil
 	}
 	var p *persisted

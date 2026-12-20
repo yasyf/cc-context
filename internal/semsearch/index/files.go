@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 
@@ -102,6 +103,47 @@ func ContentKey(types []ContentType) string {
 	}
 	sort.Strings(vals)
 	return strings.Join(vals, ",")
+}
+
+var allContentTypes = []ContentType{ContentCode, ContentDocs, ContentConfig}
+
+func supersetContentKeys(content []ContentType) []string {
+	var base, extras []ContentType
+	for _, t := range allContentTypes {
+		if slices.Contains(content, t) {
+			base = append(base, t)
+		} else {
+			extras = append(extras, t)
+		}
+	}
+	keys := make([]string, 0, 1<<len(extras))
+	for mask := range 1 << len(extras) {
+		subset := make([]ContentType, len(base), len(base)+len(extras))
+		copy(subset, base)
+		for i, t := range extras {
+			if mask&(1<<i) != 0 {
+				subset = append(subset, t)
+			}
+		}
+		keys = append(keys, ContentKey(subset))
+	}
+	return keys
+}
+
+func contentSuperset(have, want string) bool {
+	if have == want {
+		return true
+	}
+	if have == "" || want == "" {
+		return false
+	}
+	parts := strings.Split(have, ",")
+	for part := range strings.SplitSeq(want, ",") {
+		if !slices.Contains(parts, part) {
+			return false
+		}
+	}
+	return true
 }
 
 // Extensions returns the sorted set of file extensions backing the languages of

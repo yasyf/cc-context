@@ -57,3 +57,100 @@ func TestPruneDeletesGoneAndIdleCaches(t *testing.T) {
 		}
 	}
 }
+
+func TestPruneKeepsNewestSeedPerFamilyAndVariant(t *testing.T) {
+	t.Parallel()
+	main := filepath.Join(t.TempDir(), "main")
+	if err := os.MkdirAll(filepath.Join(main, ".git"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	writeIndexFiles(t, main)
+	older := addLinkedWorktree(t, main, "older")
+	newer := addLinkedWorktree(t, main, "newer")
+	fresh := addLinkedWorktree(t, main, "fresh")
+	updatedA := "package a\n\nfunc Alpha() string { return \"newer alpha\" }\n"
+	for _, repo := range []string{newer, fresh} {
+		if err := os.WriteFile(filepath.Join(repo, "a.go"), []byte(updatedA), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	ctx := render.WithEnv(t.Context(), "CLAUDE_PLUGIN_DATA="+t.TempDir(), cacheEnv+"=")
+	emb := &countingEmbedder{}
+	code := []ContentType{ContentCode}
+	both := []ContentType{ContentCode, ContentDocs}
+	for _, step := range []struct {
+		repo    string
+		content []ContentType
+	}{
+		{older, code},
+		{older, both},
+		{newer, code},
+	} {
+		if _, err := Load(ctx, emb, step.repo, step.content, DefaultChunker(), "model-x"); err != nil {
+			t.Fatalf("Load %s %v: %v", step.repo, step.content, err)
+		}
+	}
+
+	variantDirFor := func(repo string, content []ContentType) string {
+		t.Helper()
+		dir, err := CacheDir(ctx, repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return filepath.Join(dir, variantKey(schemaVersion, "model-x", ContentKey(content), DefaultChunker().ID(), emb.Dims()))
+	}
+	olderCodeDir := variantDirFor(older, code)
+	olderBothDir := variantDirFor(older, both)
+	newerCodeDir := variantDirFor(newer, code)
+
+	now := time.Now()
+	oldTime := now.Add(-48 * time.Hour)
+	newerTime := now.Add(-36 * time.Hour)
+	for _, stamp := range []struct {
+		path string
+		at   time.Time
+	}{
+		{filepath.Join(olderCodeDir, manifestFile), oldTime},
+		{filepath.Join(olderBothDir, manifestFile), oldTime},
+		{filepath.Join(newerCodeDir, manifestFile), newerTime},
+		{filepath.Join(olderCodeDir, lastUsedFile), oldTime},
+		{filepath.Join(olderBothDir, lastUsedFile), oldTime},
+		{filepath.Join(newerCodeDir, lastUsedFile), newerTime},
+	} {
+		if err := os.Chtimes(stamp.path, stamp.at, stamp.at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, repo := range []string{older, newer} {
+		if err := os.RemoveAll(repo); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := Prune(ctx, 24*time.Hour); err != nil {
+		t.Fatalf("Prune: %v", err)
+	}
+	for _, check := range []struct {
+		name string
+		dir  string
+		want bool
+	}{
+		{"older code", olderCodeDir, false},
+		{"newer code", newerCodeDir, true},
+		{"older code,docs", olderBothDir, true},
+	} {
+		if got := hasManifest(check.dir); got != check.want {
+			t.Errorf("%s manifest kept = %t, want %t", check.name, got, check.want)
+		}
+	}
+
+	emb.encoded = 0
+	idx, err := Load(ctx, emb, fresh, code, DefaultChunker(), "model-x")
+	if err != nil {
+		t.Fatalf("fresh Load after Prune: %v", err)
+	}
+	if idx.Reindexed != 0 || emb.encoded != 0 {
+		t.Errorf("fresh Load reindexed %d files and embedded %d texts, want 0 and 0 (seeded from preserved family index)", idx.Reindexed, emb.encoded)
+	}
+}

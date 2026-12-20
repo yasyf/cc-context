@@ -108,3 +108,109 @@ func TestLoadReusesTouchedUnchangedFile(t *testing.T) {
 		t.Errorf("the touched Load kept generation %q, so the new mtime was never recorded", cold.Generation)
 	}
 }
+
+func TestLoadCodeSeedsFromCodeDocsAndEmbedsOnlyChangedFiles(t *testing.T) {
+	t.Parallel()
+	newBody := "package a\n\nfunc Alpha() string { return \"changed alpha\" }\n"
+
+	t.Run("same checkout", func(t *testing.T) {
+		t.Parallel()
+		repo := writeIndexRepo(t)
+		ctx := render.WithEnv(t.Context(), "CLAUDE_PLUGIN_DATA="+t.TempDir(), cacheEnv+"=")
+		emb := &countingEmbedder{}
+		if _, err := Load(ctx, emb, repo, []ContentType{ContentCode, ContentDocs}, DefaultChunker(), "model-x"); err != nil {
+			t.Fatalf("code,docs Load: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(repo, "a.go"), []byte(newBody), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		emb.encoded = 0
+		idx, err := Load(ctx, emb, repo, []ContentType{ContentCode}, DefaultChunker(), "model-x")
+		if err != nil {
+			t.Fatalf("code Load: %v", err)
+		}
+		if idx.TotalFiles != 2 {
+			t.Errorf("TotalFiles = %d, want 2 (code files only)", idx.TotalFiles)
+		}
+		if idx.Reindexed != 1 {
+			t.Errorf("Reindexed = %d, want 1 (only changed a.go)", idx.Reindexed)
+		}
+		if want := len(DefaultChunker().ChunkFile(ctx, "a.go", "go", newBody)); emb.encoded != want {
+			t.Errorf("embedded %d texts, want %d (a.go's chunks only)", emb.encoded, want)
+		}
+		for _, c := range idx.Chunks {
+			if c.Path == "c.md" {
+				t.Errorf("code index included doc chunk %+v", c)
+			}
+		}
+		emb.encoded = 0
+		warm, err := Load(ctx, emb, repo, []ContentType{ContentCode}, DefaultChunker(), "model-x")
+		if err != nil {
+			t.Fatalf("warm code Load: %v", err)
+		}
+		if warm.Reindexed != 0 || emb.encoded != 0 {
+			t.Errorf("warm code Load reindexed %d files and embedded %d texts, want 0 and 0", warm.Reindexed, emb.encoded)
+		}
+	})
+
+	t.Run("sibling worktree", func(t *testing.T) {
+		t.Parallel()
+		main := filepath.Join(t.TempDir(), "main")
+		if err := os.MkdirAll(filepath.Join(main, ".git"), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		writeIndexFiles(t, main)
+		linked := addLinkedWorktree(t, main, "linked")
+		if err := os.WriteFile(filepath.Join(linked, "a.go"), []byte(newBody), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ctx := render.WithEnv(t.Context(), "CLAUDE_PLUGIN_DATA="+t.TempDir(), cacheEnv+"=")
+		emb := &countingEmbedder{}
+		if _, err := Load(ctx, emb, main, []ContentType{ContentCode, ContentDocs}, DefaultChunker(), "model-x"); err != nil {
+			t.Fatalf("main code,docs Load: %v", err)
+		}
+		emb.encoded = 0
+		idx, err := Load(ctx, emb, linked, []ContentType{ContentCode}, DefaultChunker(), "model-x")
+		if err != nil {
+			t.Fatalf("linked code Load: %v", err)
+		}
+		if idx.TotalFiles != 2 {
+			t.Errorf("TotalFiles = %d, want 2 (code files only)", idx.TotalFiles)
+		}
+		if idx.Reindexed != 1 {
+			t.Errorf("Reindexed = %d, want 1 (only changed a.go)", idx.Reindexed)
+		}
+		if want := len(DefaultChunker().ChunkFile(ctx, "a.go", "go", newBody)); emb.encoded != want {
+			t.Errorf("embedded %d texts, want %d (a.go's chunks only)", emb.encoded, want)
+		}
+		for _, c := range idx.Chunks {
+			if c.Path == "c.md" {
+				t.Errorf("code index included doc chunk %+v", c)
+			}
+		}
+	})
+
+	t.Run("ignores mismatched model and chunker", func(t *testing.T) {
+		t.Parallel()
+		repo := writeIndexRepo(t)
+		ctx := render.WithEnv(t.Context(), "CLAUDE_PLUGIN_DATA="+t.TempDir(), cacheEnv+"=")
+		emb := &countingEmbedder{}
+		if _, err := Load(ctx, emb, repo, []ContentType{ContentCode, ContentDocs}, DefaultChunker(), "model-other"); err != nil {
+			t.Fatalf("other model Load: %v", err)
+		}
+		if _, err := Load(ctx, emb, repo, []ContentType{ContentCode, ContentDocs}, altChunker{}, "model-x"); err != nil {
+			t.Fatalf("alt chunker Load: %v", err)
+		}
+		emb.encoded = 0
+		idx, err := Load(ctx, emb, repo, []ContentType{ContentCode}, DefaultChunker(), "model-x")
+		if err != nil {
+			t.Fatalf("code Load: %v", err)
+		}
+		if idx.Reindexed != idx.TotalFiles || idx.TotalFiles != 2 {
+			t.Errorf("Reindexed=%d TotalFiles=%d, want 2 and 2", idx.Reindexed, idx.TotalFiles)
+		}
+		if emb.encoded != len(idx.Chunks) {
+			t.Errorf("embedded %d texts, want all %d chunks", emb.encoded, len(idx.Chunks))
+		}
+	})
+}
