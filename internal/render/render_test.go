@@ -291,7 +291,8 @@ func TestWithEnvReachesTheChild(t *testing.T) {
 
 func TestWithEnvSiblingsDoNotAlias(t *testing.T) {
 	t.Parallel()
-	seed := []string{"CCX_TEST_SIBLING_ENV="}
+	seed := make([]string, 0, 33)
+	seed = append(seed, "CCX_TEST_SIBLING_ENV=")
 	for range 32 {
 		base := WithEnv(t.Context(), seed...)
 		a := WithEnv(base, "CCX_TEST_SIBLING_ENV=a")
