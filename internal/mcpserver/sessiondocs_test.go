@@ -91,7 +91,25 @@ func TestListCreatedDocuments(t *testing.T) {
 
 	t.Run("defaults to CLAUDE_CODE_SESSION_ID", func(t *testing.T) {
 		t.Parallel()
-		ctx := render.WithEnv(t.Context(), "CAPTAIN_HOOK_STATE_DIR="+stateRoot, "CLAUDE_CODE_SESSION_ID="+sid)
+		ctx := render.WithEnv(t.Context(), "CAPTAIN_HOOK_STATE_DIR="+stateRoot, "CLAUDE_CODE_SESSION_ID="+sid, "PI_SESSION_ID=")
+		cs := connectTestServer(ctx, t)
+
+		out, isErr := callText(t, cs, "list_created_documents", map[string]any{})
+		if isErr {
+			t.Fatalf("list_created_documents returned error: %s", out)
+		}
+		var docs []sessiondocs.Document
+		if err := json.Unmarshal([]byte(out), &docs); err != nil {
+			t.Fatalf("json.Unmarshal(%q): %v", out, err)
+		}
+		if len(docs) != 3 || docs[0].Path != "/tmp/briefs/newest.md" {
+			t.Errorf("docs = %+v, want 3 docs starting with newest.md", docs)
+		}
+	})
+
+	t.Run("defaults to PI_SESSION_ID", func(t *testing.T) {
+		t.Parallel()
+		ctx := render.WithEnv(t.Context(), "CAPTAIN_HOOK_STATE_DIR="+stateRoot, "CLAUDE_CODE_SESSION_ID=", "PI_SESSION_ID="+sid)
 		cs := connectTestServer(ctx, t)
 
 		out, isErr := callText(t, cs, "list_created_documents", map[string]any{})
@@ -109,7 +127,7 @@ func TestListCreatedDocuments(t *testing.T) {
 
 	t.Run("missing session id errors", func(t *testing.T) {
 		t.Parallel()
-		ctx := render.WithEnv(t.Context(), "CAPTAIN_HOOK_STATE_DIR="+stateRoot, "CLAUDE_CODE_SESSION_ID=")
+		ctx := render.WithEnv(t.Context(), "CAPTAIN_HOOK_STATE_DIR="+stateRoot, "CLAUDE_CODE_SESSION_ID=", "PI_SESSION_ID=")
 		cs := connectTestServer(ctx, t)
 
 		out, isErr := callText(t, cs, "list_created_documents", map[string]any{})

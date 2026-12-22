@@ -119,7 +119,7 @@ func TestSessionDocsCLI(t *testing.T) {
 
 	t.Run("missing session id errors", func(t *testing.T) {
 		t.Parallel()
-		ctx := render.WithEnv(t.Context(), "CAPTAIN_HOOK_STATE_DIR="+stateRoot, "CLAUDE_CODE_SESSION_ID=")
+		ctx := render.WithEnv(t.Context(), "CAPTAIN_HOOK_STATE_DIR="+stateRoot, "CLAUDE_CODE_SESSION_ID=", "PI_SESSION_ID=")
 		root := NewRootCmd()
 		var out bytes.Buffer
 		root.SetOut(&out)

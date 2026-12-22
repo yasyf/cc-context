@@ -15,7 +15,7 @@ const envCodexThreadKey = harness.EnvCodexThreadID
 
 func cciClaimable(ctx context.Context) bool {
 	kind := harness.Detect(ctx)
-	return (kind == harness.KindClaudeCode || kind == harness.KindCodex) && render.LookPath(ctx, "cci") != ""
+	return (kind == harness.KindClaudeCode || kind == harness.KindCodex || kind == harness.KindPi) && render.LookPath(ctx, "cci") != ""
 }
 
 type cciOpened struct {
