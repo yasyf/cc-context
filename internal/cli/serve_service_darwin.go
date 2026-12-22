@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 
 	"github.com/yasyf/daemonkit/launchd"
@@ -13,14 +14,33 @@ import (
 	"github.com/yasyf/cc-context/internal/toolserver"
 )
 
+func resolveServeProgram(executable string, lookPath func(string) (string, error)) (string, error) {
+	execPath, err := filepath.Abs(executable)
+	if err != nil {
+		return "", fmt.Errorf("ccx serve install: resolve executable path: %w", err)
+	}
+	execInfo, err := os.Stat(execPath)
+	if err != nil {
+		return "", fmt.Errorf("ccx serve install: stat executable: %w", err)
+	}
+	if candidate, err := lookPath(filepath.Base(execPath)); err == nil {
+		if absCandidate, err := filepath.Abs(candidate); err == nil {
+			if candInfo, err := os.Stat(absCandidate); err == nil && os.SameFile(execInfo, candInfo) { //nolint:gosec
+				return absCandidate, nil
+			}
+		}
+	}
+	return execPath, nil
+}
+
 func serveServiceAgent() (launchd.Agent, error) {
 	executable, err := os.Executable()
 	if err != nil {
 		return launchd.Agent{}, fmt.Errorf("ccx serve install: resolve executable: %w", err)
 	}
-	program, err := filepath.EvalSymlinks(executable)
+	program, err := resolveServeProgram(executable, exec.LookPath)
 	if err != nil {
-		return launchd.Agent{}, fmt.Errorf("ccx serve install: resolve executable links: %w", err)
+		return launchd.Agent{}, err
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {

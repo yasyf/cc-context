@@ -1339,6 +1339,53 @@ func TestSuccessorDetectsBinaryReplacement(t *testing.T) {
 	}
 }
 
+func TestSuccessorDetectsHomebrewSymlinkUpgrade(t *testing.T) {
+	root := t.TempDir()
+	v1Bin := filepath.Join(root, "Cellar", "ccx", "1.0.0", "bin", "ccx")
+	if err := os.MkdirAll(filepath.Dir(v1Bin), 0o700); err != nil {
+		t.Fatalf("MkdirAll v1: %v", err)
+	}
+	writeExecutable(t, v1Bin, "#!/bin/sh\necho v1\n")
+
+	binDir := filepath.Join(root, "bin")
+	if err := os.MkdirAll(binDir, 0o700); err != nil {
+		t.Fatalf("MkdirAll bin: %v", err)
+	}
+	stableLink := filepath.Join(binDir, "ccx")
+	if err := os.Symlink(filepath.Join("..", "Cellar", "ccx", "1.0.0", "bin", "ccx"), stableLink); err != nil {
+		t.Fatalf("Symlink v1: %v", err)
+	}
+
+	succ, err := binarySuccessor(stableLink, stableLink)
+	if err != nil {
+		t.Fatalf("binarySuccessor: %v", err)
+	}
+	if got := succ(); got != "" {
+		t.Fatalf("before upgrade Successor() = %q, want empty", got)
+	}
+
+	v2Bin := filepath.Join(root, "Cellar", "ccx", "2.0.0", "bin", "ccx")
+	if err := os.MkdirAll(filepath.Dir(v2Bin), 0o700); err != nil {
+		t.Fatalf("MkdirAll v2: %v", err)
+	}
+	writeExecutable(t, v2Bin, "#!/bin/sh\necho v2\n")
+
+	tmpLink := filepath.Join(binDir, "ccx.next")
+	if err := os.Symlink(filepath.Join("..", "Cellar", "ccx", "2.0.0", "bin", "ccx"), tmpLink); err != nil {
+		t.Fatalf("Symlink v2: %v", err)
+	}
+	if err := os.Rename(tmpLink, stableLink); err != nil {
+		t.Fatalf("Rename symlink: %v", err)
+	}
+	if err := os.RemoveAll(filepath.Join(root, "Cellar", "ccx", "1.0.0")); err != nil {
+		t.Fatalf("RemoveAll v1: %v", err)
+	}
+
+	if got := succ(); got != stableLink {
+		t.Fatalf("after upgrade Successor() = %q, want %q", got, stableLink)
+	}
+}
+
 func TestProgressSerializedBeforeToolsResult(t *testing.T) {
 	p := proxy.New()
 	t.Cleanup(func() { _ = p.Close(context.Background()) })
