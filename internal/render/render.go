@@ -208,7 +208,7 @@ type envKey struct{}
 // names a variable for one child still outranks it. Nesting accumulates: the
 // inner context's entries follow the outer's and win.
 func WithEnv(ctx context.Context, env ...string) context.Context {
-	return context.WithValue(ctx, envKey{}, append(EnvFrom(ctx), env...))
+	return context.WithValue(ctx, envKey{}, slices.Clip(slices.Concat(EnvFrom(ctx), env)))
 }
 
 // EnvFrom returns the environment ctx carries for its children, nil when it
