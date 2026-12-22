@@ -1479,9 +1479,15 @@ func TestBuildCallEnvMapsHarnessAndSession(t *testing.T) {
 	}
 
 	gotPi := buildCallEnv(nil, "pi", "sess-2")
-	wantPi := []string{"CLAUDE_CODE_SESSION_ID=sess-2", "CCX_HARNESS=none"}
+	wantPi := []string{"PI_SESSION_ID=sess-2", "CCX_HARNESS=pi"}
 	if !slices.Equal(gotPi, wantPi) {
 		t.Fatalf("buildCallEnv(pi) = %v, want %v", gotPi, wantPi)
+	}
+
+	gotPiOverride := buildCallEnv(map[string]string{"PI_SESSION_ID": "explicit-pi"}, "pi", "sess-4")
+	wantPiOverride := []string{"PI_SESSION_ID=explicit-pi", "CCX_HARNESS=pi"}
+	if !slices.Equal(gotPiOverride, wantPiOverride) {
+		t.Fatalf("buildCallEnv(pi override) = %v, want %v", gotPiOverride, wantPiOverride)
 	}
 
 	gotOverride := buildCallEnv(map[string]string{"CCX_HARNESS": "claude", "CLAUDE_CODE_SESSION_ID": "explicit"}, "pi", "sess-3")

@@ -8327,6 +8327,7 @@ func TestShipNoWatchDefaultsFromTheEnvironmentUnlessTheFlagIsNamed(t *testing.T)
 		{"a Cursor IDE session skips the watch", []string{harness.EnvCursorVersion + "=1.0"}, false, false, true},
 		{"a Cursor Cloud Agent skips the watch", []string{harness.EnvCursorAgentSocket + "=/tmp/s"}, false, false, true},
 		{"a Grok session skips the watch", []string{harness.EnvGrokSessionID + "=g1"}, false, false, true},
+		{"a pi session skips the watch", []string{harness.EnvPiSessionID + "=p1"}, false, false, true},
 		{"named --no-watch=false watches in an agent session", []string{envClaudeSessionKey + "=s1", envShipNoWatch + "=1"}, true, false, false},
 		{"named --no-watch skips in a person's shell", nil, true, true, true},
 	}

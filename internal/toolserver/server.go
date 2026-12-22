@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yasyf/cc-context/internal/harness"
 	"github.com/yasyf/cc-context/internal/mcpserver"
 	"github.com/yasyf/cc-context/internal/render"
 	"github.com/yasyf/cc-context/internal/version"
@@ -821,36 +822,43 @@ func buildCallEnv(env map[string]string, callerHarness, sessionID string) []stri
 	hasHarness := false
 	for _, k := range keys {
 		switch k {
-		case "CLAUDE_CODE_SESSION_ID":
+		case harness.EnvClaudeSessionID, harness.EnvPiSessionID:
 			hasSession = true
-		case "CCX_HARNESS":
+		case harness.EnvOverride:
 			hasHarness = true
 		}
 		out = append(out, k+"="+env[k])
 	}
 	if !hasSession && sessionID != "" {
-		out = append(out, "CLAUDE_CODE_SESSION_ID="+sessionID)
+		out = append(out, sessionEnvKey(callerHarness)+"="+sessionID)
 	}
 	if !hasHarness {
 		if mapped := mapCallHarness(callerHarness); mapped != "" {
-			out = append(out, "CCX_HARNESS="+mapped)
+			out = append(out, harness.EnvOverride+"="+mapped)
 		}
 	}
 	return out
 }
 
+func sessionEnvKey(h string) string {
+	if h == "pi" {
+		return harness.EnvPiSessionID
+	}
+	return harness.EnvClaudeSessionID
+}
+
 func mapCallHarness(h string) string {
 	switch h {
 	case "claude-code":
-		return "claude"
+		return string(harness.KindClaudeCode)
 	case "codex":
-		return "codex"
+		return string(harness.KindCodex)
 	case "cursor-ide", "cursor-cli":
-		return "cursor"
+		return string(harness.KindCursorIDE)
 	case "cursor-cloud":
-		return "cursor-cloud"
+		return string(harness.KindCursorCloud)
 	case "pi":
-		return "none"
+		return string(harness.KindPi)
 	default:
 		return ""
 	}

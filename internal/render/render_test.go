@@ -289,6 +289,27 @@ func TestWithEnvReachesTheChild(t *testing.T) {
 	}
 }
 
+func TestWithEnvSiblingsDoNotAlias(t *testing.T) {
+	t.Parallel()
+	seed := make([]string, 0, 33)
+	seed = append(seed, "CCX_TEST_SIBLING_ENV=")
+	for range 32 {
+		base := WithEnv(t.Context(), seed...)
+		a := WithEnv(base, "CCX_TEST_SIBLING_ENV=a")
+		b := WithEnv(base, "CCX_TEST_SIBLING_ENV=b")
+		if got := Getenv(a, "CCX_TEST_SIBLING_ENV"); got != "a" {
+			t.Fatalf("len=%d: Getenv(a) = %q, want a", len(seed), got)
+		}
+		if got := Getenv(b, "CCX_TEST_SIBLING_ENV"); got != "b" {
+			t.Fatalf("len=%d: Getenv(b) = %q, want b", len(seed), got)
+		}
+		if got := Getenv(base, "CCX_TEST_SIBLING_ENV"); got != "" {
+			t.Fatalf("len=%d: Getenv(base) = %q, want empty", len(seed), got)
+		}
+		seed = append(seed, "CCX_TEST_PAD=1")
+	}
+}
+
 func TestChildTurnsOffCommitGraphWritesAndSubmoduleFetches(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses /bin/sh to read env")
