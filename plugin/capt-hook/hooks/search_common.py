@@ -258,13 +258,26 @@ class SearchTargets(CustomCommandLineCondition):
 
 
 def is_transcript_path(p: str) -> bool:
-    """Whether a path is a session transcript under the Claude or Cursor projects store, or a dir/glob reaching one.
+    """Whether a path is a session transcript under the Claude, Cursor, or pi store, or a dir/glob reaching one.
 
     The store, a project, a session, and its ``subagents`` (or Cursor ``agent-transcripts``) dir hold
     transcripts; a ``jsonl`` file sits at the session or agent level. A session's ``tool-results`` and
     a project's ``memory`` hold none.
     """
     segs = [seg for seg in p.split("/") if seg]
+    triples = list(zip(segs, segs[1:], segs[2:]))
+    if (
+        start := next((i + 3 for i, triple in enumerate(triples) if triple == (".pi", "agent", "sessions")), None)
+    ) is not None:
+        match segs[start:]:
+            case [] | [_]:
+                return True
+            case [_, *under] if any(map(has_glob, under)):
+                return globs_transcript(under)
+            case [_, leaf]:
+                return leaf.endswith(TRANSCRIPT_SUFFIX)
+            case _:
+                return False
     pairs = list(zip(segs, segs[1:]))
     if (start := next((i + 2 for i, pair in enumerate(pairs) if pair == (".cursor", "projects")), None)) is not None:
         match segs[start:]:

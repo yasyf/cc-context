@@ -32,8 +32,8 @@ BROAD_SEGMENT = re.compile(r"^(?:\[[^\]]*\]|\{[^}]*\}|[*?])+$")
 
 
 def mcp_repo_find(tool: str) -> bool:
-    """Whether ``tool`` is the cc-context ``ccx_repo_find`` MCP tool (Claude server-pinned or Cursor ``MCP:``)."""
-    if tool == "MCP:ccx_repo_find":
+    """Whether ``tool`` is the cc-context ``ccx_repo_find`` tool (MCP server-pinned, Cursor ``MCP:``, or bare)."""
+    if tool in ("ccx_repo_find", "MCP:ccx_repo_find"):
         return True
     match tool.split("__", 2):
         case ["mcp", server, "ccx_repo_find"] if server in CCX_SERVERS:
@@ -116,6 +116,8 @@ nudge(
             pattern="ccx repo overview"
         ),
         Input(tool="mcp__cc-context__ccx_repo_find", tool_input={"globs": ["**"]}): Warn(),
+        Input(tool="ccx_repo_find", tool_input={"globs": ["**"]}): Warn(pattern="ccx repo overview"),
+        Input(tool="ccx_repo_find", tool_input={"globs": ["internal/**"]}): Allow(),
         Input(tool="mcp__cc-context__ccx_repo_find", tool_input={"globs": []}): Warn(),
         Input(tool="mcp__cc-context__ccx_repo_find", tool_input={"globs": None}): Warn(),
         Input(tool="mcp__cc-context__ccx_repo_find", tool_input={}): Allow(),

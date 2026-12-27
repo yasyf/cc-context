@@ -36,7 +36,10 @@ from cc_transcript.models import AssistantEvent, ToolUseBlock
 from pydantic import BaseModel, Field
 from spawnllm import Binary, BinaryAnswer
 
-WRITE_TOOLS = frozenset({"Write", "Edit"})
+from .common import SHELL_TOOLS
+
+WRITE_TOOLS = ("Write", "Edit", "MultiEdit", "StrReplace")
+RESUME_SOURCES = frozenset({"compact", "resume", "fork", "reload"})
 CLOSED_COMMITMENT_STATUSES = frozenset({"done", "dropped"})
 CC_NOTES_INSTALL_DIRS = (Path("/opt/homebrew/bin"), Path("/usr/local/bin"), Path.home() / ".local" / "bin")
 TITLE_CAP = 80
@@ -162,9 +165,9 @@ def bash_md_targets(command: str) -> list[Path]:
 
 def md_targets(name: str, tool_input: Mapping[str, Any]) -> list[Path]:
     if name in WRITE_TOOLS:
-        path = str(tool_input.get("file_path") or "")
+        path = str(tool_input.get("file_path") or tool_input.get("path") or "")
         return [Path(path)] if path.lower().endswith(".md") else []
-    if name == "Bash":
+    if name in SHELL_TOOLS:
         return bash_md_targets(str(tool_input.get("command") or ""))
     return []
 
@@ -390,7 +393,7 @@ class NeedsDocumentsBackfill(CustomCondition):
 
 class CompactResume(CustomCondition):
     def check(self, evt: BaseHookEvent) -> bool:
-        return not evt.is_subagent and isinstance(evt, SessionStartEvent) and evt.source == "compact"
+        return not evt.is_subagent and isinstance(evt, SessionStartEvent) and evt.source in RESUME_SOURCES
 
 
 class PendingDocumentPick(CustomCondition):
@@ -403,11 +406,13 @@ class PendingDocumentPick(CustomCondition):
 
 @on(
     Event.PostToolUse,
-    only_if=[Tool("Write|Edit|Bash")],
+    only_if=[Tool(*WRITE_TOOLS, *SHELL_TOOLS)],
     skip_if=[FromSubagent()],
     tests={
         Input(tool="Write", file="/tmp/plan.md"): Allow(),
         Input(tool="Edit", file="/tmp/notes.md", state=[CreatedDocuments()]): Allow(),
+        Input(tool="MultiEdit", file="/tmp/multi.md", state=[CreatedDocuments()]): Allow(),
+        Input(tool="StrReplace", tool_input={"path": "/tmp/replaced.md"}, state=[CreatedDocuments()]): Allow(),
         Input(tool="Bash", command="cat <<'EOF' > /tmp/brief.md\nhello\nEOF", state=[CreatedDocuments()]): Allow(),
         Input(tool="Write", file="/tmp/main.py", state=[CreatedDocuments()]): Allow(),
         Input(tool="Read", file="/tmp/plan.md"): Allow(),
@@ -419,7 +424,7 @@ def record_documents(evt: PostToolUseEvent) -> HookResult | None:
         return None
     tool_name = evt.tool_name or ""
     targets = md_targets(tool_name, evt.input.raw)
-    is_bash = tool_name == "Bash"
+    is_bash = tool_name in SHELL_TOOLS
     if not targets and not is_bash:
         return None
     if targets:
@@ -472,7 +477,8 @@ def backfill_documents(evt: PostToolUseEvent) -> None:
     targets: list[Path] = []
     seen: set[str] = set()
     earliest: datetime | None = None
-    if (root := next(tree_lines(evt, '"tool_use"', ".md"), None)) is not None:
+    tool_needle = '"toolCall"' if reqenv.provider() == "pi" else '"tool_use"'
+    if (root := next(tree_lines(evt, tool_needle, ".md"), None)) is not None:
         _, session = root
         for event in session.events:
             if not isinstance(event, AssistantEvent) or event.meta.is_sidechain:
@@ -715,6 +721,21 @@ def select_compact_documents(evt: PreCompactEvent) -> None:
                 r"`list_created_documents` \(ccx MCP, session sess-2\) or `ccx session docs sess-2` lists them\."
             )
         ),
+        Input(
+            source="resume",
+            session_id="sess-r",
+            state=[DocumentPick(generation=1, done=True, total=2, outcome="none")],
+        ): Warn(pattern=r"ccx session docs sess-r"),
+        Input(
+            source="fork",
+            session_id="sess-f",
+            state=[DocumentPick(generation=1, done=True, total=2, outcome="none")],
+        ): Warn(pattern=r"ccx session docs sess-f"),
+        Input(
+            source="reload",
+            session_id="sess-l",
+            state=[DocumentPick(generation=1, done=True, total=2, outcome="none")],
+        ): Warn(pattern=r"ccx session docs sess-l"),
         Input(
             source="compact",
             agent_id="lane-1",

@@ -47,11 +47,13 @@ class TestMcpRepoFind:
         [
             ("mcp__cc-context__ccx_repo_find", True),
             ("mcp__plugin_cc-context_cc-context__ccx_repo_find", True),
+            ("ccx_repo_find", True),
+            ("MCP:ccx_repo_find", True),
             ("mcp__other__ccx_repo_find", False),
             ("mcp__cc-context__ccx_code_grep", False),
             ("Bash", False),
         ],
-        ids=["direct", "plugin", "foreign_server", "other_tool", "not_mcp"],
+        ids=["direct", "plugin", "bare", "cursor", "foreign_server", "other_tool", "not_mcp"],
     )
     def test_mcp_repo_find(self, tool: str, want: bool) -> None:
         assert mcp_repo_find(tool) is want
