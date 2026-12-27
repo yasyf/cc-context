@@ -727,18 +727,26 @@ def select_compact_documents(evt: PreCompactEvent) -> None:
         Input(
             source="resume",
             session_id="sess-r",
+            env={"CAPT_HOOK_PROVIDER": "pi"},
             state=[DocumentPick(generation=1, done=True, total=2, outcome="none")],
         ): Warn(pattern=r"ccx session docs sess-r"),
         Input(
             source="fork",
             session_id="sess-f",
+            env={"CAPT_HOOK_PROVIDER": "pi"},
             state=[DocumentPick(generation=1, done=True, total=2, outcome="none")],
         ): Warn(pattern=r"ccx session docs sess-f"),
         Input(
             source="reload",
             session_id="sess-l",
+            env={"CAPT_HOOK_PROVIDER": "pi"},
             state=[DocumentPick(generation=1, done=True, total=2, outcome="none")],
         ): Warn(pattern=r"ccx session docs sess-l"),
+        Input(
+            source="resume",
+            session_id="sess-c",
+            state=[DocumentPick(generation=1, done=True, total=2, outcome="none")],
+        ): Allow(),
         Input(
             source="compact",
             agent_id="lane-1",
