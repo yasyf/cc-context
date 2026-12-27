@@ -39,7 +39,8 @@ from spawnllm import Binary, BinaryAnswer
 from .common import SHELL_TOOLS
 
 WRITE_TOOLS = ("Write", "Edit", "MultiEdit", "StrReplace")
-RESUME_SOURCES = frozenset({"compact", "resume", "fork", "reload"})
+RESUME_SOURCES = frozenset({"compact"})
+PI_RESUME_SOURCES = RESUME_SOURCES | {"resume", "fork", "reload"}
 CLOSED_COMMITMENT_STATUSES = frozenset({"done", "dropped"})
 CC_NOTES_INSTALL_DIRS = (Path("/opt/homebrew/bin"), Path("/usr/local/bin"), Path.home() / ".local" / "bin")
 TITLE_CAP = 80
@@ -393,7 +394,9 @@ class NeedsDocumentsBackfill(CustomCondition):
 
 class CompactResume(CustomCondition):
     def check(self, evt: BaseHookEvent) -> bool:
-        return not evt.is_subagent and isinstance(evt, SessionStartEvent) and evt.source in RESUME_SOURCES
+        return not evt.is_subagent and isinstance(evt, SessionStartEvent) and evt.source in (
+            PI_RESUME_SOURCES if reqenv.provider() == "pi" else RESUME_SOURCES
+        )
 
 
 class PendingDocumentPick(CustomCondition):
