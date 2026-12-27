@@ -137,7 +137,7 @@ class TestPiToolAliases:
         _, _, outcomes = dispatch_pi(
             headtail_rewrites,
             "tool_call",
-            {"toolName": "bash", "input": {"command": "head -n 20 f.go"}, "sessionId": PI_SESSION},
+            {"toolName": "bash", "input": {"command": f"head -n 20 {target}"}, "sessionId": PI_SESSION},
             session_dir=tmp_path / "s",
             state_dir=tmp_path / "state",
             cwd=tmp_path,
@@ -147,7 +147,7 @@ class TestPiToolAliases:
         _, res, env = hits[0]
         assert res.action is Action.rewrite
         assert env is not None
-        assert env["updatedInput"] == {"command": "/usr/local/bin/ccx code read f.go --section 1-20"}
+        assert env["updatedInput"] == {"command": f"/usr/local/bin/ccx code read {target} --section 1-20"}
 
     def test_bash_gh_polling_loop_blocked_with_monitor_guidance(self, tmp_path: Path) -> None:
         _, _, outcomes = dispatch_pi(
