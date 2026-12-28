@@ -18,7 +18,7 @@ func TestNamesNeverForgetAPathOrItsLaneName(t *testing.T) {
 	}{
 		{"the same path", cut.Path, cut, true},
 		{"the same lane under another worktree root", "/Users/u/repos/claude/worktrees/cc-context/engine", cut, true},
-		{"the same lane name in another repository", "/Users/u/repos/claude/worktrees/monorepo/engine", Use{}, false},
+		{"the same lane name in another repository", "/Users/u/repos/claude/worktrees/other-repo/engine", Use{}, false},
 		{"another lane in the same repository", "/Users/u/repos/claude/worktrees/cc-context/engine-2", Use{}, false},
 	}
 	for _, tt := range tests {

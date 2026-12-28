@@ -12,8 +12,8 @@ import (
 const (
 	prSkipHead      = "a37cf143f3cf1022fcb1c106059b3fb336e44203"
 	prSkipChildHead = "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
-	prSkipBuild     = "https://buildkite.com/forge/test/builds/78197"
-	prFullBuild     = "https://buildkite.com/forge/test/builds/78300"
+	prSkipBuild     = "https://buildkite.com/acme/test/builds/78197"
+	prFullBuild     = "https://buildkite.com/acme/test/builds/78300"
 )
 
 var prBuildkiteJobs = map[string]string{
@@ -65,16 +65,16 @@ func TestPRStatusGradesARedundantSkipByTheFullRunItDeferredTo(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			_, client := stubPRInfo(t, prInfoOpen)
 			github := stubPRState(t, prPoll(`"p0":`+prSkippedNode()))
-			github.pull("/repos/Forge-AI/monorepo/pulls", tt.child)
-			github.pull("/repos/Forge-AI/monorepo/commits/"+prSkipChildHead+"/status", `{"statuses":[{"context":"buildkite/test","state":"success","target_url":"`+prFullBuild+`"}]}`)
-			github.pull("/repos/Forge-AI/monorepo/compare/"+prSkipHead+"..."+prSkipChildHead, `{"status":"ahead"}`)
+			github.pull("/repos/acme/app/pulls", tt.child)
+			github.pull("/repos/acme/app/commits/"+prSkipChildHead+"/status", `{"statuses":[{"context":"buildkite/test","state":"success","target_url":"`+prFullBuild+`"}]}`)
+			github.pull("/repos/acme/app/compare/"+prSkipHead+"..."+prSkipChildHead, `{"status":"ahead"}`)
 			stubBuildkite(t, tt.token)
 
-			out, err := runPRStatusCmd(t, client, "--repo", "Forge-AI/monorepo", "25131")
+			out, err := runPRStatusCmd(t, client, "--repo", "acme/app", "25131")
 			if err != nil {
 				t.Fatalf("pr status: %v", err)
 			}
-			if want := "Forge-AI/monorepo#25131  not queued · open · " + tt.want + "\n"; !strings.HasSuffix(out, want) || strings.Contains(out, "kept GitHub's verdict") != (tt.token == "") {
+			if want := "acme/app#25131  not queued · open · " + tt.want + "\n"; !strings.HasSuffix(out, want) || strings.Contains(out, "kept GitHub's verdict") != (tt.token == "") {
 				t.Errorf("report = %q, want it to end %q and warn only on an unreadable build", out, want)
 			}
 		})
@@ -82,7 +82,7 @@ func TestPRStatusGradesARedundantSkipByTheFullRunItDeferredTo(t *testing.T) {
 }
 
 func TestPRStatusProvesOnlyABuildkiteBuildsOwnStatus(t *testing.T) {
-	const failedBuild = "https://buildkite.com/forge/test/builds/78296"
+	const failedBuild = "https://buildkite.com/acme/test/builds/78296"
 	checks := `"checks":{"nodes":[{"commit":{"oid":"` + prNodeHead + `","status":{"state":"SUCCESS"},"statusCheckRollup":{"state":"SUCCESS","contexts":{"nodes":[` +
 		`{"__typename":"StatusContext","context":"buildkite/test","state":"SUCCESS","targetUrl":"` + prFullBuild + `"},` +
 		`{"__typename":"StatusContext","context":"emergency-head","state":"SUCCESS","targetUrl":"` + failedBuild + `"}]}}}}]}`
@@ -90,11 +90,11 @@ func TestPRStatusProvesOnlyABuildkiteBuildsOwnStatus(t *testing.T) {
 	stubPRState(t, prPoll(`"p0":`+strings.Replace(prNode(25131, "OPEN", prComments()), `"checks":{"nodes":[]}`, checks, 1)))
 	stubBuildkite(t, "bk-test")
 
-	out, err := runPRStatusCmd(t, client, "--repo", "Forge-AI/monorepo", "25131")
+	out, err := runPRStatusCmd(t, client, "--repo", "acme/app", "25131")
 	if err != nil {
 		t.Fatalf("pr status: %v", err)
 	}
-	if want := "Forge-AI/monorepo#25131  not queued · open · ci green · approved · landable\n"; !strings.HasSuffix(out, want) {
+	if want := "acme/app#25131  not queued · open · ci green · approved · landable\n"; !strings.HasSuffix(out, want) {
 		t.Errorf("report = %q, want it to end %q: emergency-head links a failed build it did not report", out, want)
 	}
 }

@@ -570,7 +570,7 @@ func TestVcsPushKeepsAParentGraphiteRestackedOnTheRemote(t *testing.T) {
 }
 
 // TestVcsPushKeepsAParentReplayedPastItsStaleTrackingRef is #44843 in
-// Forge-AI/monorepo: Graphite replayed the parent on the remote, the branch was
+// acme/app: Graphite replayed the parent on the remote, the branch was
 // pushed onto that head, and this clone's tracking ref for the parent still held
 // the old one, so push re-tracked the branch off its live parent.
 func TestVcsPushKeepsAParentReplayedPastItsStaleTrackingRef(t *testing.T) {
@@ -659,7 +659,7 @@ func TestVcsPushRefusesAChildOffItsParentsPushedHead(t *testing.T) {
 	}
 }
 
-// TestPushAndShipRefuseARebaseStoppedOnItsBase is Forge-AI/monorepo#50894: a
+// TestPushAndShipRefuseARebaseStoppedOnItsBase is acme/app#50894: a
 // rebase of a branch with an open pull request stopped on a conflict in its first
 // commit, HEAD sat on the base, and a force push from there set the pull
 // request's head to its base, which GitHub closed.
@@ -702,7 +702,7 @@ func TestPushAndShipRefuseARebaseStoppedOnItsBase(t *testing.T) {
 	}
 }
 
-// TestPushRefusesAHeadThePullRequestsBaseHolds is Forge-AI/monorepo#50896: the
+// TestPushRefusesAHeadThePullRequestsBaseHolds is acme/app#50896: the
 // first push of a branch reset to dev's tip gave its open pull request no
 // commits over its base, and GitHub closed it.
 func TestPushRefusesAHeadThePullRequestsBaseHolds(t *testing.T) {

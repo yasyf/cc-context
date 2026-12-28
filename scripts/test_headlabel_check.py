@@ -116,10 +116,10 @@ class HeadlabelTest(unittest.TestCase):
 
     def test_no_argument_defaults(self):
         args = headlabel.arguments([])
-        self.assertEqual(args.repo, "/Users/yasyf/.orca/workspaces/monorepo/monorepo/amberjack")
-        self.assertEqual(args.drive, "durable-agents-rebuild")
-        self.assertEqual(str(args.cursor), "/Users/yasyf/.claude/scratch/durable-agents-rebuild/drive-watchdog/headlabel.internal-seq.cursor")
-        self.assertEqual(args.initial_seq, 147940)
+        self.assertEqual(args.repo, ".")
+        self.assertEqual(args.drive, "default")
+        self.assertEqual(str(args.cursor), "headlabel.internal-seq.cursor")
+        self.assertEqual(args.initial_seq, 0)
 
     def test_legacy_cursor_writers_cannot_change_internal_sequence_state(self):
         legacy = self.root / "headlabel.cursor"
@@ -349,7 +349,7 @@ class HeadlabelTest(unittest.TestCase):
     def test_original_27_line_negative_and_generated_metadata_work(self):
         before = json.loads((ROOT / "testdata" / "headlabel-before.json").read_text())
         self.assertEqual(hashlib.sha256(before["source"].encode()).hexdigest(), before["sha256"])
-        self.assertEqual(before["sha256"], "e6d98a198a023919517ea36f40603e0b0982be1167f3f4702d13471c8cceacee")
+        self.assertEqual(before["sha256"], "ca942a229295c24a46112f9f1f784227f06c8fbe5c52064a13f5cc0bb5cf7cc7")
         for size in (32, 10000):
             with self.subTest(generated_metadata=size):
                 self.repo = self.audit_repo(f"work-{size}")

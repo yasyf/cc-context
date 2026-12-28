@@ -154,14 +154,14 @@ func TestStackGraphQLReadTakesTheLandedBaseFromThePullRequestsTimeline(t *testin
 	payload := `{"number": 52772, "baseRefName": "dev", "headRefOid": "17454031", "state": "OPEN", "retargets": {"nodes": [
 		{"__typename": "BaseRefChangedEvent"},
 		{"__typename": "BaseRefForcePushedEvent", "beforeCommit": {"oid": "49797e37"}, "afterCommit": {"oid": "ada43255"}},
-		{"__typename": "AutomaticBaseChangeSucceededEvent", "oldBase": "sandsql-joint-commit", "newBase": "dev"}]}}`
+		{"__typename": "AutomaticBaseChangeSucceededEvent", "oldBase": "db-joint-commit", "newBase": "dev"}]}}`
 	var n stackPRNode
 	if err := json.Unmarshal([]byte(payload), &n); err != nil {
 		t.Fatal(err)
 	}
 	pr := stackGraphQLRead("sharding-table-map", n).pr
-	if pr.LandedBase != "sandsql-joint-commit" || !slices.Equal(pr.LandedHeads, []string{"49797e37", "ada43255"}) {
-		t.Errorf("landed base = %q %v, want sandsql-joint-commit [49797e37 ada43255]", pr.LandedBase, pr.LandedHeads)
+	if pr.LandedBase != "db-joint-commit" || !slices.Equal(pr.LandedHeads, []string{"49797e37", "ada43255"}) {
+		t.Errorf("landed base = %q %v, want db-joint-commit [49797e37 ada43255]", pr.LandedBase, pr.LandedHeads)
 	}
 }
 

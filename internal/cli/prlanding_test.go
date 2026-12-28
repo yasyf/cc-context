@@ -68,16 +68,16 @@ func TestPRLandingVerdict(t *testing.T) {
 
 // TestQueueMergedLine pins the bullet that separates the queue's landing from
 // its drop, both of which close the pull request under the same account. The
-// merged body is Forge-AI/monorepo#20486's activity comment; the dropped one is
+// merged body is acme/app#20486's activity comment; the dropped one is
 // #20260, closed when its base branch was deleted and never landed.
 func TestQueueMergedLine(t *testing.T) {
 	t.Parallel()
 	const merged = "### Merge activity\n\n* **Sep 15, 5:40 PM UTC**: `yasyf` added this pull request to the " +
-		"[Graphite merge queue](https://app.graphite.com/merges?org=Forge-AI&repo=monorepo).\n" +
+		"[Graphite merge queue](https://app.graphite.com/merges?org=acme&repo=app).\n" +
 		"* **Sep 15, 5:44 PM UTC**: Merged by the [Graphite merge queue]" +
-		"(https://app.graphite.com/merges?org=Forge-AI&repo=monorepo) via draft PR: [#20499](https://app.graphite.com)."
+		"(https://app.graphite.com/merges?org=acme&repo=app) via draft PR: [#20499](https://app.graphite.com)."
 	const dropped = "### Merge activity\n\n* **Sep 15, 1:40 PM UTC**: `yasyf` added this pull request to the " +
-		"[Graphite merge queue](https://app.graphite.com/merges?org=Forge-AI&repo=monorepo).\n" +
+		"[Graphite merge queue](https://app.graphite.com/merges?org=acme&repo=app).\n" +
 		"* **Sep 15, 1:43 PM UTC**: Removed this pull request from the Graphite merge queue."
 	tests := []struct {
 		name string

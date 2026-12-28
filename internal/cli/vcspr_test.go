@@ -19,7 +19,7 @@ import (
 	"github.com/yasyf/cc-context/internal/workspace"
 )
 
-// Graphite's pull-request-info answers for Forge-AI/monorepo on 2026-09-24:
+// Graphite's pull-request-info answers for acme/app on 2026-09-24:
 // #25121 enqueued from the Graphite web UI with no merge label, #25131 open and
 // never enqueued, #25116 landed by the queue (GitHub reads it CLOSED with a null
 // mergedAt, and Graphite keeps isInGraphiteMq set), and #23925 still carrying a
@@ -39,17 +39,17 @@ const (
 const (
 	prInfoEvicted     = `{"prNumber":26918,"state":"OPEN","baseRefName":"dev","mergeQueueStatus":{"isInGraphiteMq":true,"enqueuedCommit":"a37cf143f3cf1022fcb1c106059b3fb336e44203"},"mergeCommitSha":null}`
 	prActivityEvicted = "### Merge activity\n\n" +
-		"* **Sep 28, 3:29 PM UTC**: The merge label 'merge' was detected. This PR will be added to the [Graphite merge queue](https://app.graphite.com/merges?org=Forge-AI&repo=monorepo) once it meets the requirements.\n" +
-		"* **Sep 28, 3:29 PM UTC**: `yasyf` added this pull request to the [Graphite merge queue](https://app.graphite.com/merges?org=Forge-AI&repo=monorepo).\n" +
-		"* **Sep 28, 3:32 PM UTC**: The [Graphite merge queue](https://app.graphite.com/merges?org=Forge-AI&repo=monorepo) couldn't merge this PR because **it had merge conflicts**."
+		"* **Sep 28, 3:29 PM UTC**: The merge label 'merge' was detected. This PR will be added to the [Graphite merge queue](https://app.graphite.com/merges?org=acme&repo=app) once it meets the requirements.\n" +
+		"* **Sep 28, 3:29 PM UTC**: `yasyf` added this pull request to the [Graphite merge queue](https://app.graphite.com/merges?org=acme&repo=app).\n" +
+		"* **Sep 28, 3:32 PM UTC**: The [Graphite merge queue](https://app.graphite.com/merges?org=acme&repo=app) couldn't merge this PR because **it had merge conflicts**."
 )
 
-// #45147 in Forge-AI/monorepo on 2026-10-30: Graphite timed its batch out and
+// #45147 in acme/app on 2026-10-30: Graphite timed its batch out and
 // removed it, while mergeability-status still read WAITING_TO_MERGE.
 const prActivityTimedOut = "### Merge activity\n\n" +
-	"* **Oct 30, 1:37 AM UTC**: `yasyf` added this pull request to the [Graphite merge queue](https://app.graphite.com/merges?org=Forge-AI&repo=monorepo).\n" +
-	"* **Oct 30, 1:43 AM UTC**: CI is running for this pull request on a draft pull request ([#45373](https://app.graphite.com/github/pr/Forge-AI/monorepo/45373)) due to your merge queue CI optimization settings.\n" +
-	"* **Oct 30, 1:58 AM UTC**: This pull request was removed from the [Graphite merge queue](https://app.graphite.com/merges?org=Forge-AI&repo=monorepo) because the batch it was included in timed out. Please re-enqueue the PR to retry merge."
+	"* **Oct 30, 1:37 AM UTC**: `yasyf` added this pull request to the [Graphite merge queue](https://app.graphite.com/merges?org=acme&repo=app).\n" +
+	"* **Oct 30, 1:43 AM UTC**: CI is running for this pull request on a draft pull request ([#45373](https://app.graphite.com/github/pr/acme/app/45373)) due to your merge queue CI optimization settings.\n" +
+	"* **Oct 30, 1:58 AM UTC**: This pull request was removed from the [Graphite merge queue](https://app.graphite.com/merges?org=acme&repo=app) because the batch it was included in timed out. Please re-enqueue the PR to retry merge."
 
 func decodePRInfo(t *testing.T, body string) gtapi.PullRequestInfo {
 	t.Helper()
@@ -90,7 +90,7 @@ func TestClassifyPRQueue(t *testing.T) {
 		},
 		{
 			"re-admitted after an eviction",
-			prInfoEvicted, "", prActivityEvicted + "\n* **Sep 28, 4:02 PM UTC**: `yasyf` added this pull request to the [Graphite merge queue](https://app.graphite.com/merges?org=Forge-AI&repo=monorepo).",
+			prInfoEvicted, "", prActivityEvicted + "\n* **Sep 28, 4:02 PM UTC**: `yasyf` added this pull request to the [Graphite merge queue](https://app.graphite.com/merges?org=acme&repo=app).",
 			prQueueReport{Number: 26918, Queue: prQueueQueued, State: "OPEN", Base: "dev", Enqueued: "a37cf143f3cf1022fcb1c106059b3fb336e44203"},
 		},
 		{
@@ -109,7 +109,7 @@ func TestClassifyPRQueue(t *testing.T) {
 	}
 }
 
-// #31667 in Forge-AI/monorepo on 2026-10-07: its batch failed CI and Graphite
+// #31667 in acme/app on 2026-10-07: its batch failed CI and Graphite
 // retested it alone on draft #31686. pull-request-info dropped isInGraphiteMq
 // while mergeability-status read FAILURE_HANDLING.
 const prInfoFailureHandling = `{"prNumber":31667,"state":"OPEN","baseRefName":"dev","mergeQueueStatus":{"isInGraphiteMq":false,"enqueuedCommit":""},"mergeCommitSha":null}`
@@ -264,13 +264,13 @@ func TestPRStatusReportsEachQueueState(t *testing.T) {
 		`"p2":`+prNode(25131, "OPEN", prComments("LGTM")),
 	))
 
-	out, err := runPRStatusCmd(t, client, "--repo", "Forge-AI/monorepo", "25121", "#25131", "25116")
+	out, err := runPRStatusCmd(t, client, "--repo", "acme/app", "25121", "#25131", "25116")
 	if err != nil {
 		t.Fatalf("pr status: %v", err)
 	}
-	want := "Forge-AI/monorepo#25121  queued · enqueued b103a576 into dev · ci none · approved · queued\n" +
-		"Forge-AI/monorepo#25131  not queued · open · ci none · approved · blocked:no-ci\n" +
-		"Forge-AI/monorepo#25116  landed · squash 9cc33f05 on dev · approved · landed\n"
+	want := "acme/app#25121  queued · enqueued b103a576 into dev · ci none · approved · queued\n" +
+		"acme/app#25131  not queued · open · ci none · approved · blocked:no-ci\n" +
+		"acme/app#25116  landed · squash 9cc33f05 on dev · approved · landed\n"
 	if out != want {
 		t.Errorf("report =\n%s\nwant\n%s", out, want)
 	}
@@ -278,8 +278,8 @@ func TestPRStatusReportsEachQueueState(t *testing.T) {
 		t.Fatalf("graphite asked %d times, want one batched request", len(*asked))
 	}
 	req := (*asked)[0]
-	if req.RepoOwner != "Forge-AI" || req.RepoName != "monorepo" || !slices.Equal(req.PRNumbers, []int{25116, 25121, 25131}) || !req.Consistent {
-		t.Errorf("request = %+v, want Forge-AI/monorepo #25116 #25121 #25131, consistent", req)
+	if req.RepoOwner != "acme" || req.RepoName != "app" || !slices.Equal(req.PRNumbers, []int{25116, 25121, 25131}) || !req.Consistent {
+		t.Errorf("request = %+v, want acme/app #25116 #25121 #25131, consistent", req)
 	}
 	if len(github.queries) != 1 || github.vars[0]["m0"] != "9cc33f055dc4db19da6eb13a210a810297ccdc05" || github.vars[0]["b0"] != "refs/heads/dev" {
 		t.Errorf("graphql = %d queries, vars %v; want one batch comparing only the recorded squash", len(github.queries), github.vars)
@@ -291,7 +291,7 @@ func TestPRStatusSharesOnePollAcrossInvocations(t *testing.T) {
 	github := stubPRState(t, prPoll(`"p0":`+prNode(25121, "OPEN", prComments())))
 
 	for range 2 {
-		if _, err := runPRStatusCmd(t, client, "--repo", "Forge-AI/monorepo", "25121"); err != nil {
+		if _, err := runPRStatusCmd(t, client, "--repo", "acme/app", "25121"); err != nil {
 			t.Fatalf("pr status: %v", err)
 		}
 	}
@@ -304,17 +304,17 @@ func TestPRStatusMaxAgeReadsAPollOlderThanThirtySeconds(t *testing.T) {
 	_, client := stubPRInfo(t, prInfoQueued)
 	github := stubPRState(t, prPoll(`"p0":`+prNode(25121, "OPEN", prComments())), prPoll(`"p0":`+prNode(25121, "OPEN", prComments())))
 
-	if _, err := runPRStatusCmd(t, client, "--repo", "Forge-AI/monorepo", "25121"); err != nil {
+	if _, err := runPRStatusCmd(t, client, "--repo", "acme/app", "25121"); err != nil {
 		t.Fatalf("pr status: %v", err)
 	}
 	prStateBackdate(t, 2*time.Minute)
-	if _, err := runPRStatusCmd(t, client, "--repo", "Forge-AI/monorepo", "--max-age", "5m", "25121"); err != nil {
+	if _, err := runPRStatusCmd(t, client, "--repo", "acme/app", "--max-age", "5m", "25121"); err != nil {
 		t.Fatalf("pr status --max-age: %v", err)
 	}
 	if len(github.queries) != 1 {
 		t.Errorf("graphql queries = %d, want a two-minute-old poll to answer under --max-age 5m", len(github.queries))
 	}
-	if _, err := runPRStatusCmd(t, client, "--repo", "Forge-AI/monorepo", "25121"); err != nil {
+	if _, err := runPRStatusCmd(t, client, "--repo", "acme/app", "25121"); err != nil {
 		t.Fatalf("pr status: %v", err)
 	}
 	if len(github.queries) != 2 {
@@ -326,11 +326,11 @@ func TestPRStatusReadsALabelledPRTheQueueDropped(t *testing.T) {
 	_, client := stubPRInfo(t, `{"prNumber":26918,"state":"OPEN","baseRefName":"dev","mergeQueueStatus":null,"mergeCommitSha":null}`)
 	stubPRState(t, prPoll(`"p0":`+strings.Replace(prNode(26918, "OPEN", prComments(prActivityEvicted)), `"labels":{"nodes":[]}`, `"labels":{"nodes":[{"name":"merge"}]}`, 1)))
 
-	out, err := runPRStatusCmd(t, client, "--repo", "Forge-AI/monorepo", "26918")
+	out, err := runPRStatusCmd(t, client, "--repo", "acme/app", "26918")
 	if err != nil {
 		t.Fatalf("pr status: %v", err)
 	}
-	if want := "Forge-AI/monorepo#26918  evicted: it had merge conflicts at Sep 28, 3:32 PM UTC · ci none · approved · blocked:no-ci\n"; out != want {
+	if want := "acme/app#26918  evicted: it had merge conflicts at Sep 28, 3:32 PM UTC · ci none · approved · blocked:no-ci\n"; out != want {
 		t.Errorf("report = %q, want %q", out, want)
 	}
 }
@@ -339,11 +339,11 @@ func TestPRStatusIgnoresActivityOfAnUnlabelledPROutOfTheQueue(t *testing.T) {
 	_, client := stubPRInfo(t, `{"prNumber":26918,"state":"OPEN","baseRefName":"dev","mergeQueueStatus":null,"mergeCommitSha":null}`)
 	stubPRState(t, prPoll(`"p0":`+prNode(26918, "OPEN", prComments(prActivityEvicted))))
 
-	out, err := runPRStatusCmd(t, client, "--repo", "Forge-AI/monorepo", "26918")
+	out, err := runPRStatusCmd(t, client, "--repo", "acme/app", "26918")
 	if err != nil {
 		t.Fatalf("pr status: %v", err)
 	}
-	if want := "Forge-AI/monorepo#26918  not queued · open · ci none · approved · blocked:no-ci\n"; out != want {
+	if want := "acme/app#26918  not queued · open · ci none · approved · blocked:no-ci\n"; out != want {
 		t.Errorf("report = %q, want %q", out, want)
 	}
 }
@@ -352,11 +352,11 @@ func TestPRStatusReportsAnEviction(t *testing.T) {
 	_, client := stubPRInfo(t, prInfoEvicted)
 	stubPRState(t, prPoll(`"p0":`+strings.Replace(prNode(26918, "OPEN", prComments("Stack comment", prActivityEvicted)), `"CLEAN"`, `"DIRTY"`, 1)))
 
-	out, err := runPRStatusCmd(t, client, "--repo", "Forge-AI/monorepo", "26918")
+	out, err := runPRStatusCmd(t, client, "--repo", "acme/app", "26918")
 	if err != nil {
 		t.Fatalf("pr status: %v", err)
 	}
-	if want := "Forge-AI/monorepo#26918  evicted: it had merge conflicts at Sep 28, 3:32 PM UTC · conflicting · ci none · approved · blocked:conflict,no-ci\n"; out != want {
+	if want := "acme/app#26918  evicted: it had merge conflicts at Sep 28, 3:32 PM UTC · conflicting · ci none · approved · blocked:conflict,no-ci\n"; out != want {
 		t.Errorf("report = %q, want %q", out, want)
 	}
 }
@@ -365,7 +365,7 @@ func TestPRStatusJSON(t *testing.T) {
 	_, client := stubPRInfo(t, prInfoQueued)
 	stubPRState(t, prPoll(`"p0":`+prNode(25121, "OPEN", prComments())))
 
-	out, err := runPRStatusCmd(t, client, "--repo", "Forge-AI/monorepo", "--json", "25121")
+	out, err := runPRStatusCmd(t, client, "--repo", "acme/app", "--json", "25121")
 	if err != nil {
 		t.Fatalf("pr status --json: %v", err)
 	}
@@ -416,14 +416,14 @@ func TestPRStatusOutsideACheckoutNamesTheUnreadQueueAndIsNeverLandable(t *testin
 		return out.String()
 	}
 
-	want := "Forge-AI/monorepo#25121  unknown · open · ci green · approved · blocked:queue-unknown · queue not read outside a checkout of Forge-AI/monorepo\n" +
-		"Forge-AI/monorepo#25116  landed · squash 9cc33f05 on dev · approved · landed\n"
-	if got := run("Forge-AI/monorepo#25121", "25116"); got != want {
+	want := "acme/app#25121  unknown · open · ci green · approved · blocked:queue-unknown · queue not read outside a checkout of acme/app\n" +
+		"acme/app#25116  landed · squash 9cc33f05 on dev · approved · landed\n"
+	if got := run("acme/app#25121", "25116"); got != want {
 		t.Errorf("report =\n%s\nwant\n%s", got, want)
 	}
 
 	var reports []prStatusReport
-	if err := json.Unmarshal([]byte(run("--json", "Forge-AI/monorepo#25121")), &reports); err != nil {
+	if err := json.Unmarshal([]byte(run("--json", "acme/app#25121")), &reports); err != nil {
 		t.Fatal(err)
 	}
 	if len(reports) != 1 || !reports[0].QueueUnread || reports[0].Verdict != "blocked:queue-unknown" {
@@ -438,17 +438,17 @@ func TestPRStatusReadsTheQueueAsUnknownWhenGraphiteDoesNotAnswer(t *testing.T) {
 		`"p1":`+prNode(25121, "OPEN", prComments()),
 	))
 
-	out, err := runPRStatusCmd(t, client, "--repo", "Forge-AI/monorepo", "25121", "25116")
+	out, err := runPRStatusCmd(t, client, "--repo", "acme/app", "25121", "25116")
 	if err != nil {
 		t.Fatalf("pr status: %v", err)
 	}
-	want := "Forge-AI/monorepo#25121  unknown · open · ci none · approved · blocked:queue-unknown,no-ci\n" +
-		"Forge-AI/monorepo#25116  landed · squash 9cc33f05 on dev · approved · landed\n"
+	want := "acme/app#25121  unknown · open · ci none · approved · blocked:queue-unknown,no-ci\n" +
+		"acme/app#25116  landed · squash 9cc33f05 on dev · approved · landed\n"
 	if !strings.HasSuffix(out, want) || !strings.Contains(out, "this poll carries no queue state") {
 		t.Errorf("report =\n%s\nwant it to end with\n%s", out, want)
 	}
 
-	jsonOut, err := runPRStatusCmd(t, client, "--repo", "Forge-AI/monorepo", "--json", "25121", "25116")
+	jsonOut, err := runPRStatusCmd(t, client, "--repo", "acme/app", "--json", "25121", "25116")
 	if err != nil {
 		t.Fatalf("pr status --json: %v", err)
 	}
@@ -467,7 +467,7 @@ func TestPRStatusRefuses(t *testing.T) {
 		args []string
 		want string
 	}{
-		{"not a number", []string{"--repo", "Forge-AI/monorepo", "abc"}, `"abc" is not a pull request number`},
+		{"not a number", []string{"--repo", "acme/app", "abc"}, `"abc" is not a pull request number`},
 		{"malformed repository", []string{"--repo", "monorepo", "25121"}, `malformed repository name "monorepo"`},
 	}
 	for _, tt := range tests {
@@ -487,20 +487,20 @@ func TestPRStatusRefuses(t *testing.T) {
 func TestPRStatusFailsTheRowItCannotReadAndReportsTheRest(t *testing.T) {
 	_, client := stubPRInfo(t, prInfoQueued)
 	github := stubPRState(t, prPoll(`"p0":`+prNode(25121, "OPEN", prComments()), `"p1":`+prNode(25130, "OPEN", prComments()), `"p2":null`))
-	github.gone = []string{"/repos/Forge-AI/monorepo/pulls/99999"}
+	github.gone = []string{"/repos/acme/app/pulls/99999"}
 
-	out, err := runPRStatusCmd(t, client, "--repo", "Forge-AI/monorepo", "25121", "25130", "99999")
+	out, err := runPRStatusCmd(t, client, "--repo", "acme/app", "25121", "25130", "99999")
 	if err != nil {
 		t.Fatalf("pr status: %v", err)
 	}
-	want := "Forge-AI/monorepo#25121  queued · enqueued b103a576 into dev · ci none · approved · queued\n" +
-		"Forge-AI/monorepo#25130  not queued · open · ci none · approved · blocked:no-ci\n" +
-		"Forge-AI/monorepo#99999  unread · Forge-AI/monorepo has no pull request #99999\n"
+	want := "acme/app#25121  queued · enqueued b103a576 into dev · ci none · approved · queued\n" +
+		"acme/app#25130  not queued · open · ci none · approved · blocked:no-ci\n" +
+		"acme/app#99999  unread · acme/app has no pull request #99999\n"
 	if out != want {
 		t.Errorf("report =\n%s\nwant\n%s", out, want)
 	}
-	stubPRState(t, prPoll(`"p0":null`)).gone = []string{"/repos/Forge-AI/monorepo/pulls/99999"}
-	if _, err := runPRStatusCmd(t, client, "--repo", "Forge-AI/monorepo", "99999"); err == nil || !strings.Contains(err.Error(), "pr status: read none of the 1 pull requests") {
+	stubPRState(t, prPoll(`"p0":null`)).gone = []string{"/repos/acme/app/pulls/99999"}
+	if _, err := runPRStatusCmd(t, client, "--repo", "acme/app", "99999"); err == nil || !strings.Contains(err.Error(), "pr status: read none of the 1 pull requests") {
 		t.Errorf("pr status over the unread row alone = %v, want it to fail", err)
 	}
 }
@@ -514,7 +514,7 @@ func TestPRStateReportsRecordsAndLanes(t *testing.T) {
 	cmd := newVcsPRCmd()
 	var out bytes.Buffer
 	cmd.SetOut(&out)
-	cmd.SetArgs([]string{"state", "--repo", "Forge-AI/monorepo", "--lane-prefix", "yasyf/v3-x/", "25121"})
+	cmd.SetArgs([]string{"state", "--repo", "acme/app", "--lane-prefix", "yasyf/v3-x/", "25121"})
 	if err := cmd.ExecuteContext(withGTAPI(t.Context(), client)); err != nil {
 		t.Fatalf("pr state: %v", err)
 	}
@@ -545,7 +545,7 @@ func prStateEdit(t *testing.T, edit func(*prstate.State)) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(root, "Forge-AI", "monorepo", "state.json")
+	path := filepath.Join(root, "acme", "app", "state.json")
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -569,23 +569,23 @@ func TestPRStatusServesTheCacheMarkedStaleWhileRateLimited(t *testing.T) {
 	github := stubPRState(t, drained)
 	github.limitREST = true
 
-	fresh, err := runPRStatusCmd(t, client, "--repo", "Forge-AI/monorepo", "25121")
+	fresh, err := runPRStatusCmd(t, client, "--repo", "acme/app", "25121")
 	if err != nil {
 		t.Fatalf("pr status: %v", err)
 	}
-	if want := "Forge-AI/monorepo#25121  queued · enqueued b103a576 into dev · ci none · approved · queued\n"; fresh != want {
+	if want := "acme/app#25121  queued · enqueued b103a576 into dev · ci none · approved · queued\n"; fresh != want {
 		t.Errorf("fresh report = %q, want %q", fresh, want)
 	}
 	prStateBackdate(t, time.Minute)
 
-	out, err := runPRStatusCmd(t, client, "--repo", "Forge-AI/monorepo", "25121")
+	out, err := runPRStatusCmd(t, client, "--repo", "acme/app", "25121")
 	if err != nil {
 		t.Fatalf("pr status under the quota backoff: %v", err)
 	}
-	if !strings.HasPrefix(out, "Forge-AI/monorepo#25121  queued · enqueued b103a576 into dev · ci none · approved · queued · stale, polled 20") || len(github.queries) != 1 {
+	if !strings.HasPrefix(out, "acme/app#25121  queued · enqueued b103a576 into dev · ci none · approved · queued · stale, polled 20") || len(github.queries) != 1 {
 		t.Errorf("stale report = %q after %d polls, want the cached verdict marked stale with no new poll", out, len(github.queries))
 	}
-	jsonOut, err := runPRStatusCmd(t, client, "--repo", "Forge-AI/monorepo", "--json", "25121")
+	jsonOut, err := runPRStatusCmd(t, client, "--repo", "acme/app", "--json", "25121")
 	if err != nil {
 		t.Fatalf("pr status --json under the quota backoff: %v", err)
 	}
@@ -597,7 +597,7 @@ func TestPRStatusServesTheCacheMarkedStaleWhileRateLimited(t *testing.T) {
 		t.Errorf("json report = %+v, want a stale marker naming the backoff and the poll time", got)
 	}
 
-	_, err = runPRStatusCmd(t, client, "--repo", "Forge-AI/monorepo", "25121", "99999")
+	_, err = runPRStatusCmd(t, client, "--repo", "acme/app", "25121", "99999")
 	if err == nil || !strings.Contains(err.Error(), "github quota below the floor") || !strings.Contains(err.Error(), "next probe at 2099-01-01T00:00:00Z") {
 		t.Errorf("err = %v, want the refusal for a pull request the cache never polled", err)
 	}
@@ -612,7 +612,7 @@ func TestPRStateMarksABackoffServedReadStale(t *testing.T) {
 		cmd := newVcsPRCmd()
 		var out bytes.Buffer
 		cmd.SetOut(&out)
-		cmd.SetArgs([]string{"state", "--repo", "Forge-AI/monorepo", "25121"})
+		cmd.SetArgs([]string{"state", "--repo", "acme/app", "25121"})
 		if err := cmd.ExecuteContext(withGTAPI(t.Context(), client)); err != nil {
 			t.Fatalf("pr state: %v", err)
 		}
@@ -633,11 +633,11 @@ func TestPRStateMarksABackoffServedReadStale(t *testing.T) {
 	}
 }
 
-// GitHub's answer for Forge-AI/monorepo on 2026-10-02, titles and branches
+// GitHub's answer for acme/app on 2026-10-02, titles and branches
 // scrubbed: #29551 green, #29552 and #29558 with buildkite/test failed and
 // Graphite's mergeability check running, all approved by a user and the bot.
 func TestPRStatusReadsCIAndApprovalFromARealPoll(t *testing.T) {
-	poll, err := os.ReadFile(filepath.Join(ghPkgDir, "testdata", "prstatus", "monorepo-29551-29552-29558.json"))
+	poll, err := os.ReadFile(filepath.Join(ghPkgDir, "testdata", "prstatus", "sample-29551-29552-29558.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -648,13 +648,13 @@ func TestPRStatusReadsCIAndApprovalFromARealPoll(t *testing.T) {
 	)
 	github := stubPRState(t, string(poll))
 
-	out, err := runPRStatusCmd(t, client, "--repo", "Forge-AI/monorepo", "29551", "29552", "29558")
+	out, err := runPRStatusCmd(t, client, "--repo", "acme/app", "29551", "29552", "29558")
 	if err != nil {
 		t.Fatalf("pr status: %v", err)
 	}
-	want := "Forge-AI/monorepo#29551  not queued · open · ci green · approved by poetic-svc, forge-pr-reviewer · landable\n" +
-		"Forge-AI/monorepo#29552  not queued · open · ci red: buildkite/test · approved by poetic-svc, forge-pr-reviewer · blocked:ci-red\n" +
-		"Forge-AI/monorepo#29558  not queued · open · ci red: buildkite/test · approved by poetic-svc, forge-pr-reviewer · blocked:ci-red\n"
+	want := "acme/app#29551  not queued · open · ci green · approved by example-svc, review-bot · landable\n" +
+		"acme/app#29552  not queued · open · ci red: buildkite/test · approved by example-svc, review-bot · blocked:ci-red\n" +
+		"acme/app#29558  not queued · open · ci red: buildkite/test · approved by example-svc, review-bot · blocked:ci-red\n"
 	if out != want {
 		t.Errorf("report =\n%s\nwant\n%s", out, want)
 	}
@@ -667,15 +667,15 @@ func TestPRStatusReadsFailureHandlingAsQueued(t *testing.T) {
 	_, client := stubGraphiteMergeability(t, map[int]string{31667: gtapi.MergeabilityFailureHandling}, prInfoFailureHandling)
 	stubPRState(t, prPoll(`"p0":`+prNode(31667, "OPEN", prComments())))
 
-	out, err := runPRStatusCmd(t, client, "--repo", "Forge-AI/monorepo", "31667")
+	out, err := runPRStatusCmd(t, client, "--repo", "acme/app", "31667")
 	if err != nil {
 		t.Fatalf("pr status: %v", err)
 	}
-	if want := "Forge-AI/monorepo#31667  queued (failure handling) · into dev · ci none · approved · queued\n"; out != want {
+	if want := "acme/app#31667  queued (failure handling) · into dev · ci none · approved · queued\n"; out != want {
 		t.Errorf("report = %q, want %q", out, want)
 	}
 
-	jsonOut, err := runPRStatusCmd(t, client, "--repo", "Forge-AI/monorepo", "--json", "31667")
+	jsonOut, err := runPRStatusCmd(t, client, "--repo", "acme/app", "--json", "31667")
 	if err != nil {
 		t.Fatalf("pr status --json: %v", err)
 	}
@@ -688,7 +688,7 @@ func TestPRStatusReadsFailureHandlingAsQueued(t *testing.T) {
 	}
 }
 
-// Forge-AI/monorepo on 2026-10-07: #31124's parent landed, and Graphite held its
+// acme/app on 2026-10-07: #31124's parent landed, and Graphite held its
 // mergeability check open over otherwise green heads up the stack.
 func TestPRStatusReadsGraphitesStackStateOverItsHeldCheck(t *testing.T) {
 	_, client := stubGraphiteMergeability(t,
@@ -706,13 +706,13 @@ func TestPRStatusReadsGraphitesStackStateOverItsHeldCheck(t *testing.T) {
 	}
 	stubPRState(t, prPoll(`"p0":`+node(31124), `"p1":`+node(31126), `"p2":`+node(31129)))
 
-	out, err := runPRStatusCmd(t, client, "--repo", "Forge-AI/monorepo", "31124", "31126", "31129")
+	out, err := runPRStatusCmd(t, client, "--repo", "acme/app", "31124", "31126", "31129")
 	if err != nil {
 		t.Fatalf("pr status: %v", err)
 	}
-	want := "Forge-AI/monorepo#31124  not queued · open · ci green · approved · blocked:needs-restack (parent landed)\n" +
-		"Forge-AI/monorepo#31126  not queued · open · ci green · approved · blocked:waiting-on-downstack #31124\n" +
-		"Forge-AI/monorepo#31129  not queued · open · ci green · approved · landable\n"
+	want := "acme/app#31124  not queued · open · ci green · approved · blocked:needs-restack (parent landed)\n" +
+		"acme/app#31126  not queued · open · ci green · approved · blocked:waiting-on-downstack #31124\n" +
+		"acme/app#31129  not queued · open · ci green · approved · landable\n"
 	if out != want {
 		t.Errorf("report =\n%s\nwant\n%s", out, want)
 	}
@@ -725,7 +725,7 @@ const (
 	prInfoConflicting = `{"prNumber":31511,"state":"OPEN","baseRefName":"dev","mergeQueueStatus":null,"mergeCommitSha":null}`
 	prRunning         = `"checks":{"nodes":[{"commit":{"oid":"` + prNodeHead + `","statusCheckRollup":{"state":"PENDING","contexts":{"nodes":[` +
 		`{"__typename":"CheckRun","name":"buildkite/test","conclusion":null,"status":"IN_PROGRESS"}]}}}}]}`
-	prPullPath        = "/repos/Forge-AI/monorepo/pulls/31511"
+	prPullPath        = "/repos/acme/app/pulls/31511"
 	prPullComputing   = `{"number":31511,"state":"open","mergeable":null,"mergeable_state":"unknown"}`
 	prPullConflicting = `{"number":31511,"state":"open","mergeable":false,"mergeable_state":"dirty"}`
 )
@@ -751,11 +751,11 @@ func TestPRStatusAsksAnUnknownMergeabilityOnceMoreWithoutREST(t *testing.T) {
 		prMergeabilityAnswer("CONFLICTING", "DIRTY", 31511),
 	)
 
-	out, err := runPRStatusCmd(t, client, "--repo", "Forge-AI/monorepo", "31511")
+	out, err := runPRStatusCmd(t, client, "--repo", "acme/app", "31511")
 	if err != nil {
 		t.Fatalf("pr status: %v", err)
 	}
-	if want := "Forge-AI/monorepo#31511  not queued · open · ci pending: 1 running · approved · blocked:conflict,ci-pending\n"; out != want {
+	if want := "acme/app#31511  not queued · open · ci pending: 1 running · approved · blocked:conflict,ci-pending\n"; out != want {
 		t.Errorf("report = %q, want %q", out, want)
 	}
 	if len(github.queries) != 3 || len(github.reads) != 0 {
@@ -775,7 +775,7 @@ func TestUnknownMergeabilityCostsAPagePerHundredPullRequests(t *testing.T) {
 			responses := slices.Repeat([]string{prMergeabilityAnswer("UNKNOWN", "UNKNOWN", numbers...)}, c.pages)
 			github := stubPRState(t, append(responses, prMergeabilityAnswer("MERGEABLE", "CLEAN", numbers...))...)
 
-			if err := prReadUnknownMergeability(t.Context(), "Forge-AI/monorepo", prs, numbers); err != nil {
+			if err := prReadUnknownMergeability(t.Context(), "acme/app", prs, numbers); err != nil {
 				t.Fatalf("read: %v", err)
 			}
 			if len(github.queries) != 2*c.pages || len(github.reads) != 0 {
@@ -797,20 +797,20 @@ func TestPRStatusReadsAStaleMergeabilityFromREST(t *testing.T) {
 	github.pull(prPullPath, prPullConflicting)
 	github.limitREST = true
 
-	fresh, err := runPRStatusCmd(t, client, "--repo", "Forge-AI/monorepo", "31511")
+	fresh, err := runPRStatusCmd(t, client, "--repo", "acme/app", "31511")
 	if err != nil {
 		t.Fatalf("pr status: %v", err)
 	}
-	if want := "Forge-AI/monorepo#31511  not queued · open · ci pending: 1 running · approved · blocked:ci-pending\n"; fresh != want || len(github.reads) != 0 {
+	if want := "acme/app#31511  not queued · open · ci pending: 1 running · approved · blocked:ci-pending\n"; fresh != want || len(github.reads) != 0 {
 		t.Errorf("fresh report = %q after %d REST reads, want %q from the poll alone", fresh, len(github.reads), want)
 	}
 	prStateBackdate(t, time.Minute)
 
-	out, err := runPRStatusCmd(t, client, "--repo", "Forge-AI/monorepo", "31511")
+	out, err := runPRStatusCmd(t, client, "--repo", "acme/app", "31511")
 	if err != nil {
 		t.Fatalf("pr status under the quota backoff: %v", err)
 	}
-	if !strings.HasPrefix(out, "Forge-AI/monorepo#31511  not queued · open · ci pending: 1 running · approved · blocked:conflict,ci-pending · stale, polled 20") {
+	if !strings.HasPrefix(out, "acme/app#31511  not queued · open · ci pending: 1 running · approved · blocked:conflict,ci-pending · stale, polled 20") {
 		t.Errorf("stale report = %q, want the REST conflict ahead of ci-pending", out)
 	}
 	if len(github.queries) != 1 || len(github.reads) != 2 {
@@ -833,12 +833,12 @@ func TestPRApprovalOf(t *testing.T) {
 		want     prApprovalState
 		line     string
 	}{
-		{"approved by the bot", "APPROVED", []prstate.Review{{Author: "forge-pr-reviewer", State: "APPROVED"}}, prApproved, "approved by forge-pr-reviewer"},
+		{"approved by the bot", "APPROVED", []prstate.Review{{Author: "review-bot", State: "APPROVED"}}, prApproved, "approved by review-bot"},
 		{
 			"one approval short",
 			"REVIEW_REQUIRED",
-			[]prstate.Review{{Author: "poetic-svc", State: "APPROVED"}},
-			prReviewRequired, "bot not run, approved by poetic-svc",
+			[]prstate.Review{{Author: "example-svc", State: "APPROVED"}},
+			prReviewRequired, "bot not run, approved by example-svc",
 		},
 		{"changes requested", "CHANGES_REQUESTED", []prstate.Review{{Author: "yasyf", State: "CHANGES_REQUESTED"}}, prChangesRequested, "changes requested by yasyf"},
 		{"a base requiring no review", "", []prstate.Review{{Author: "yasyf", State: "APPROVED"}}, prApproved, "approved by yasyf"},
@@ -870,7 +870,7 @@ func TestPRApprovalNamesTheReviewBotsRunOnTheHead(t *testing.T) {
 		line  string
 	}{
 		{"held", []prstate.Context{{Typename: "CheckRun", Name: "test", Status: "COMPLETED", Conclusion: "SUCCESS"}, run("COMPLETED", "NEUTRAL", "🛑 Held — 2 blocking open; security: high")}, 2, "bot held: 2 blocking; security: high"},
-		{"waiting for restack", []prstate.Context{run("COMPLETED", "NEUTRAL", "ℹ️ Waiting for restack — push or comment @forge-pr-reviewer review")}, 1, "bot waiting for restack"},
+		{"waiting for restack", []prstate.Context{run("COMPLETED", "NEUTRAL", "ℹ️ Waiting for restack — push or comment @review-bot review")}, 1, "bot waiting for restack"},
 		{"reviewing", []prstate.Context{run("IN_PROGRESS", "", "Reviewing…")}, 1, "bot reviewing"},
 		{"not run on the head", []prstate.Context{{Typename: "CheckRun", Name: "test", Status: "COMPLETED", Conclusion: "SUCCESS"}}, 1, "bot not run"},
 		{"a rollup cut short of the run", []prstate.Context{{Typename: "CheckRun", Name: "test", Status: "COMPLETED", Conclusion: "SUCCESS"}}, 150, "review required"},
@@ -892,21 +892,21 @@ func TestPRApprovalCountsAnApprovalOnlyOnTheHead(t *testing.T) {
 	t.Parallel()
 	rollup := &prstate.Rollup{State: "SUCCESS"}
 	rollup.Contexts.TotalCount = 1
-	rollup.Contexts.Nodes = []prstate.Context{{Typename: "CheckRun", Name: reviewBotCheck, Status: "COMPLETED", Conclusion: "NEUTRAL", Title: "ℹ️ Waiting for restack — push or comment @forge-pr-reviewer review"}}
+	rollup.Contexts.Nodes = []prstate.Context{{Typename: "CheckRun", Name: reviewBotCheck, Status: "COMPLETED", Conclusion: "NEUTRAL", Title: "ℹ️ Waiting for restack — push or comment @review-bot review"}}
 	pr := prstate.PR{State: "OPEN", HeadRefOid: "34087d1264", ReviewDecision: "APPROVED", Mergeable: "MERGEABLE", Rollup: rollup, Reviews: []prstate.Review{
-		{Author: "forge-pr-reviewer", State: "APPROVED", Commit: "316c682c69"},
-		{Author: "poetic-svc", State: "APPROVED", Commit: "34087d1264"},
+		{Author: "review-bot", State: "APPROVED", Commit: "316c682c69"},
+		{Author: "example-svc", State: "APPROVED", Commit: "34087d1264"},
 	}}
 	open := prQueueReport{Queue: prQueueNotQueued, State: "OPEN"}
 	got := prApprovalOf(pr)
-	if line := prApprovalValue(got); got.State != prApprovedOlder || line != "approved on an older head by forge-pr-reviewer; bot waiting for restack" {
+	if line := prApprovalValue(got); got.State != prApprovedOlder || line != "approved on an older head by review-bot; bot waiting for restack" {
 		t.Errorf("prApprovalOf = %+v reading %q, want %s reading the reviewer on the older head and the bot's reason", got, line, prApprovedOlder)
 	}
 	if verdict := prVerdict(prStatusReport{prQueueReport: open, CI: &prstate.CIReport{State: prstate.CIGreen}, Approval: got}, pr); verdict != "blocked:unapproved" {
 		t.Errorf("prVerdict = %q, want blocked:unapproved", verdict)
 	}
 	pr.Reviews[0].Commit = pr.HeadRefOid
-	if got := prApprovalOf(pr); got.State != prApproved || prApprovalValue(got) != "approved by forge-pr-reviewer, poetic-svc" {
+	if got := prApprovalOf(pr); got.State != prApproved || prApprovalValue(got) != "approved by review-bot, example-svc" {
 		t.Errorf("prApprovalOf = %+v, want approved by both once both approvals are on the head", got)
 	}
 }
@@ -966,10 +966,10 @@ func TestPRStatusMarksALineReadThroughREST(t *testing.T) {
 	report := prStatusReport{
 		prQueueReport: prQueueReport{Number: 37837, Queue: prQueueNotQueued, State: "OPEN", Source: prstate.SourceREST},
 		CI:            &prstate.CIReport{State: prstate.CIGreen},
-		Approval:      prApprovalReport{State: prApproved, Approvers: []string{"poetic-svc"}},
+		Approval:      prApprovalReport{State: prApproved, Approvers: []string{"example-svc"}},
 		Verdict:       prVerdictLandable,
 	}
-	if got, want := renderPRQueue("Forge-AI/monorepo", []prStatusReport{report}), "Forge-AI/monorepo#37837  not queued · open · ci green · approved by poetic-svc · landable · via REST\n"; got != want {
+	if got, want := renderPRQueue("acme/app", []prStatusReport{report}), "acme/app#37837  not queued · open · ci green · approved by example-svc · landable · via REST\n"; got != want {
 		t.Errorf("line = %q, want %q", got, want)
 	}
 }

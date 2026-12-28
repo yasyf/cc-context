@@ -365,7 +365,7 @@ func TestStatusMergeabilityBlockers(t *testing.T) {
 func TestStatusFillMergeabilityNamesTheDownstackPullRequest(t *testing.T) {
 	t.Parallel()
 	_, client := stubGraphiteMergeability(t, map[int]string{31124: "NEEDS_RESTACK__BASE_BRANCH_MERGED", 31126: "WAITING_ON_DOWNSTACK"})
-	st := vcsStatus{Repo: "Forge-AI/monorepo", Branches: []statusBranch{
+	st := vcsStatus{Repo: "acme/app", Branches: []statusBranch{
 		{Name: "s3", PR: &statusPR{Number: 31100, State: "MERGED", Base: "dev"}},
 		{Name: "s4", PR: &statusPR{Number: 31124, State: "OPEN", Base: "dev"}},
 		{Name: "s5", PR: &statusPR{Number: 31126, State: "OPEN", Base: "s4"}},
@@ -511,7 +511,7 @@ func TestStatusBlockersNamesEveryHold(t *testing.T) {
 				{Name: "ai-review", State: "FAILURE"},
 			},
 			Reviews: []statusReview{
-				{Author: "forge-pr-reviewer", Bot: true, State: "APPROVED", Commit: "434c1117a", Stale: true},
+				{Author: "review-bot", Bot: true, State: "APPROVED", Commit: "434c1117a", Stale: true},
 				{Author: "yasyf", State: "APPROVED", Commit: "8259d97ba"},
 			},
 			Queue: &statusQueue{
@@ -525,7 +525,7 @@ func TestStatusBlockersNamesEveryHold(t *testing.T) {
 		"sits off its parent — run ccx vcs stack restack",
 		"the merge queue is holding 861f15e6, so 1 commit would not land",
 		"required check buildkite/tests is failure",
-		"forge-pr-reviewer's approval is stale — it was cast on 434c1117",
+		"review-bot's approval is stale — it was cast on 434c1117",
 	}
 	if got := statusBlockers(branch); !slices.Equal(got, want) {
 		t.Errorf("statusBlockers() = %q, want %q", got, want)

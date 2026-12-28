@@ -34,7 +34,7 @@ func TestStackQueueStatesSkipsPullRequestsNotAskedAbout(t *testing.T) {
 		"pulumi-pending-creates-skill": {Name: "pulumi-pending-creates-skill", PR: &stackPR{Number: 31937, State: "OPEN"}},
 		"pulumi-cli-3268":              {Name: "pulumi-cli-3268"},
 	}
-	l := lane{repo: &vcs.Repo{NameWithOwner: "Forge-AI/monorepo"}}
+	l := lane{repo: &vcs.Repo{NameWithOwner: "acme/app"}}
 
 	states, err := stackQueueStates(withGTAPI(t.Context(), client), l, false, byName)
 	if err != nil {
@@ -51,7 +51,7 @@ func TestStackQueueStatesSkipsPullRequestsNotAskedAbout(t *testing.T) {
 }
 
 // TestStackQueueStatesOnANativeLaneLooksNoPullRequestUpByHead is
-// git-efficiency's push in Forge-AI/monorepo on 2026-11-02: GitHub refused the
+// git-efficiency's push in acme/app on 2026-11-02: GitHub refused the
 // queue read's GraphQL lookup of each head's pull request, "API rate limit
 // already exceeded for user ID 709645", and a plain fast-forward push stopped
 // there. The stack's own read already names each open pull request, so the
@@ -81,7 +81,7 @@ func TestStackQueueStatesOnANativeLaneLooksNoPullRequestUpByHead(t *testing.T) {
 		"base":    {Name: "base", PR: &stackPR{Number: 100, State: "OPEN", Base: "main"}},
 		"feature": {Name: "feature", PR: &stackPR{Number: 101, State: "OPEN", Base: "base"}},
 	}
-	l := lane{native: true, repo: &vcs.Repo{NameWithOwner: "Forge-AI/monorepo"}}
+	l := lane{native: true, repo: &vcs.Repo{NameWithOwner: "acme/app"}}
 
 	states, err := stackQueueStates(withGTAPI(t.Context(), gtapi.NewNativeWithToken(srv.URL, "stub")), l, false, byName)
 	if err != nil {
@@ -274,7 +274,7 @@ func TestStackRebaseDryRunSaysWhyAQueuedBaseKeepsALaggingChainOffTrunk(t *testin
 }
 
 // TestStackSubmitNeverPushesAPullRequestInFailureHandling is #31667 in
-// Forge-AI/monorepo: Graphite dropped its queue flag while it retested the
+// acme/app: Graphite dropped its queue flag while it retested the
 // pull request alone after its batch failed CI.
 func TestStackSubmitNeverPushesAPullRequestInFailureHandling(t *testing.T) {
 	f := stackRebaseRepo(t, "base", "feature")
@@ -465,7 +465,7 @@ func stackQueuedBase(t *testing.T) (*vcstest.Fixture, *gtAPIStub) {
 }
 
 // TestShipRefusesACommitOntoAQueuedBranchBeforeCommitting is #43587 in
-// Forge-AI/monorepo: ship committed onto the queued branch, then the stack
+// acme/app: ship committed onto the queued branch, then the stack
 // rebase refused to push it, leaving an unpushed commit to reset by hand.
 func TestShipRefusesACommitOntoAQueuedBranchBeforeCommitting(t *testing.T) {
 	f, _ := stackQueuedBase(t)

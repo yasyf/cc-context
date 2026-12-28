@@ -245,7 +245,7 @@ parent merged through the queue. Graphite's `pull-request-info` lists them
 beside the pull request even after its newest version records the right base.
 
 Graphite drops them from the record by itself once it finishes processing the
-landing, with every approval intact. On monorepo #33116 the record held
+landing, with every approval intact. On example PR #33116 the record held
 #33109 and #33110 from their 17:40Z landing until some time before 20:46Z. On
 #33129 it held #33122 from its 21:00Z landing until about 22:33Z. No client
 write preceded either clear. `stack submit` republishes nothing for such a pull
@@ -253,7 +253,7 @@ request and exits 0 with a `waiting on Graphite` line naming the landed pull
 requests:
 
 ```text
-#33129 yasyf/ssql-hack-bench-infra-workload-ids-1 · parent dev · Graphite tracks no stack for it · its server-side stack still holds #33122, which already landed
+#33129 dev/bench-infra-workload-ids-1 · parent dev · Graphite tracks no stack for it · its server-side stack still holds #33122, which already landed
 ```
 
 A fresh head, a close and reopen on GitHub, and a republish with the right

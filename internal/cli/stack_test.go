@@ -2054,7 +2054,7 @@ func TestStackSubmitRefusesToStackOnAnUnpublishedBranchAnotherLaneHolds(t *testi
 }
 
 // TestStackSubmitDropsAnotherLanesUnpushedParentItsChildsPullRequestLeft is
-// stack-prep-4's #207534: ssql-signal-3 landed long ago and its branch left
+// stack-prep-4's #207534: db-signal-3 landed long ago and its branch left
 // origin, gt still recorded the next branch on it, and submit refused it as
 // another lane's unpushed branch although the child's pull request bases on
 // trunk.

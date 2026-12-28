@@ -10,17 +10,17 @@ import (
 // wording a parser keys on is only ever a real one.
 const (
 	mqActivityQueued = "### Merge activity\n\n" +
-		"* **Aug 27, 10:49 AM UTC**: `yasyf` added this pull request to the [Graphite merge queue](https://app.graphite.com/merges?org=Forge-AI&repo=monorepo).\n" +
-		"* **Aug 27, 10:50 AM UTC**: CI is running for this pull request on a draft pull request ([#16560](https://app.graphite.com/github/pr/Forge-AI/monorepo/16560)) due to your merge queue CI optimization settings.\n" +
-		"* **Aug 27, 11:17 AM UTC**: CI is running for this pull request on a draft pull request ([#16565](https://app.graphite.com/github/pr/Forge-AI/monorepo/16565)) due to your merge queue CI optimization settings.\n"
+		"* **Aug 27, 10:49 AM UTC**: `yasyf` added this pull request to the [Graphite merge queue](https://app.graphite.com/merges?org=acme&repo=app).\n" +
+		"* **Aug 27, 10:50 AM UTC**: CI is running for this pull request on a draft pull request ([#16560](https://app.graphite.com/github/pr/acme/app/16560)) due to your merge queue CI optimization settings.\n" +
+		"* **Aug 27, 11:17 AM UTC**: CI is running for this pull request on a draft pull request ([#16565](https://app.graphite.com/github/pr/acme/app/16565)) due to your merge queue CI optimization settings.\n"
 
 	mqActivityRejected = "### Merge activity\n\n" +
-		"* **Aug 27, 10:51 AM UTC**: `yasyf` added this pull request to the [Graphite merge queue](https://app.graphite.com/merges?org=Forge-AI&repo=monorepo).\n" +
-		"* **Aug 27, 10:52 AM UTC**: CI is running for this pull request on a draft pull request ([#16562](https://app.graphite.com/github/pr/Forge-AI/monorepo/16562)) due to your merge queue CI optimization settings.\n" +
-		"* **Aug 27, 11:16 AM UTC**: The [Graphite merge queue](https://app.graphite.com/merges?org=Forge-AI&repo=monorepo) removed this pull request due to **downstack failures on PR #[16372](https://app.graphite.com/github/pr/Forge-AI/monorepo/16372)**.\n"
+		"* **Aug 27, 10:51 AM UTC**: `yasyf` added this pull request to the [Graphite merge queue](https://app.graphite.com/merges?org=acme&repo=app).\n" +
+		"* **Aug 27, 10:52 AM UTC**: CI is running for this pull request on a draft pull request ([#16562](https://app.graphite.com/github/pr/acme/app/16562)) due to your merge queue CI optimization settings.\n" +
+		"* **Aug 27, 11:16 AM UTC**: The [Graphite merge queue](https://app.graphite.com/merges?org=acme&repo=app) removed this pull request due to **downstack failures on PR #[16372](https://app.graphite.com/github/pr/acme/app/16372)**.\n"
 
 	mqActivityPending = "### Merge activity\n\n" +
-		"* **Aug 27, 11:17 AM UTC**: The merge label 'merge' was detected. This PR will be added to the [Graphite merge queue](https://app.graphite.com/merges?org=Forge-AI&repo=monorepo) once it meets the requirements.\n"
+		"* **Aug 27, 11:17 AM UTC**: The merge label 'merge' was detected. This PR will be added to the [Graphite merge queue](https://app.graphite.com/merges?org=acme&repo=app) once it meets the requirements.\n"
 )
 
 func mqAt(t *testing.T, s string) time.Time {
@@ -33,7 +33,7 @@ func mqAt(t *testing.T, s string) time.Time {
 }
 
 // TestMergeQueue holds the reconstruction against timelines GitHub actually
-// served. The first case is the one this command exists for: Forge-AI/monorepo
+// served. The first case is the one this command exists for: acme/app
 // #16535 was labelled merge-fast at 09:05, force-pushed at 09:18, and landed
 // the commit the label caught — 861f15e6 — leaving 8259d97b behind.
 func TestMergeQueue(t *testing.T) {

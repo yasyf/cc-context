@@ -42,9 +42,9 @@ names an app installed on the repository, so they draw on the installation's
 quota instead of the user's. The file names the app and a command printing its
 private key:
 
-  name = "poetic-vulcan"
-  client_id = "Iv23li0tgNc0O5JnGoEH"
-  private_key_command = ["aws", "ssm", "get-parameter", "--name", "/ci/vulcan/github-app-private-key",
+  name = "my-github-app"
+  client_id = "Iv23li00000000000000"
+  private_key_command = ["aws", "ssm", "get-parameter", "--name", "/ci/github-app/private-key",
     "--with-decryption", "--query", "Parameter.Value", "--output", "text"]
 
 Tokens are minted read-only, cached per installation until five minutes before

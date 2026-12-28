@@ -52,14 +52,14 @@ func TestCheckAuth(t *testing.T) {
 		}
 		assertHeaders(t, r, true)
 		sent := decodeBody(t, r)
-		if sent["repoOwner"] != "Forge-AI" || sent["repoName"] != "cc-context" {
-			t.Errorf("params = %v, want repoOwner=Forge-AI repoName=cc-context", sent)
+		if sent["repoOwner"] != "acme" || sent["repoName"] != "cc-context" {
+			t.Errorf("params = %v, want repoOwner=acme repoName=cc-context", sent)
 		}
 		_, _ = fmt.Fprint(w, `{"githubLogin":"yasyf","canSubmitPrs":false}`)
 	}))
 	t.Cleanup(ts.Close)
 
-	got, err := testClient(ts.URL).CheckAuth(context.Background(), "Forge-AI", "cc-context")
+	got, err := testClient(ts.URL).CheckAuth(context.Background(), "acme", "cc-context")
 	if err != nil {
 		t.Fatalf("CheckAuth: %v", err)
 	}
@@ -75,14 +75,14 @@ func TestIsRepoSynced(t *testing.T) {
 		}
 		assertHeaders(t, r, false)
 		q := r.URL.Query()
-		if q.Get("repoOwner") != "Forge-AI" || q.Get("repoName") != "monorepo" {
-			t.Errorf("query = %v, want repoOwner=Forge-AI repoName=monorepo", q)
+		if q.Get("repoOwner") != "acme" || q.Get("repoName") != "app" {
+			t.Errorf("query = %v, want repoOwner=acme repoName=app", q)
 		}
 		_, _ = fmt.Fprint(w, `{"result":{"status":"SYNCED"}}`)
 	}))
 	t.Cleanup(ts.Close)
 
-	got, err := testClient(ts.URL).IsRepoSynced(context.Background(), "Forge-AI", "monorepo")
+	got, err := testClient(ts.URL).IsRepoSynced(context.Background(), "acme", "app")
 	if err != nil {
 		t.Fatalf("IsRepoSynced: %v", err)
 	}
@@ -106,7 +106,7 @@ func TestIsRepoSyncedUnaddableCarriesMessage(t *testing.T) {
 	}
 }
 
-const pullRequestInfoFixture = `{"result":{"status":"ok","prs":[{"prNumber":17096,"title":"sandsql: dormant markers keep the pool parked across deploys","body":"## Context\n\nBlue/green SandSQL deploys hand the lease from blue to green","authorGithubHandle":"yasyf","state":"OPEN","reviewDecision":"APPROVED","url":"https://app.graphite.com/github/pr/Forge-AI/monorepo/17096","headRefName":"yasyf/park-across-deploys","baseRefName":"dev","isBaseRefGraphiteBase":false,"isDraft":false,"versions":[{"headSha":"5374451bde131fb6f5353136eaed91c70f48ffbc","baseSha":"24b2e2e374b934ca7fed076641d7bd4a77cefb09","baseName":"yasyf/boot-epoch-restamp","createdAt":"2026-08-30T12:01:48.213Z","authorGithubHandle":"yasyf","isGraphiteGenerated":true},{"headSha":"4ba73b7062dc5c3e8b4097beb159d52faf279248","baseSha":"4e0f6df1f02ffe4be418177a8626a630170063ad","baseName":"dev","createdAt":"2026-08-30T14:55:30.756Z","isGraphiteGenerated":false}],"cliTrunk":"dev"}]}}`
+const pullRequestInfoFixture = `{"result":{"status":"ok","prs":[{"prNumber":17096,"title":"db: dormant markers keep the pool parked across deploys","body":"## Context\n\nBlue/green database deploys hand the lease from blue to green","authorGithubHandle":"yasyf","state":"OPEN","reviewDecision":"APPROVED","url":"https://app.graphite.com/github/pr/acme/app/17096","headRefName":"yasyf/park-across-deploys","baseRefName":"dev","isBaseRefGraphiteBase":false,"isDraft":false,"versions":[{"headSha":"5374451bde131fb6f5353136eaed91c70f48ffbc","baseSha":"24b2e2e374b934ca7fed076641d7bd4a77cefb09","baseName":"yasyf/boot-epoch-restamp","createdAt":"2026-08-30T12:01:48.213Z","authorGithubHandle":"yasyf","isGraphiteGenerated":true},{"headSha":"4ba73b7062dc5c3e8b4097beb159d52faf279248","baseSha":"4e0f6df1f02ffe4be418177a8626a630170063ad","baseName":"dev","createdAt":"2026-08-30T14:55:30.756Z","isGraphiteGenerated":false}],"cliTrunk":"dev"}]}}`
 
 func TestPullRequestInfo(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -115,8 +115,8 @@ func TestPullRequestInfo(t *testing.T) {
 		}
 		assertHeaders(t, r, true)
 		sent := decodeBody(t, r)
-		if sent["repoOwner"] != "Forge-AI" || sent["repoName"] != "monorepo" {
-			t.Errorf("params = %v, want repoOwner=Forge-AI repoName=monorepo", sent)
+		if sent["repoOwner"] != "acme" || sent["repoName"] != "app" {
+			t.Errorf("params = %v, want repoOwner=acme repoName=app", sent)
 		}
 		if nums, ok := sent["prNumbers"].([]any); !ok || len(nums) != 1 || nums[0] != float64(17096) {
 			t.Errorf("prNumbers = %v, want [17096]", sent["prNumbers"])
@@ -132,8 +132,8 @@ func TestPullRequestInfo(t *testing.T) {
 	t.Cleanup(ts.Close)
 
 	got, err := testClient(ts.URL).PullRequestInfo(context.Background(), PullRequestInfoRequest{
-		RepoOwner: "Forge-AI",
-		RepoName:  "monorepo",
+		RepoOwner: "acme",
+		RepoName:  "app",
 		PRNumbers: []int{17096},
 		Callsite:  "ccx",
 	})
@@ -166,7 +166,7 @@ func TestPullRequestInfoRequestSendsPRNumbersAsAnArray(t *testing.T) {
 		{"named", []int{25982}, "[25982]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			data, err := json.Marshal(PullRequestInfoRequest{RepoOwner: "Forge-AI", RepoName: "monorepo", PRNumbers: tc.numbers, PRHeadRefNames: []string{"demeter2-golive"}, Consistent: true})
+			data, err := json.Marshal(PullRequestInfoRequest{RepoOwner: "acme", RepoName: "app", PRNumbers: tc.numbers, PRHeadRefNames: []string{"demeter2-golive"}, Consistent: true})
 			if err != nil {
 				t.Fatalf("marshal: %v", err)
 			}
@@ -198,8 +198,8 @@ func TestPullRequestInfoByHeadRefAloneIsAccepted(t *testing.T) {
 	t.Cleanup(ts.Close)
 
 	got, err := testClient(ts.URL).PullRequestInfo(context.Background(), PullRequestInfoRequest{
-		RepoOwner:      "Forge-AI",
-		RepoName:       "monorepo",
+		RepoOwner:      "acme",
+		RepoName:       "app",
 		PRHeadRefNames: []string{"yasyf/park-across-deploys"},
 		Consistent:     true,
 		Callsite:       "ccx",
@@ -251,7 +251,7 @@ func TestPreSubmitPullRequests(t *testing.T) {
 	}))
 	t.Cleanup(ts.Close)
 
-	got, err := testClient(ts.URL).PreSubmitPullRequests(context.Background(), "Forge-AI", "monorepo", []PreSubmitBranch{
+	got, err := testClient(ts.URL).PreSubmitPullRequests(context.Background(), "acme", "app", []PreSubmitBranch{
 		{HeadRefName: "yasyf/park-across-deploys", PRNumber: 17096},
 		{HeadRefName: "yasyf/new-branch"},
 	})
@@ -270,8 +270,8 @@ func TestMergeabilityStatusesOmitsAnUntrackedPullRequest(t *testing.T) {
 		}
 		assertHeaders(t, r, true)
 		sent := decodeBody(t, r)
-		if sent["repoOwner"] != "Forge-AI" || sent["repoName"] != "monorepo" {
-			t.Errorf("params = %v, want repoOwner=Forge-AI repoName=monorepo", sent)
+		if sent["repoOwner"] != "acme" || sent["repoName"] != "app" {
+			t.Errorf("params = %v, want repoOwner=acme repoName=app", sent)
 		}
 		if numbers, ok := sent["prNumbers"].([]any); !ok || len(numbers) != 2 {
 			t.Errorf("prNumbers = %v, want 2 entries", sent["prNumbers"])
@@ -280,7 +280,7 @@ func TestMergeabilityStatusesOmitsAnUntrackedPullRequest(t *testing.T) {
 	}))
 	t.Cleanup(ts.Close)
 
-	got, err := testClient(ts.URL).MergeabilityStatuses(context.Background(), "Forge-AI", "monorepo", []int{29427, 29438})
+	got, err := testClient(ts.URL).MergeabilityStatuses(context.Background(), "acme", "app", []int{29427, 29438})
 	if err != nil {
 		t.Fatalf("MergeabilityStatuses: %v", err)
 	}
@@ -318,7 +318,7 @@ func TestMergeabilityStatusesBatchesUnderGraphitesLimit(t *testing.T) {
 	for i := range numbers {
 		numbers[i] = 31000 + i
 	}
-	got, err := testClient(ts.URL).MergeabilityStatuses(context.Background(), "Forge-AI", "monorepo", numbers)
+	got, err := testClient(ts.URL).MergeabilityStatuses(context.Background(), "acme", "app", numbers)
 	if err != nil {
 		t.Fatalf("MergeabilityStatuses: %v", err)
 	}
@@ -368,7 +368,7 @@ func TestPreSubmitErrorResultIsTyped(t *testing.T) {
 	}
 }
 
-const submitFixture = `{"prs":[{"head":"yasyf/park-across-deploys","headSha":"16bf1a961379f905613734391dd3438f8a3222c9","base":"dev","baseSha":"4e0f6df1f02ffe4be418177a8626a630170063ad","prNumber":17096,"prURL":"https://app.graphite.com/github/pr/Forge-AI/monorepo/17096","status":"updated","repoName":"monorepo","repoOwner":"Forge-AI","githubId":"PR_kwDOJwz6x88AAAABBgD_aA","forgeSource":"github"}]}`
+const submitFixture = `{"prs":[{"head":"yasyf/park-across-deploys","headSha":"16bf1a961379f905613734391dd3438f8a3222c9","base":"dev","baseSha":"4e0f6df1f02ffe4be418177a8626a630170063ad","prNumber":17096,"prURL":"https://app.graphite.com/github/pr/acme/app/17096","status":"updated","repoName":"app","repoOwner":"acme","githubId":"PR_kwDOJwz6x88AAAABBgD_aA","forgeSource":"github"}]}`
 
 func TestSubmitPullRequests(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -400,8 +400,8 @@ func TestSubmitPullRequests(t *testing.T) {
 	t.Cleanup(ts.Close)
 
 	got, err := testClient(ts.URL).SubmitPullRequests(context.Background(), SubmitRequest{
-		RepoOwner:       "Forge-AI",
-		RepoName:        "monorepo",
+		RepoOwner:       "acme",
+		RepoName:        "app",
 		TrunkBranchName: "dev",
 		PRs: []SubmitPR{
 			{
@@ -432,7 +432,7 @@ func TestSubmitPullRequests(t *testing.T) {
 	want := SubmittedPR{
 		Head:     "yasyf/park-across-deploys",
 		PRNumber: 17096,
-		PRURL:    "https://app.graphite.com/github/pr/Forge-AI/monorepo/17096",
+		PRURL:    "https://app.graphite.com/github/pr/acme/app/17096",
 		Status:   "updated",
 	}
 	if got[0].Head != want.Head || got[0].PRNumber != want.PRNumber || got[0].PRURL != want.PRURL || got[0].Status != want.Status {

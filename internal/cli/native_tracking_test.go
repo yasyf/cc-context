@@ -215,10 +215,10 @@ func TestShipPushesAPullRequestStatusReadsAsNotQueuedWhenTrunkHasNoRecordOfIt(t 
 			}))
 			defer server.Close()
 			client := gtapi.NewNativeWithToken(server.URL, "stub").WithQueueProvider("trunk")
-			info := gtapi.PullRequestInfo{PRNumber: 41009, HeadRefName: "yasyf/iris-dom-extract", BaseRefName: "dev", State: gtapi.PROpen, Versions: []gtapi.PRVersion{{HeadSha: "published"}}}
-			states, readErr := prstate.QueueStates(context.Background(), client, "Forge-AI", "monorepo", []gtapi.PullRequestInfo{info}, []int{41009}, io.Discard)
+			info := gtapi.PullRequestInfo{PRNumber: 41009, HeadRefName: "dev/dom-extract", BaseRefName: "dev", State: gtapi.PROpen, Versions: []gtapi.PRVersion{{HeadSha: "published"}}}
+			states, readErr := prstate.QueueStates(context.Background(), client, "acme", "app", []gtapi.PullRequestInfo{info}, []int{41009}, io.Discard)
 			plan := []gtSubmitBranch{{name: info.HeadRefName, head: "new-head", base: "dev"}}
-			err := nativeRefuseQueuedChanges(context.Background(), client, "Forge-AI", "monorepo", "ship", plan, map[string]gtapi.PullRequestInfo{info.HeadRefName: info})
+			err := nativeRefuseQueuedChanges(context.Background(), client, "acme", "app", "ship", plan, map[string]gtapi.PullRequestInfo{info.HeadRefName: info})
 			if tt.refusal == "" {
 				if readErr != nil || prQueueOf(info, prstate.PR{Mergeability: states[41009]}, "").Queue != prQueueNotQueued {
 					t.Fatalf("status read states=%v err=%v, want #41009 not queued", states, readErr)

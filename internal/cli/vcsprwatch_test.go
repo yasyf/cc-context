@@ -468,7 +468,7 @@ func TestPRWatchHoldsGreenOnAFreshHeadUntilItsWorkflowsFinish(t *testing.T) {
 		t.Run(tc.suite, func(t *testing.T) {
 			github := stubPRState(t, pollAt(tc.suite))
 			_, gt := stubPRInfo(t, prInfoOpen)
-			store, err := openPRState(withGTAPI(t.Context(), gt), "Forge-AI/monorepo", io.Discard)
+			store, err := openPRState(withGTAPI(t.Context(), gt), "acme/app", io.Discard)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -499,13 +499,13 @@ func TestPRWatchUntilCIIsRedOnAFailedBuildkiteStatusWhileAnActionsRunIsOpen(t *t
 					"statusCheckRollup":{"state":"FAILURE","contexts":{"totalCount":4,"nodes":[
 						{"__typename":"CheckRun","name":"pr-events","conclusion":"SUCCESS","status":"COMPLETED","checkSuite":{"databaseId":1,"workflowRun":{"workflow":{"databaseId":7}}}},
 						{"__typename":"CheckRun","name":"ai-review","conclusion":null,"status":"IN_PROGRESS","checkSuite":{"databaseId":2,"workflowRun":{"workflow":{"databaseId":8}}}},
-						{"__typename":"StatusContext","context":"buildkite/test","state":"FAILURE","targetUrl":"https://buildkite.com/forge/test/builds/118056"},
-						{"__typename":"StatusContext","context":"emergency-head","state":"SUCCESS","targetUrl":"https://buildkite.com/forge/test/builds/118056"}]}},
+						{"__typename":"StatusContext","context":"buildkite/test","state":"FAILURE","targetUrl":"https://buildkite.com/acme/test/builds/118056"},
+						{"__typename":"StatusContext","context":"emergency-head","state":"SUCCESS","targetUrl":"https://buildkite.com/acme/test/builds/118056"}]}},
 					"checkSuites":{"nodes":[{"status":"COMPLETED"},{"status":"IN_PROGRESS"}]}}}]}}
 		}}}`, watchHeadA)
 	stubPRState(t, poll)
 	_, gt := stubPRInfo(t, `{"prNumber":52069,"state":"OPEN","baseRefName":"dev","mergeQueueStatus":null,"mergeCommitSha":null}`)
-	store, err := openPRState(withGTAPI(t.Context(), gt), "Forge-AI/monorepo", io.Discard)
+	store, err := openPRState(withGTAPI(t.Context(), gt), "acme/app", io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -521,7 +521,7 @@ func TestPRWatchUntilCIIsRedOnAFailedBuildkiteStatusWhileAnActionsRunIsOpen(t *t
 	}
 }
 
-// Forge-AI/monorepo#48311 at d7d8e1f on 2026-11-09, three minutes after its
+// acme/app#48311 at d7d8e1f on 2026-11-09, three minutes after its
 // push: dev's ruleset requires buildkite/test, and Buildkite had not yet
 // created the head's build, so only bookkeeping checks had reported.
 func TestPRWatchUntilCIHoldsAHeadWithOnlyBookkeepingChecksPending(t *testing.T) {
@@ -554,7 +554,7 @@ func TestPRWatchUntilCIHoldsAHeadWithOnlyBookkeepingChecksPending(t *testing.T) 
 		t.Run(tc.name, func(t *testing.T) {
 			stubPRState(t, poll(tc.buildkite))
 			_, gt := stubPRInfo(t, `{"prNumber":48311,"state":"OPEN","baseRefName":"dev","mergeQueueStatus":null,"mergeCommitSha":null}`)
-			store, err := openPRState(withGTAPI(t.Context(), gt), "Forge-AI/monorepo", io.Discard)
+			store, err := openPRState(withGTAPI(t.Context(), gt), "acme/app", io.Discard)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -713,7 +713,7 @@ func TestPRWatchPollReadsQueueEvictionAndTrunkSquash(t *testing.T) {
 				"comments":{"nodes":[{"body":"thanks"},{"body":%[4]s}]}}
 		}}}`, watchSquash, watchHeadB, watchHeadA, mustJSON(t, prActivityEvicted)))
 	_, gt := stubPRInfo(t, prInfoEvicted, prInfoLanded)
-	store, err := openPRState(withGTAPI(t.Context(), gt), "Forge-AI/monorepo", io.Discard)
+	store, err := openPRState(withGTAPI(t.Context(), gt), "acme/app", io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1055,7 +1055,7 @@ func TestPRWatchJobGradesTheHeadAnAmendPushed(t *testing.T) {
 		t.Helper()
 		github := stubPRState(t, greenAtOldHead, amended)
 		_, gt := stubPRInfo(t, prInfoOpen)
-		store, err := openPRState(withGTAPI(t.Context(), gt), "Forge-AI/monorepo", io.Discard)
+		store, err := openPRState(withGTAPI(t.Context(), gt), "acme/app", io.Discard)
 		if err != nil {
 			t.Fatal(err)
 		}

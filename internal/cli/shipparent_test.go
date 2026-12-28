@@ -991,7 +991,7 @@ func TestShipGTTipOnlyReparentsAMidStackBranchOntoTrunkWithItsOwnCommitsAlone(t 
 }
 
 // TestShipGTReparentOntoAParentBelowTheOldOneDropsTheOldParentsCommits is
-// Forge-AI/monorepo#45419: --parent onto a branch the old parent was stacked
+// acme/app#45419: --parent onto a branch the old parent was stacked
 // on found the new parent already in the branch's history, moved nothing, and
 // reported the reparent, so the pull request kept the old parent's commit.
 func TestShipGTReparentOntoAParentBelowTheOldOneDropsTheOldParentsCommits(t *testing.T) {
@@ -1056,7 +1056,7 @@ func TestShipGTTipOnlyRetracksAParentGraphiteCallsDiverged(t *testing.T) {
 
 // TestShipGTTipOnlyRetracksADivergedParentOntoTrunkOnceItsRecordedParentLeftItsHistory
 // is p8a-step7's #210347: dar-p8a-step7-stream-relay was rebased off the
-// durable-v3/ssql-signal-5 branch Graphite still recorded as its parent, and gt
+// durable-v3/db-signal-5 branch Graphite still recorded as its parent, and gt
 // refused to re-track it onto a branch no longer in its history.
 func TestShipGTTipOnlyRetracksADivergedParentOntoTrunkOnceItsRecordedParentLeftItsHistory(t *testing.T) {
 	f := shipGTRepo(t)

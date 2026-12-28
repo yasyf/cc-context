@@ -968,7 +968,7 @@ func TestVcsInfoInstallationToken403(t *testing.T) {
 	runTool(t, f, "git", "config", "ccx.stack", "github")
 	clearLaneRecords(f.Context(), t, f.Dir)
 
-	const repoPayload = `{"full_name":"Forge-AI/monorepo","owner":{"login":"Forge-AI","type":"Organization"},"private":true,"default_branch":"dev","permissions":{"admin":false,"maintain":false,"push":false,"triage":false,"pull":false}}`
+	const repoPayload = `{"full_name":"acme/app","owner":{"login":"acme","type":"Organization"},"private":true,"default_branch":"dev","permissions":{"admin":false,"maintain":false,"push":false,"triage":false,"pull":false}}`
 	script := "#!/bin/sh\n" + vcstest.RecordArgv("gh") +
 		`case "$1 $2" in` + "\n" +
 		`  "api repos/{owner}/{repo}") printf '%s' ` + shQuote(repoPayload) + ` ;;` + "\n" +
@@ -987,8 +987,8 @@ func TestVcsInfoInstallationToken403(t *testing.T) {
 	if got.GitHub == nil {
 		t.Fatalf("github = nil, want populated repo metadata")
 	}
-	if got.GitHub.NameWithOwner != "Forge-AI/monorepo" || !got.GitHub.Installation || got.GitHub.ViewerLogin != "" {
-		t.Errorf("github = %+v, want Forge-AI/monorepo with installation=true and empty viewer_login", got.GitHub)
+	if got.GitHub.NameWithOwner != "acme/app" || !got.GitHub.Installation || got.GitHub.ViewerLogin != "" {
+		t.Errorf("github = %+v, want acme/app with installation=true and empty viewer_login", got.GitHub)
 	}
 
 	human, err := runVcsInfoCmd(t, f)
@@ -998,8 +998,8 @@ func TestVcsInfoInstallationToken403(t *testing.T) {
 	if line := infoLine(t, human, "lane"); line != "github-stack" {
 		t.Errorf("lane = %q, want github-stack", line)
 	}
-	if line := infoLine(t, human, "repo"); line != "Forge-AI/monorepo" {
-		t.Errorf("repo = %q, want Forge-AI/monorepo", line)
+	if line := infoLine(t, human, "repo"); line != "acme/app" {
+		t.Errorf("repo = %q, want acme/app", line)
 	}
 	if line := infoLine(t, human, "visibility"); line != "private" {
 		t.Errorf("visibility = %q, want private", line)

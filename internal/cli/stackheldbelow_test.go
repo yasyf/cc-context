@@ -44,7 +44,7 @@ func TestStackRebaseFromAChildKeepsAParentAnotherWorktreeHolds(t *testing.T) {
 	}
 }
 
-// TestStackSubmitWarnsOfAChildOfAHeldParentThatConflictsWithTrunk is monorepo
+// TestStackSubmitWarnsOfAChildOfAHeldParentThatConflictsWithTrunk is acme/app
 // #42038, where submit called the child mergeable while the queue ejected it,
 // and #42767, whose lane could not restack under a held parent it does not own.
 func TestStackSubmitWarnsOfAChildOfAHeldParentThatConflictsWithTrunk(t *testing.T) {

@@ -1835,7 +1835,7 @@ func TestStackRebaseNamesTheRetargetGitHubRefused(t *testing.T) {
 }
 
 // TestStackRebaseMovesAPullRequestTheSubmitLeftParked is #32726 in
-// Forge-AI/monorepo: the submit gave feature its parent, yet its pull request
+// acme/app: the submit gave feature its parent, yet its pull request
 // still sat on Graphite's graphite-base branch afterwards and the run reported
 // success; a second identical submit moved it.
 func TestStackRebaseMovesAPullRequestTheSubmitLeftParked(t *testing.T) {
@@ -3679,7 +3679,7 @@ func TestStackVerdictRereadsAPullRequestGitHubStillShowsAtTheOldHead(t *testing.
 	var out bytes.Buffer
 	cmd.SetOut(&out)
 
-	if _, err := stackVerdict(ctx, cmd, lane{repo: &vcs.Repo{NameWithOwner: "Forge-AI/monorepo"}}, run, []string{"feature"}, []string{"feature"}); err != nil {
+	if _, err := stackVerdict(ctx, cmd, lane{repo: &vcs.Repo{NameWithOwner: "acme/app"}}, run, []string{"feature"}, []string{"feature"}); err != nil {
 		t.Fatal(err)
 	}
 	if reads != 2 {
@@ -3704,7 +3704,7 @@ func TestStackVerdictNamesTheBotThatOverwroteThePush(t *testing.T) {
 	var out bytes.Buffer
 	cmd.SetOut(&out)
 
-	if _, err := stackVerdict(ctx, cmd, lane{repo: &vcs.Repo{NameWithOwner: "Forge-AI/monorepo"}}, run, []string{"feature"}, []string{"feature"}); err != nil {
+	if _, err := stackVerdict(ctx, cmd, lane{repo: &vcs.Repo{NameWithOwner: "acme/app"}}, run, []string{"feature"}, []string{"feature"}); err != nil {
 		t.Fatal(err)
 	}
 	if reads != 1 {

@@ -11,7 +11,7 @@ func TestRepo(t *testing.T) {
 	}{
 		{url: "https://github.com/maximhq/bifrost.git", owner: "maximhq", name: "bifrost", ok: true},
 		{url: "https://github.com/maximhq/bifrost", owner: "maximhq", name: "bifrost", ok: true},
-		{url: "https://github.com/Forge-AI/litestream.git/", owner: "Forge-AI", name: "litestream", ok: true},
+		{url: "https://github.com/acme/litestream.git/", owner: "acme", name: "litestream", ok: true},
 		{url: "git@github.com:yasyf/bifrost.git", owner: "yasyf", name: "bifrost", ok: true},
 		{url: "ssh://git@github.com/yasyf/bifrost.git", owner: "yasyf", name: "bifrost", ok: true},
 		{url: "/tmp/remotes/origin.git"},

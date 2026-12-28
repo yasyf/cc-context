@@ -398,7 +398,7 @@ exit 0
 const gtDivergedStderr = "WARNING: The following branches have diverged from Graphite's tracking:\n" +
 	"WARNING: ▸ nixci-s3-publish (and 1 descendant)\n" +
 	"WARNING: ▸ sand-journal-read-only-open-no-flock\n" +
-	"WARNING: ▸ yasyf/ssql-dev-docs\n" +
+	"WARNING: ▸ dev/db-dev-docs\n" +
 	"WARNING: This can happen when a Git command run outside of Graphite changes the commit history of a branch.\n" +
 	"WARNING: You can use gt track <branch> to remediate a diverged branch.\n" +
 	"WARNING: To silence reminders about a diverged branch, untrack it with gt untrack <branch>.\n"

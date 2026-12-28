@@ -57,14 +57,14 @@ func TestShipGTNamesTheRefTheRemoteKeepsFailing(t *testing.T) {
 }
 
 func TestGitPushVerdictNamesTheRejectedRefWithoutTransferProgress(t *testing.T) {
-	stderr := "remote: Resolving deltas:   0% (0/6)\rremote: Resolving deltas:  50% (3/6)\rremote: Resolving deltas: 100% (6/6), completed with 6 local objects.\nTo https://github.com/Forge-AI/monorepo\n ! [remote rejected]         3cb8e756578ceb54d28b6591ce36084b6084ac83 -> tpr-api-every-cluster (failed)\nerror: failed to push some refs to 'https://github.com/Forge-AI/monorepo'\n"
+	stderr := "remote: Resolving deltas:   0% (0/6)\rremote: Resolving deltas:  50% (3/6)\rremote: Resolving deltas: 100% (6/6), completed with 6 local objects.\nTo https://github.com/acme/app\n ! [remote rejected]         3cb8e756578ceb54d28b6591ce36084b6084ac83 -> tpr-api-every-cluster (failed)\nerror: failed to push some refs to 'https://github.com/acme/app'\n"
 	if got, want := gitPushVerdict(errors.New(stderr)), "the remote rejected tpr-api-every-cluster (failed)"; got != want {
 		t.Errorf("gitPushVerdict = %q, want %q", got, want)
 	}
 }
 
 // TestShipGTRefusesABranchAtItsParentsHead is the graphite lane's side of
-// Forge-AI/monorepo#50896: a stacked branch reset onto its parent's head gives
+// acme/app#50896: a stacked branch reset onto its parent's head gives
 // its open pull request no commits over that parent, and GitHub closes it.
 func TestShipGTRefusesABranchAtItsParentsHead(t *testing.T) {
 	f := shipGTRepo(t)

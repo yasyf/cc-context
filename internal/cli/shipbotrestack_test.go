@@ -22,7 +22,7 @@ func stackBotRestack(t *testing.T, f *vcstest.Fixture) {
 	restackRun(t, f, clone, "git", "push", "-qf", "origin", "base", "feature")
 }
 
-// TestShipTipOnlyFollowsABotRestackOfItsStack is monorepo #48253: Trunk
+// TestShipTipOnlyFollowsABotRestackOfItsStack is acme/app #48253: Trunk
 // restacked its parent onto newer trunk twice after #48244 merged, and the lane
 // had committed onto the first restack of its own branch, which no ref or
 // reflog of the parent remembers.

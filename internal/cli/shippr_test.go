@@ -1527,7 +1527,7 @@ func TestShipPRRestateRetryCarriesLiveReleaseTrailers(t *testing.T) {
 	})
 }
 
-// TestShipPRRestateFallsBackToGraphQL is the restate of Forge-AI/monorepo#29086:
+// TestShipPRRestateFallsBackToGraphQL is the restate of acme/app#29086:
 // a secondary rate limit refused the REST write while the GraphQL budget stood
 // open, so ship finishes it with updatePullRequest instead of failing.
 func TestShipPRRestateFallsBackToGraphQL(t *testing.T) {

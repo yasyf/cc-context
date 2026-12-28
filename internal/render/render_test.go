@@ -739,7 +739,7 @@ func TestGHChildNamesOriginsRepository(t *testing.T) {
 		return Dir(dir)
 	}
 	t.Setenv("GH_REPO", "wrong/repo")
-	fork := forkClone(t, "git@github.com:Forge-AI/litestream.git")
+	fork := forkClone(t, "git@github.com:acme/litestream.git")
 	for _, tt := range []struct {
 		name     string
 		ctx      context.Context
@@ -748,7 +748,7 @@ func TestGHChildNamesOriginsRepository(t *testing.T) {
 		extraEnv []string
 		want     string
 	}{
-		{name: "gh in a fork's clone names origin", dir: fork, bin: "gh", want: "Forge-AI/litestream"},
+		{name: "gh in a fork's clone names origin", dir: fork, bin: "gh", want: "acme/litestream"},
 		{name: "the context's GH_REPO outranks origin", ctx: WithEnv(context.Background(), "GH_REPO=benbjohnson/litestream"), dir: fork, bin: "gh", want: "benbjohnson/litestream"},
 		{name: "the call's GH_REPO outranks origin", dir: fork, bin: "gh", extraEnv: []string{"GH_REPO=yasyf/litestream"}, want: "yasyf/litestream"},
 		{name: "an origin on disk names none", dir: forkClone(t, t.TempDir()), bin: "gh"},

@@ -4022,7 +4022,7 @@ func TestShipCISupersededRunFollowsTheNewHead(t *testing.T) {
 
 func TestShipCIVerdictIsTheHeadsStatusRollup(t *testing.T) {
 	const head = "cccccccccccccccccccccccccccccccccccccccc"
-	const redBuild = "https://buildkite.com/forge/test/builds/117948"
+	const redBuild = "https://buildkite.com/acme/test/builds/117948"
 	rollup := func(state, buildkite, url string) string {
 		return `{"state":"` + state + `","contexts":{"nodes":[` +
 			`{"__typename":"CheckRun","name":"PR Events","conclusion":"SUCCESS","status":"COMPLETED","checkSuite":{"databaseId":9,"workflowRun":{"workflow":{"databaseId":7}}}},` +
@@ -4067,7 +4067,7 @@ func TestShipCIVerdictIsTheHeadsStatusRollup(t *testing.T) {
 			t.Cleanup(func() { shipCIPollInterval, shipCIWatchInterval, shipPRCache = priorPoll, priorWatch, priorCache })
 
 			var errW bytes.Buffer
-			segment, report, err := shipWatchCIHead(f.Context(), &errW, render.Dir(f.Dir), ciPR{nwo: "Forge-AI/monorepo", branch: "feature"}, head, 0)
+			segment, report, err := shipWatchCIHead(f.Context(), &errW, render.Dir(f.Dir), ciPR{nwo: "acme/app", branch: "feature"}, head, 0)
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("error = %v, want error %v", err, tt.wantErr)
 			}
