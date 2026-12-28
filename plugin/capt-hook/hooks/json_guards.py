@@ -46,6 +46,10 @@ from .common import (
 if TYPE_CHECKING:
     from cc_transcript.command import Occurrence
 
+JSON_NUDGE_KEY = "seen-emitting-json"
+JSON_NUDGE_MESSAGE = "This command emits JSON. Wrap it with `ccx format -- <cmd>` to save tokens."
+JSON_NUDGE_MAX_BYTES = 96
+
 
 def wraps(occ: Occurrence) -> bool:
     command = occ.command
@@ -146,24 +150,22 @@ def record_json_shape(evt: BaseHookEvent) -> None:
 
 
 class SeenEmittingJson(CustomCommandLineCondition):
-    """Matches a single command whose shape was learned emitting JSON, once per shape per session."""
+    """Matches a single command whose shape was learned emitting JSON, once per session."""
 
     def check_command_line(self, evt: BaseHookEvent, cl: CommandLine) -> bool:
         if not is_single_command(cl) or is_ccx_command(cl):
             return False
-        shape = command_shape(cl)
-        return shape in load_shapes(evt) and evt.ctx.s.once(shape, scope="ccx-format")
+        return command_shape(cl) in load_shapes(evt) and evt.ctx.s.once(JSON_NUDGE_KEY, scope="ccx-format")
 
 
 nudge(
-    "This command was seen emitting JSON before — wrap it to save tokens: `ccx format -- <cmd>` "
-    "re-encodes JSON stdout to its leanest shape.",
+    JSON_NUDGE_MESSAGE,
     only_if=[Tool(*SHELL_TOOLS), SeenEmittingJson()],
     events=Event.PreToolUse,
-    max_fires=None,
+    max_fires=1,
     tests={
         Input(command="terraform output"): Warn(pattern="ccx format"),
-        Input(command="terraform output", seen={"ccx-format": ["terraform output"]}): Allow(),
+        Input(command="terraform output", seen={"ccx-format": [JSON_NUDGE_KEY]}): Allow(),
         Input(command="ls"): Allow(),
     },
 )
