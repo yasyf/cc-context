@@ -266,7 +266,7 @@ type ListCreatedDocumentsIn struct {
 	Session string `json:"session,omitempty" jsonschema:"Claude session id; defaults to CLAUDE_CODE_SESSION_ID"`
 }
 
-const serverInstructions = "Single question → the matching ccx_* tool; pipeline, filter, fan-out, or post-processed output → ccx_exec (catalog once via ccx_exec_tools). Producer outputs carry anchors (path:12#a3fk) and web refs (§2.3) — echo them into ccx_code_read or ccx_web_read to chain. Where the client defers ccx tools behind ToolSearch, load them all in one call: query `ccx`, max_results 20. Tool names may appear under a client-assigned mcp__…__ prefix; call tools exactly as listed in your client's tool inventory."
+const serverInstructions = "Single question → the matching ccx_* tool; pipeline, filter, fan-out, or post-processed output → ccx_exec (catalog once via ccx_exec_tools). Producer outputs carry anchors (path:12#a3fk) and web refs (§2.3) — echo them into ccx_code_read or ccx_web_read to chain. Where the client defers ccx tools behind ToolSearch, load them all in one call: query `ccx`, max_results 20. Tool names may appear under a client-assigned mcp__…__ prefix; call tools exactly as listed in your client's tool inventory. See the `ccx` skill for full workflow and CLI ops."
 
 // Serve creates the proxy (engines connect lazily on first use) and the
 // resident sandbox engine, registers the static ccx_* tools, and serves them

@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 type agent struct {
@@ -40,12 +42,8 @@ func readAgents(t *testing.T) map[string]agent {
 			t.Fatalf("%s: no frontmatter", path)
 		}
 		fields := map[string]string{}
-		for line := range strings.SplitSeq(front, "\n") {
-			key, value, ok := strings.Cut(line, ":")
-			if !ok {
-				t.Fatalf("%s: frontmatter line %q has no key", path, line)
-			}
-			fields[key] = strings.TrimSpace(value)
+		if err := yaml.Unmarshal([]byte(front), &fields); err != nil {
+			t.Fatalf("%s: invalid YAML frontmatter: %v", path, err)
 		}
 		agents[strings.TrimSuffix(filepath.Base(path), ".md")] = agent{fields: fields, body: body}
 	}
@@ -61,6 +59,10 @@ func TestAgentsDeclareTheirContract(t *testing.T) {
 			if a.fields[key] == "" {
 				t.Errorf("%s: frontmatter has no %s", stem, key)
 			}
+		}
+		const maxDescriptionBytes = 300
+		if got := len(a.fields["description"]); got > maxDescriptionBytes {
+			t.Errorf("%s: parsed description = %d UTF-8 bytes, want <= %d", stem, got, maxDescriptionBytes)
 		}
 		if _, ok := a.fields["maxTurns"]; ok {
 			t.Errorf("%s: sets maxTurns; a subagent stopped at its turn limit hands its caller no report, so bound the work in the prompt", stem)
