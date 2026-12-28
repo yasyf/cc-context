@@ -3,8 +3,8 @@
 Six read-only `cc-context:<name>` agents run unbounded reads in their own
 context and return cited conclusions:
 
-- `web-fetch` — one URL + prompt in, cited answer out (the WebFetch drop-in).
-- `web-researcher` — multi-page research across WebSearch + `ccx web` with
+- `web-fetch` — one URL + prompt in, cited answer out.
+- `web-researcher` — multi-page research across web search + `ccx web` with
   `<url> §ref` cites per claim.
 - `ci-triage` — red GitHub Actions run id in; root cause, minimal log excerpt,
   and next step out.
@@ -18,5 +18,5 @@ context and return cited conclusions:
   returns the proven set, ruled-out sites, unverified candidates, and blind
   spots. Pass the membership question only; analyze the returned set yourself.
 
-All six default to `model: sonnet`; override the model at spawn time when the
+All six default to a small model; override the model at spawn time when the
 page, log, or set warrants it.

@@ -14,4 +14,4 @@
   statelessly even after edits shift line numbers.
 - **Explicit budgets and raw fallbacks:** results report size and name anything
   withheld. Escape hatches are always available: `--full`, path-scoped
-  `ccx vcs diff`, `Read` with `offset`, or `sh()` inside `ccx exec`.
+  `ccx vcs diff`, offset-bounded file reads, or `sh()` inside `ccx exec`.
