@@ -1,22 +1,6 @@
 ---
 name: ccx
-description: >-
-  Read code, find symbols, search a codebase, review diffs, edit a span in place,
-  outline and search web pages, and compose multi-call pipelines with token-bounded
-  outputs instead of raw file reads or whole-page fetches. Use whenever you need
-  codebase context: reading a file, locating a symbol
-  or definition, searching code by intent or text, listing files, reviewing changes,
-  editing a line range you already have an anchor for, re-encoding a command's
-  JSON output, or chaining tool calls and keeping only the distilled result — and
-  whenever you need web content: reading or fetching a web page or docs URL, or
-  asking a question of a page. Triggers
-  on "read this file", "where is X", "find the Y function", "how does Z work",
-  "search the code for", "show me the diff", "what calls this", "change line N",
-  "replace this span", "filter this output", "for each file", "combine results
-  from", "fetch this page", "read these docs", "what does the page say about X",
-  or running any command that emits JSON.
-  Reach for ccx before Read, cat, sed, grep, git diff, ls -R, find, WebFetch, or a
-  curl page dump, since the guard hooks rewrite or flag those on anything token-heavy.
+description: Token-bounded code, diff, and web reads. Use on "read this file", "where is X", "find the Y function", "search the code for", "show me the diff", "fetch this page", any command that emits JSON, and before Read, cat, sed, grep, git diff, find, or WebFetch.
 ---
 
 # ccx — compact codebase context
@@ -29,21 +13,26 @@ dumps) to `ccx` and warns once on raw fallbacks. Never pipe `ccx` output
 through `| head` or `| tail` — raise `--budget`, narrow with `--section`/`-g`,
 or compose in `ccx exec`.
 
+**When to use:** Use whenever you need codebase context: reading a file,
+locating a symbol or definition, searching code by intent or text, listing
+files, reviewing changes, editing a line range you already have an anchor for,
+re-encoding a command's JSON output, or chaining tool calls and keeping only
+the distilled result — and whenever you need web content: reading or fetching
+a web page or docs URL, or asking a question of a page. Also triggers on "how
+does Z work", "what calls this", "change line N", "replace this span", "filter
+this output", "for each file", "combine results from", "read these docs", and
+"what does the page say about X". Reach for ccx before Read, cat, sed, grep,
+git diff, ls -R, find, WebFetch, or a curl page dump, since the guard hooks
+rewrite or flag those on anything token-heavy.
+
 **Boundary for complete sets:** bounded views optimize for precision, not
 exhaustiveness. When the deliverable must be a complete set ("every subclass of
 X", "every importer of Y"), use LSP (`findReferences`, `goToImplementation`)
 and verify candidates by reading them (`--section` or `--full`), or spawn
 `cc-context:enumerator`.
 
-**CLI vs. MCP:** MCP tools mirror the query surface (`ccx_repo_overview`,
-`ccx_code_search`, `ccx_code_outline`, `ccx_code_read`, `ccx_code_edit`,
-`ccx_vcs_diff`, `ccx_vcs_pr`, etc.), plus `ccx_exec`/`ccx_exec_tools`,
-`BashFormat`, `ccx_web_{outline,read,search}`, and `list_created_documents`
-(mirroring `ccx session docs`; clients may add an `mcp__…__` prefix).
-`ccx repo locate` and the mutating/inspection VCS commands (`ship`, `hunks`,
-`show`, `history`, `reviews`, `info`, `status`, `guidelines`,
-`pr status|watch|state|recreate`, `gh`, `job-log`, `auth`, `quota`, `stack`,
-`worktree`, `cleanup`) are CLI-only.
+**MCP callers:** before calling ccx through its MCP tools, or to check whether
+a command is CLI-only, read [reference/surfaces.md](reference/surfaces.md).
 
 ## Core workflow
 
@@ -75,12 +64,9 @@ ccx code edit internal/router/router.go --at 40-43#k2fa --content '...'  # hash-
 ccx code edit internal/router/router.go --match 'return lookup(p)' --content '...'  # byte-exact match (--at scopes, --all)
 ```
 
-- `code read`, `code outline`, `code deps`, and `vcs history` accept multiple
-  paths sharing one `--budget` evenly (`--section` takes one path).
-- `code edit` verifies the anchor before writing, re-anchors moved spans
-  (`# anchor k2fa: line 40 → 44`), preserves CRLF/trailing-newline/mode, and
-  returns fresh anchors for chaining. Vanished or ambiguous anchors fail before
-  modifying disk.
+Before reading several paths under one `--budget`, when a `code edit` anchor
+moves, vanishes, or is ambiguous, when citing `path:line#hash` in durable prose,
+or when output reports withheld content, read [reference/read-edit.md](reference/read-edit.md).
 
 ### VCS, web, compose & format
 
@@ -102,37 +88,10 @@ ccx code edit internal/router/router.go --match 'return lookup(p)' --content '..
   `list_created_documents`) lists every markdown file a Claude session wrote,
   newest first, from captain-hook session state.
 
-## Guarantees
-
-- **Content anchors outlive drift:** spans carry short hashes (`L15#k2fa`).
-  Durable prose — plans, reviews, notes — can cite `path:line#hash` and resolve
-  statelessly even after edits shift line numbers.
-- **Explicit budgets and raw fallbacks:** results report size and name anything
-  withheld. Escape hatches are always available: `--full`, path-scoped
-  `ccx vcs diff`, `Read` with `offset`, or `sh()` inside `ccx exec`.
-
 ## Reader subagents
 
-Six read-only `cc-context:<name>` agents run unbounded reads in their own
-context and return cited conclusions:
-
-- `web-fetch` — one URL + prompt in, cited answer out (the WebFetch drop-in).
-- `web-researcher` — multi-page research across WebSearch + `ccx web` with
-  `<url> §ref` cites per claim.
-- `ci-triage` — red GitHub Actions run id in; root cause, minimal log excerpt,
-  and next step out.
-- `dep-reader` — resolves an installed package (`ccx repo locate`) and answers
-  with `path:line#hash` cites without pulling `.venv` or module cache into your
-  context.
-- `pr-review-triage` — PR number (and optional review/comment id) in; per-point
-  verdict, edit, draft reply, and `gh api` recipe out.
-- `enumerator` — complete-set membership ("every subclass of X"); sweeps LSP,
-  call-graph, and textual lanes in batches, verifies candidates by reading, and
-  returns the proven set, ruled-out sites, unverified candidates, and blind
-  spots. Pass the membership question only; analyze the returned set yourself.
-
-All six default to `model: sonnet`; override the model at spawn time when the
-page, log, or set warrants it.
+Before spawning or choosing a `cc-context:<name>` reader agent, or overriding
+its model, read [reference/agents.md](reference/agents.md).
 
 ## Reference files
 
@@ -140,3 +99,6 @@ page, log, or set warrants it.
 - [reference/vcs.md](reference/vcs.md) — `ship`, `hunks`, `reviews`, `info`/`status`/`guidelines`, `pr`, `gh` gateway & quotas, `stack` workspaces & rebase, `worktree`, `cleanup`
 - [reference/web.md](reference/web.md) — `ccx web` outline/read/search, hybrid BM25 + WASM embeddings, rendered-fetch escalation, caching
 - [reference/exec.md](reference/exec.md) — `ccx exec` sandbox & MCP reflection, `sh()`, `ccx format` shape classifier
+- [reference/surfaces.md](reference/surfaces.md) — MCP tool names and CLI-only commands
+- [reference/read-edit.md](reference/read-edit.md) — multi-path budgets, `code edit` anchor verification, anchor and budget guarantees
+- [reference/agents.md](reference/agents.md) — the six read-only `cc-context:<name>` reader subagents and their default model
