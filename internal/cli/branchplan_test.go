@@ -10,8 +10,8 @@ import (
 // personalRepo and orgRepo are the two answers Repo.Personal gives; unknownRepo
 // is the third state, a lookup that could not be made at all.
 var (
-	personalRepo = vcs.Repo{NameWithOwner: "yasyf/cc-context", Owner: "yasyf", ViewerLogin: "yasyf"}
-	orgRepo      = vcs.Repo{NameWithOwner: "anthropics/claude-code", Owner: "anthropics", ViewerLogin: "yasyf"}
+	personalRepo = vcs.Repo{NameWithOwner: "alice/app", Owner: "alice", ViewerLogin: "alice"}
+	orgRepo      = vcs.Repo{NameWithOwner: "acme/app", Owner: "acme", ViewerLogin: "alice"}
 	unknownRepo  = vcs.Repo{}
 )
 
@@ -87,7 +87,7 @@ func TestResolveBranchPlan(t *testing.T) {
 		{
 			name: "--branch naming trunk of an org repo refuses", lane: gitLane, repo: orgRepo,
 			o: shipOpts{message: msg, branch: "main"}, current: "feature", trunk: "main",
-			wantErr: "ship: --branch main names trunk of anthropics/claude-code, which you do not own — pass --allow-trunk to advance it deliberately, or --new-branch to stack a branch instead",
+			wantErr: "ship: --branch main names trunk of acme/app, which you do not own — pass --allow-trunk to advance it deliberately, or --new-branch to stack a branch instead",
 		},
 		{
 			name: "--branch naming trunk of an org repo with --allow-trunk creates it here", lane: gitLane, repo: orgRepo,
@@ -214,8 +214,8 @@ func TestDeriveBranchName(t *testing.T) {
 		},
 		{name: "truncates at 60 on a word boundary", subject: long, want: "feat-add-a-thoroughly-overengineered-configuration"},
 		{name: "hard-cuts a single overlong word", subject: strings.Repeat("x", 70), want: strings.Repeat("x", 60)},
-		{name: "applies the prefix", prefix: "yasyf/", subject: "fix: widget", want: "yasyf/fix-widget"},
-		{name: "truncates inside the prefix's budget", prefix: "yasyf/", subject: long, want: "yasyf/feat-add-a-thoroughly-overengineered-configuration"},
+		{name: "applies the prefix", prefix: "alice/", subject: "fix: widget", want: "alice/fix-widget"},
+		{name: "truncates inside the prefix's budget", prefix: "alice/", subject: long, want: "alice/feat-add-a-thoroughly-overengineered-configuration"},
 		{name: "no alphanumerics yields nothing", subject: "!!! ???", want: ""},
 		{name: "empty subject yields nothing", subject: "", want: ""},
 		{name: "rejects a leading dash", prefix: "-", subject: "fix widget", want: ""},
@@ -240,7 +240,7 @@ func TestDeriveBranchNameLegality(t *testing.T) {
 			t.Errorf("legalBranchName(%q) = true, want false", name)
 		}
 	}
-	for _, name := range []string{"fix-widget", "yasyf/fix-widget", "v2.1-bump", "a"} {
+	for _, name := range []string{"fix-widget", "alice/fix-widget", "v2.1-bump", "a"} {
 		if !legalBranchName(name) {
 			t.Errorf("legalBranchName(%q) = false, want true", name)
 		}

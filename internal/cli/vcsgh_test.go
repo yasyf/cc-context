@@ -684,7 +684,7 @@ func TestGhReadsOutsideInstallation(t *testing.T) {
 		{name: "user subpath", argv: []string{"api", "user/repos?per_page=1"}, want: true},
 		{name: "after header", argv: []string{"api", "-H", "Accept: application/json", "user"}, want: true},
 		{name: "users", argv: []string{"api", "users/o"}, want: true},
-		{name: "org installations", argv: []string{"api", "/orgs/Forge-FDE/installations"}, want: true},
+		{name: "org installations", argv: []string{"api", "/orgs/acme-org/installations"}, want: true},
 		{name: "app", argv: []string{"api", "apps/ccx"}, want: true},
 		{name: "search", argv: []string{"api", "search/issues?q=org:o"}, want: true},
 		{name: "repo", argv: []string{"api", "repos/o/r/pulls/1"}},

@@ -3516,8 +3516,8 @@ func gtDropUnchanged(plan []gtSubmitBranch, last map[string]gtmeta.Version, know
 
 // gtRestackSettle is how long graphite-app's pushed restack of every pull
 // request still reading REBASING must stand untouched before the status counts
-// as stale: #40214 read REBASING for 25 minutes after graphite-app pushed the
-// whole stack, and its second pass came six minutes after the first.
+// as stale: a pull request can read REBASING for 25 minutes after graphite-app
+// pushed the whole stack, with its second pass coming six minutes after the first.
 const gtRestackSettle = 10 * time.Minute
 
 // gtRestackPublished reports whether graphite-app already pushed its restack of
@@ -3559,8 +3559,8 @@ func gtRestackPublished(ctx context.Context, dir render.Dir, prefix, remote stri
 // gtRefuseQueueRestack refuses a submit over a pull request the merge queue
 // parked on graphite-base/N after its parent landed while Graphite still
 // restacks it: moving that branch drops the new parent's commits, and a push
-// onto trunk races graphite-app's force-push, as on #31266. One Graphite reads
-// as anything else has no restack coming, as #33251 sat for an hour.
+// onto trunk races graphite-app's force-push. One Graphite reads as anything
+// else has no restack coming and would otherwise sit parked indefinitely.
 func gtRefuseQueueRestack(ctx context.Context, dir render.Dir, client *gtapi.Client, owner, name, prefix string, tr vcs.Trunk, plan []gtSubmitBranch, known map[string]gtapi.PullRequestInfo) error {
 	if len(plan) == 0 || len(known) == 0 {
 		return nil

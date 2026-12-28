@@ -21,10 +21,10 @@ import (
 // extend it with a URL server and a failed server.
 const realList = "Checking MCP server health…\n" +
 	"\n" +
-	"plugin:cc-review:cc-review: /Users/yasyf/.claude/plugins/cache/cc-review/cc-review/0.18.0/scripts/mcp-channel.sh  - ✔ Connected\n" +
+	"plugin:cc-review:cc-review: /home/dev/.claude/plugins/cache/cc-review/cc-review/0.18.0/scripts/mcp-channel.sh  - ✔ Connected\n" +
 	"auggie: /opt/homebrew/bin/auggie --mcp --mcp-auto-workspace - ✔ Connected\n" +
 	"railway: railway mcp - ✔ Connected\n" +
-	"raindrop: /Users/yasyf/.raindrop/bin/raindrop workshop mcp - ✔ Connected\n" +
+	"raindrop: /home/dev/.raindrop/bin/raindrop workshop mcp - ✔ Connected\n" +
 	"semble: uvx --from semble[mcp] semble - ✔ Connected\n" +
 	"cc-context: ccx mcp - ✔ Connected\n" +
 	"linear: https://mcp.linear.app/sse (SSE) - ✔ Connected\n" +
@@ -47,7 +47,7 @@ func TestInventoryOfRealOutput(t *testing.T) {
 		{Name: "auggie", Command: "/opt/homebrew/bin/auggie", Argv: []string{"--mcp", "--mcp-auto-workspace"}, Prefix: "auggie"},
 		{Name: "linear", URL: "https://mcp.linear.app/sse", Prefix: "linear"},
 		{Name: "railway", Command: "railway", Argv: []string{"mcp"}, Prefix: "railway"},
-		{Name: "raindrop", Command: "/Users/yasyf/.raindrop/bin/raindrop", Argv: []string{"workshop", "mcp"}, Prefix: "raindrop"},
+		{Name: "raindrop", Command: "/home/dev/.raindrop/bin/raindrop", Argv: []string{"workshop", "mcp"}, Prefix: "raindrop"},
 		{Name: "semble", Command: "uvx", Argv: []string{"--from", "semble[mcp]", "semble"}, Prefix: "semble"},
 	}
 	if !reflect.DeepEqual(inv.Servers, want) {

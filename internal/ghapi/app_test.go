@@ -434,8 +434,8 @@ func TestLoadAppConfig(t *testing.T) {
 		{name: "absent"},
 		{
 			name: "complete",
-			body: "name = \"vulcan\"\nclient_id = \"Iv1\"\nprivate_key_command = [\"cat\", \"key.pem\"]\n",
-			want: &appConfig{Name: "vulcan", ClientID: "Iv1", PrivateKeyCommand: []string{"cat", "key.pem"}},
+			body: "name = \"example-app\"\nclient_id = \"Iv1\"\nprivate_key_command = [\"cat\", \"key.pem\"]\n",
+			want: &appConfig{Name: "example-app", ClientID: "Iv1", PrivateKeyCommand: []string{"cat", "key.pem"}},
 		},
 		{
 			name: "name defaults to the client id",
@@ -638,7 +638,7 @@ func writePushedToken(t *testing.T, pushed PushedToken) string {
 func TestAPushedTokenServesReadsOfItsAccountDespiteGHToken(t *testing.T) {
 	t.Parallel()
 	f, ts := newFakeGitHub(t)
-	path := writePushedToken(t, PushedToken{App: "vulcan", Account: "O", Installation: 7, appToken: appToken{Token: "pushed", ExpiresAt: time.Now().Add(time.Hour)}})
+	path := writePushedToken(t, PushedToken{App: "example-app", Account: "O", Installation: 7, appToken: appToken{Token: "pushed", ExpiresAt: time.Now().Add(time.Hour)}})
 	ctx := render.WithEnv(context.Background(), "GH_TOKEN=user-token", AppTokenFileEnv+"="+path)
 	c := testClient(ts.URL, fixedToken("user-token"))
 	c.apps = defaultAppLoader(ts.URL)
@@ -666,7 +666,7 @@ func TestAPushedTokenNearExpiryOrMissingLeavesReadsOnTheUser(t *testing.T) {
 		path func(t *testing.T) string
 	}{
 		{name: "near expiry", path: func(t *testing.T) string {
-			return writePushedToken(t, PushedToken{App: "vulcan", Account: "o", Installation: 7, appToken: appToken{Token: "pushed", ExpiresAt: time.Now().Add(AppRefreshMargin - time.Minute)}})
+			return writePushedToken(t, PushedToken{App: "example-app", Account: "o", Installation: 7, appToken: appToken{Token: "pushed", ExpiresAt: time.Now().Add(AppRefreshMargin - time.Minute)}})
 		}},
 		{name: "missing", path: func(t *testing.T) string { return filepath.Join(t.TempDir(), "github-app.json") }},
 	}
@@ -690,7 +690,7 @@ func TestAPushedTokenNearExpiryOrMissingLeavesReadsOnTheUser(t *testing.T) {
 func TestAPushedTokenServesAReadUntilItsRefreshMarginButAWatchOnlyPastTheWatchMargin(t *testing.T) {
 	t.Parallel()
 	_, ts := newFakeGitHub(t)
-	path := writePushedToken(t, PushedToken{App: "vulcan", Account: "o", Installation: 7, appToken: appToken{Token: "pushed", ExpiresAt: time.Now().Add(30 * time.Minute)}})
+	path := writePushedToken(t, PushedToken{App: "example-app", Account: "o", Installation: 7, appToken: appToken{Token: "pushed", ExpiresAt: time.Now().Add(30 * time.Minute)}})
 	ctx := render.WithEnv(context.Background(), "GH_TOKEN=user-token", AppTokenFileEnv+"="+path)
 	c := testClient(ts.URL, fixedToken("user-token"))
 	c.apps = defaultAppLoader(ts.URL)

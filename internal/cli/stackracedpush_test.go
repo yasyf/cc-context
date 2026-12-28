@@ -93,11 +93,11 @@ func stackRacedByRestack(t *testing.T, amended bool) (*vcstest.Fixture, string) 
 	return f, marker
 }
 
-// TestStackSubmitRepublishesOverGraphitesRestackOfAParkedPullRequest is the
-// #34213 refusal: base landed and parked feature on graphite-base/101, and
-// after the submit leased both refs Graphite restacked feature onto a newer
-// trunk with the same patches and deleted graphite-base/101, so the atomic
-// push refused both leases as stale.
+// TestStackSubmitRepublishesOverGraphitesRestackOfAParkedPullRequest covers
+// base landing and parking feature on graphite-base/101, then after the submit
+// leased both refs Graphite restacking feature onto a newer trunk with the same
+// patches and deleting graphite-base/101, so the atomic push refused both
+// leases as stale.
 func TestStackSubmitRepublishesOverGraphitesRestackOfAParkedPullRequest(t *testing.T) {
 	f := shipGTRepo(t)
 	api := stubGTAPI(t)

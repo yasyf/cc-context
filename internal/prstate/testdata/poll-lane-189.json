@@ -26,7 +26,7 @@
     "totalCount": 3,
     "nodes": [
      {
-      "name": "yasyf/gh-budget/prstate",
+      "name": "alice/gh-budget/prstate",
       "associatedPullRequests": {
        "nodes": [
         {
@@ -36,7 +36,7 @@
       }
      },
      {
-      "name": "other/yasyf/gh-budget/x",
+      "name": "other/alice/gh-budget/x",
       "associatedPullRequests": {
        "nodes": [
         {
@@ -46,7 +46,7 @@
       }
      },
      {
-      "name": "yasyf/gh-budget/next",
+      "name": "alice/gh-budget/next",
       "associatedPullRequests": {
        "nodes": [
         {
@@ -63,10 +63,10 @@
     "title": "title of #189",
     "createdAt": "2026-09-29T20:00:00Z",
     "author": {
-     "login": "yasyf"
+     "login": "alice"
     },
     "baseRefName": "main",
-    "headRefName": "yasyf/gh-budget/pr-189",
+    "headRefName": "alice/gh-budget/pr-189",
     "headRefOid": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
     "mergeable": "MERGEABLE",
     "mergeStateStatus": "CLEAN",
@@ -117,10 +117,10 @@
     "title": "title of #190",
     "createdAt": "2026-09-29T20:00:00Z",
     "author": {
-     "login": "yasyf"
+     "login": "alice"
     },
     "baseRefName": "main",
-    "headRefName": "yasyf/gh-budget/pr-190",
+    "headRefName": "alice/gh-budget/pr-190",
     "headRefOid": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
     "mergeable": "MERGEABLE",
     "mergeStateStatus": "CLEAN",

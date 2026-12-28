@@ -2,10 +2,9 @@ package cli
 
 import "testing"
 
-// TestStackSubmitAdoptsTheLanesOwnRawPushes is ci-go's #25742 on v0.65.22: the
-// lane raw-rebased its published branch onto trunk and pushed it, then
-// restacked it again locally, and each run refused the remote as someone
-// else's push.
+// TestStackSubmitAdoptsTheLanesOwnRawPushes covers a lane raw-rebasing its
+// published branch onto trunk and pushing it, then restacking it again locally,
+// where each run used to refuse the remote as someone else's push.
 func TestStackSubmitAdoptsTheLanesOwnRawPushes(t *testing.T) {
 	f := stackRebaseRepo(t, "feature")
 	stackAdvanceTrunk(t, f, "upstream.txt", "upstream\n")

@@ -40,7 +40,7 @@ const footerReserveBytes = 512
 const maxTrailerBytes = 64
 
 // maxDisclosureVisits bounds the ignore-disclosure count walk, which runs with the
-// ignore chain off: unbounded, a monorepo carrying nested checkouts and node_modules
+// ignore chain off: unbounded, a large repository carrying nested checkouts and node_modules
 // costs tens of seconds of kernel time for one advisory number. Past it the line
 // reports a floor. A var, not a const, so tests can lower it to reach the cap.
 var maxDisclosureVisits = 50_000

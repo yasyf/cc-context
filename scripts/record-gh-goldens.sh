@@ -34,7 +34,7 @@ outdated_pr=14003
 # Two branches of $own_repo: one carrying a single pull request, one carrying two
 # (the descending-order case downstackPRQuery and reviewsBranchQuery both pick).
 own_branch_one="fix-ship-help-graphite-demote"
-own_branch_two="yasyf/transcript-ccx-issues"
+own_branch_two="feat/transcript-ccx-issues"
 own_sha="8ce0dcf1c1b66a60e890985c77a52064c6cfcb49"
 # A branch of $own_repo whose one pull request closed unmerged, and the fork that
 # $open_pr's head lives on.
@@ -163,7 +163,7 @@ record_http() {
 }
 
 viewer_query='query=query($owner:String!){viewer{login} repositoryOwner(login:$owner){... on Organization{viewerIsAMember}}}'
-member_owner="PostPushr"
+member_owner="${GH_MEMBER_OWNER:?set GH_MEMBER_OWNER to an org you belong to}"
 guidelines_fields='nameWithOwner,pullRequestTemplates,codeOfConduct,contactLinks,issueTemplates'
 run_fields='workflowName,conclusion,startedAt,updatedAt,url,jobs'
 raw_accept='Accept: application/vnd.github.raw'

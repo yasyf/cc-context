@@ -5,22 +5,21 @@ import (
 	"time"
 )
 
-// The activity comments below are Graphite's, copied out of the pull requests
-// named in each constant — the queue publishes no schema for them, so the
-// wording a parser keys on is only ever a real one.
+// The activity comments below match Graphite's merge-queue comment wording —
+// the queue publishes no schema for them, so the parser keys on this format.
 const (
 	mqActivityQueued = "### Merge activity\n\n" +
-		"* **Aug 27, 10:49 AM UTC**: `yasyf` added this pull request to the [Graphite merge queue](https://app.graphite.com/merges?org=Forge-AI&repo=monorepo).\n" +
-		"* **Aug 27, 10:50 AM UTC**: CI is running for this pull request on a draft pull request ([#16560](https://app.graphite.com/github/pr/Forge-AI/monorepo/16560)) due to your merge queue CI optimization settings.\n" +
-		"* **Aug 27, 11:17 AM UTC**: CI is running for this pull request on a draft pull request ([#16565](https://app.graphite.com/github/pr/Forge-AI/monorepo/16565)) due to your merge queue CI optimization settings.\n"
+		"* **Aug 27, 10:49 AM UTC**: `alice` added this pull request to the [Graphite merge queue](https://app.graphite.com/merges?org=acme&repo=app).\n" +
+		"* **Aug 27, 10:50 AM UTC**: CI is running for this pull request on a draft pull request ([#560](https://app.graphite.com/github/pr/acme/app/560)) due to your merge queue CI optimization settings.\n" +
+		"* **Aug 27, 11:17 AM UTC**: CI is running for this pull request on a draft pull request ([#565](https://app.graphite.com/github/pr/acme/app/565)) due to your merge queue CI optimization settings.\n"
 
 	mqActivityRejected = "### Merge activity\n\n" +
-		"* **Aug 27, 10:51 AM UTC**: `yasyf` added this pull request to the [Graphite merge queue](https://app.graphite.com/merges?org=Forge-AI&repo=monorepo).\n" +
-		"* **Aug 27, 10:52 AM UTC**: CI is running for this pull request on a draft pull request ([#16562](https://app.graphite.com/github/pr/Forge-AI/monorepo/16562)) due to your merge queue CI optimization settings.\n" +
-		"* **Aug 27, 11:16 AM UTC**: The [Graphite merge queue](https://app.graphite.com/merges?org=Forge-AI&repo=monorepo) removed this pull request due to **downstack failures on PR #[16372](https://app.graphite.com/github/pr/Forge-AI/monorepo/16372)**.\n"
+		"* **Aug 27, 10:51 AM UTC**: `alice` added this pull request to the [Graphite merge queue](https://app.graphite.com/merges?org=acme&repo=app).\n" +
+		"* **Aug 27, 10:52 AM UTC**: CI is running for this pull request on a draft pull request ([#562](https://app.graphite.com/github/pr/acme/app/562)) due to your merge queue CI optimization settings.\n" +
+		"* **Aug 27, 11:16 AM UTC**: The [Graphite merge queue](https://app.graphite.com/merges?org=acme&repo=app) removed this pull request due to **downstack failures on PR #[372](https://app.graphite.com/github/pr/acme/app/372)**.\n"
 
 	mqActivityPending = "### Merge activity\n\n" +
-		"* **Aug 27, 11:17 AM UTC**: The merge label 'merge' was detected. This PR will be added to the [Graphite merge queue](https://app.graphite.com/merges?org=Forge-AI&repo=monorepo) once it meets the requirements.\n"
+		"* **Aug 27, 11:17 AM UTC**: The merge label 'merge' was detected. This PR will be added to the [Graphite merge queue](https://app.graphite.com/merges?org=acme&repo=app) once it meets the requirements.\n"
 )
 
 func mqAt(t *testing.T, s string) time.Time {
@@ -32,10 +31,10 @@ func mqAt(t *testing.T, s string) time.Time {
 	return at
 }
 
-// TestMergeQueue holds the reconstruction against timelines GitHub actually
-// served. The first case is the one this command exists for: Forge-AI/monorepo
-// #16535 was labelled merge-fast at 09:05, force-pushed at 09:18, and landed
-// the commit the label caught — 861f15e6 — leaving 8259d97b behind.
+// TestMergeQueue checks reconstruction against GitHub-shaped timelines. The
+// first case is the core scenario: a PR is labelled merge-fast at 09:05,
+// force-pushed at 09:18, and lands the commit the label caught — 861f15e6 —
+// leaving 8259d97b behind.
 func TestMergeQueue(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -55,11 +54,11 @@ func TestMergeQueue(t *testing.T) {
 					Head:   "8259d97b",
 					Landed: true,
 					Commits: []mqCommit{
-						{OID: "8259d97b", Subject: "the nix canary reports", At: mqAt(t, "2026-08-27T09:18:07Z")},
+						{OID: "8259d97b", Subject: "add health probe output", At: mqAt(t, "2026-08-27T09:18:07Z")},
 					},
 					Pushes: []mqForcePush{{At: mqAt(t, "2026-08-27T09:18:14Z"), Before: "861f15e6"}},
 					Events: []mqLabelEvent{
-						{At: mqAt(t, "2026-08-27T09:05:34Z"), Name: mqLabelFast, Actor: "yasyf", Added: true},
+						{At: mqAt(t, "2026-08-27T09:05:34Z"), Name: mqLabelFast, Actor: "alice", Added: true},
 						{At: mqAt(t, "2026-08-27T09:26:22Z"), Name: mqLabelFast, Actor: graphiteQueueActor},
 					},
 				}
@@ -75,20 +74,20 @@ func TestMergeQueue(t *testing.T) {
 				return mqInput{
 					Head: "b430aabb",
 					Commits: []mqCommit{
-						{OID: "b430aabb", Subject: "cover the run-filter math", At: mqAt(t, "2026-08-27T11:11:09Z")},
+						{OID: "b430aabb", Subject: "cover the filter math", At: mqAt(t, "2026-08-27T11:11:09Z")},
 					},
 					Pushes:   []mqForcePush{{At: mqAt(t, "2026-08-27T11:13:12Z"), Before: "0f177214"}},
 					Labels:   []string{mqLabel},
 					Activity: mqActivityQueued,
 					Drafts: map[int]time.Time{
-						16560: mqAt(t, "2026-08-27T10:50:00Z"),
-						16565: mqAt(t, "2026-08-27T11:17:00Z"),
+						560: mqAt(t, "2026-08-27T10:50:00Z"),
+						565: mqAt(t, "2026-08-27T11:17:00Z"),
 					},
 				}
 			},
 			phase: mqPhaseQueued,
 			label: mqLabel,
-			draft: 16565,
+			draft: 565,
 			held:  "b430aabb",
 		},
 		{
@@ -98,8 +97,8 @@ func TestMergeQueue(t *testing.T) {
 					Head:     "4f1a6643",
 					Activity: mqActivityRejected,
 					Events: []mqLabelEvent{
-						{At: mqAt(t, "2026-08-27T10:58:00Z"), Name: mqLabel, Actor: "yasyf", Added: true},
-						{At: mqAt(t, "2026-08-27T11:17:19Z"), Name: mqLabel, Actor: "yasyf"},
+						{At: mqAt(t, "2026-08-27T10:58:00Z"), Name: mqLabel, Actor: "alice", Added: true},
+						{At: mqAt(t, "2026-08-27T11:17:19Z"), Name: mqLabel, Actor: "alice"},
 					},
 				}
 			},
@@ -113,7 +112,7 @@ func TestMergeQueue(t *testing.T) {
 					Labels:   []string{mqLabel},
 					Activity: mqActivityPending,
 					Events: []mqLabelEvent{
-						{At: mqAt(t, "2026-08-27T10:58:00Z"), Name: mqLabel, Actor: "yasyf", Added: true},
+						{At: mqAt(t, "2026-08-27T10:58:00Z"), Name: mqLabel, Actor: "alice", Added: true},
 					},
 				}
 			},
@@ -128,7 +127,7 @@ func TestMergeQueue(t *testing.T) {
 					Head:   "9873c9b0",
 					Labels: []string{mqLabel},
 					Events: []mqLabelEvent{
-						{At: mqAt(t, "2026-08-27T13:42:27Z"), Name: mqLabel, Actor: "yasyf", Added: true},
+						{At: mqAt(t, "2026-08-27T13:42:27Z"), Name: mqLabel, Actor: "alice", Added: true},
 					},
 					Commits: []mqCommit{{OID: "9873c9b0", At: mqAt(t, "2026-08-27T13:40:09Z")}},
 				}
@@ -143,8 +142,8 @@ func TestMergeQueue(t *testing.T) {
 				return mqInput{
 					Head: "9873c9b0",
 					Events: []mqLabelEvent{
-						{At: mqAt(t, "2026-08-27T13:42:27Z"), Name: mqLabel, Actor: "yasyf", Added: true},
-						{At: mqAt(t, "2026-08-27T13:50:00Z"), Name: mqLabel, Actor: "yasyf"},
+						{At: mqAt(t, "2026-08-27T13:42:27Z"), Name: mqLabel, Actor: "alice", Added: true},
+						{At: mqAt(t, "2026-08-27T13:50:00Z"), Name: mqLabel, Actor: "alice"},
 					},
 				}
 			},
@@ -233,18 +232,18 @@ func TestMQValueNamesTheDrift(t *testing.T) {
 		},
 		{
 			name: "no drift says so once",
-			q:    statusQueue{Phase: mqPhaseQueued, Label: mqLabel, DraftPR: 16565, Held: "b430aabbc"},
+			q:    statusQueue{Phase: mqPhaseQueued, Label: mqLabel, DraftPR: 565, Held: "b430aabbc"},
 			head: "b430aabbc",
-			want: "queued as merge · draft #16565 · holding the branch head",
+			want: "queued as merge · draft #565 · holding the branch head",
 		},
 		{
 			name: "a rejection quotes the queue's reason",
 			q: statusQueue{
 				Phase:  mqPhaseRejected,
-				Detail: "The Graphite merge queue removed this pull request due to downstack failures on PR #16372",
+				Detail: "The Graphite merge queue removed this pull request due to downstack failures on PR #372",
 			},
 			head: "4f1a6643",
-			want: "rejected · The Graphite merge queue removed this pull request due to downstack failures on PR #16372",
+			want: "rejected · The Graphite merge queue removed this pull request due to downstack failures on PR #372",
 		},
 	}
 	for _, tt := range tests {
@@ -264,8 +263,8 @@ func TestMQDraftNumbers(t *testing.T) {
 		activity string
 		want     []int
 	}{
-		{"every draft, deduplicated, in order", mqActivityQueued, []int{16560, 16565}},
-		{"a rejection names no draft of its own", mqActivityRejected, []int{16562}},
+		{"every draft, deduplicated, in order", mqActivityQueued, []int{560, 565}},
+		{"a rejection names no draft of its own", mqActivityRejected, []int{562}},
 		{"a pending label names none", mqActivityPending, nil},
 		{"no comment names none", "", nil},
 	}

@@ -242,7 +242,7 @@ func TestRepoOwnership(t *testing.T) {
 		},
 		{
 			name:     "maintainer on an org repo",
-			repo:     Repo{Owner: "poetic", ViewerLogin: "yasyf", ViewerPermission: "MAINTAIN", Affiliated: true},
+			repo:     Repo{Owner: "acme", ViewerLogin: "dev", ViewerPermission: "MAINTAIN", Affiliated: true},
 			writable: true, mine: true,
 		},
 		{
@@ -295,7 +295,7 @@ func TestViewerAffiliation(t *testing.T) {
 	}{
 		{name: "the viewer itself", golden: "viewer-graphql-own", asked: "yasyf", owner: "yasyf", affiliated: true, mine: true, personal: true},
 		{name: "the viewer in another case", golden: "viewer-graphql-own", asked: "yasyf", owner: "YASYF", affiliated: true, mine: true, personal: true},
-		{name: "an organization the viewer belongs to", golden: "viewer-graphql-member", asked: "PostPushr", owner: "PostPushr", affiliated: true, mine: true},
+		{name: "an organization the viewer belongs to", golden: "viewer-graphql-member", asked: "example-org", owner: "example-org", affiliated: true, mine: true},
 		{name: "an owner the viewer has nothing to do with", golden: "viewer-graphql-foreign", asked: "cli", owner: "cli"},
 	}
 	for _, tt := range tests {
@@ -341,7 +341,7 @@ func TestViewerWithRepoScopeToken(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fetchViewer: %v", err)
 	}
-	if want := (viewer{Login: "poetic-svc"}); v != want {
+	if want := (viewer{Login: "example-svc"}); v != want {
 		t.Fatalf("fetchViewer = %+v, want %+v", v, want)
 	}
 }
@@ -707,7 +707,7 @@ func TestHumanLookupDiscardsInstallationRecordAtOriginalCachePath(t *testing.T) 
 
 func TestFetchRepoDegradesOnUserIdentity403(t *testing.T) {
 	const (
-		privateOrgRepo = `{"full_name":"Forge-AI/monorepo","owner":{"login":"Forge-AI","type":"Organization"},"private":true,"default_branch":"dev","permissions":{"admin":false,"maintain":false,"push":false,"triage":false,"pull":false}}`
+		privateOrgRepo = `{"full_name":"acme/app","owner":{"login":"acme","type":"Organization"},"private":true,"default_branch":"dev","permissions":{"admin":false,"maintain":false,"push":false,"triage":false,"pull":false}}`
 		publicUserRepo = `{"full_name":"yasyf/cc-context","owner":{"login":"yasyf","type":"User"},"private":false,"default_branch":"main","permissions":{"admin":false,"maintain":false,"push":false,"triage":false,"pull":false}}`
 		publicOrgRepo  = `{"full_name":"cli/cli","owner":{"login":"cli","type":"Organization"},"private":false,"default_branch":"trunk","permissions":{"admin":false,"maintain":false,"push":false,"triage":false,"pull":false}}`
 		foreignRead    = `{"full_name":"cli/cli","owner":{"login":"cli","type":"User"},"private":false,"default_branch":"trunk","permissions":{"admin":false,"maintain":false,"push":false,"triage":false,"pull":true}}`

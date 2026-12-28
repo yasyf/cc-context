@@ -7,10 +7,10 @@ import (
 	"testing"
 )
 
-// TestStackSubmitCorrectsAStaleGraphiteParentRecord is #30363's: Graphite
-// recorded dev as its parent while the stack put it on #30342, and stack submit
-// left the branch alone as unchanged, so the landing desk's enqueue refused
-// #30342 as no member of the stack.
+// TestStackSubmitCorrectsAStaleGraphiteParentRecord covers Graphite recording
+// trunk as a branch's parent while the stack puts it on its real parent, where
+// stack submit left the branch alone as unchanged and enqueue refused the
+// parent as not a member of the stack.
 func TestStackSubmitCorrectsAStaleGraphiteParentRecord(t *testing.T) {
 	f := shipGTRepo(t)
 	api := stubGTAPI(t)

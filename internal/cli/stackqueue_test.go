@@ -17,45 +17,43 @@ import (
 	"github.com/yasyf/cc-context/internal/vcstest"
 )
 
-// TestStackQueueStatesSkipsPullRequestsNotAskedAbout is pulumi-cli-3268's
-// stack on 2026-10-07: asked about three heads, Graphite also answered #31935,
-// whose branch sits between two of them on GitHub but not in the local stack,
-// and ship panicked looking that branch up.
+// TestStackQueueStatesSkipsPullRequestsNotAskedAbout covers Graphite returning
+// an extra PR whose branch sits between two requested heads on GitHub but not
+// in the local stack, where ship used to panic looking that branch up.
 func TestStackQueueStatesSkipsPullRequestsNotAskedAbout(t *testing.T) {
 	_, client := stubPRInfo(t,
-		`{"prNumber":31928,"state":"OPEN","headRefName":"pulumi-policy-delete","baseRefName":"dev","mergeQueueStatus":null}`,
-		`{"prNumber":31932,"state":"OPEN","headRefName":"pulumi-replace-no-delete","baseRefName":"pulumi-rebake-leftover-hold","mergeQueueStatus":null}`,
-		`{"prNumber":31935,"state":"OPEN","headRefName":"pulumi-rebake-leftover-hold","baseRefName":"pulumi-policy-delete","mergeQueueStatus":null}`,
-		`{"prNumber":31937,"state":"OPEN","headRefName":"pulumi-pending-creates-skill","baseRefName":"pulumi-replace-no-delete","mergeQueueStatus":null}`,
+		`{"prNumber":928,"state":"OPEN","headRefName":"feat-a","baseRefName":"dev","mergeQueueStatus":null}`,
+		`{"prNumber":932,"state":"OPEN","headRefName":"feat-c","baseRefName":"feat-b","mergeQueueStatus":null}`,
+		`{"prNumber":935,"state":"OPEN","headRefName":"feat-b","baseRefName":"feat-a","mergeQueueStatus":null}`,
+		`{"prNumber":937,"state":"OPEN","headRefName":"feat-d","baseRefName":"feat-c","mergeQueueStatus":null}`,
 	)
 	byName := map[string]*stackRebaseBranch{
-		"pulumi-policy-delete":         {Name: "pulumi-policy-delete", PR: &stackPR{Number: 31928, State: "OPEN"}},
-		"pulumi-replace-no-delete":     {Name: "pulumi-replace-no-delete", PR: &stackPR{Number: 31932, State: "OPEN"}},
-		"pulumi-pending-creates-skill": {Name: "pulumi-pending-creates-skill", PR: &stackPR{Number: 31937, State: "OPEN"}},
-		"pulumi-cli-3268":              {Name: "pulumi-cli-3268"},
+		"feat-a": {Name: "feat-a", PR: &stackPR{Number: 928, State: "OPEN"}},
+		"feat-c": {Name: "feat-c", PR: &stackPR{Number: 932, State: "OPEN"}},
+		"feat-d": {Name: "feat-d", PR: &stackPR{Number: 937, State: "OPEN"}},
+		"feat-e": {Name: "feat-e"},
 	}
-	l := lane{repo: &vcs.Repo{NameWithOwner: "Forge-AI/monorepo"}}
+	l := lane{repo: &vcs.Repo{NameWithOwner: "acme/app"}}
 
 	states, err := stackQueueStates(withGTAPI(t.Context(), client), l, false, byName)
 	if err != nil {
 		t.Fatalf("stackQueueStates: %v", err)
 	}
 	want := map[string]prQueueState{
-		"pulumi-policy-delete":         prQueueNotQueued,
-		"pulumi-replace-no-delete":     prQueueNotQueued,
-		"pulumi-pending-creates-skill": prQueueNotQueued,
+		"feat-a": prQueueNotQueued,
+		"feat-c": prQueueNotQueued,
+		"feat-d": prQueueNotQueued,
 	}
 	if !maps.Equal(states, want) {
 		t.Errorf("states = %v, want %v", states, want)
 	}
 }
 
-// TestStackQueueStatesOnANativeLaneLooksNoPullRequestUpByHead is
-// git-efficiency's push in Forge-AI/monorepo on 2026-11-02: GitHub refused the
-// queue read's GraphQL lookup of each head's pull request, "API rate limit
-// already exceeded for user ID 709645", and a plain fast-forward push stopped
-// there. The stack's own read already names each open pull request, so the
-// queue is read without that lookup.
+// TestStackQueueStatesOnANativeLaneLooksNoPullRequestUpByHead covers a push
+// where GitHub refused the queue read's GraphQL lookup of each head's pull
+// request ("API rate limit already exceeded for user ID 10001") and stopped a
+// plain fast-forward push. The stack's own read already names each open pull
+// request, so the queue is read without that lookup.
 func TestStackQueueStatesOnANativeLaneLooksNoPullRequestUpByHead(t *testing.T) {
 	var mu sync.Mutex
 	var queries []string
@@ -70,7 +68,7 @@ func TestStackQueueStatesOnANativeLaneLooksNoPullRequestUpByHead(t *testing.T) {
 		queries = append(queries, body.Query)
 		mu.Unlock()
 		if strings.Contains(body.Query, "headRefName:") {
-			_, _ = fmt.Fprint(w, `{"errors":[{"type":"RATE_LIMITED","message":"API rate limit already exceeded for user ID 709645."}]}`)
+			_, _ = fmt.Fprint(w, `{"errors":[{"type":"RATE_LIMITED","message":"API rate limit already exceeded for user ID 10001."}]}`)
 			return
 		}
 		_, _ = fmt.Fprint(w, `{"data":{"repository":{"p0":{"mergeQueueEntry":null},"p1":{"mergeQueueEntry":{"state":"AWAITING_CHECKS"}}}}}`)
@@ -81,7 +79,7 @@ func TestStackQueueStatesOnANativeLaneLooksNoPullRequestUpByHead(t *testing.T) {
 		"base":    {Name: "base", PR: &stackPR{Number: 100, State: "OPEN", Base: "main"}},
 		"feature": {Name: "feature", PR: &stackPR{Number: 101, State: "OPEN", Base: "base"}},
 	}
-	l := lane{native: true, repo: &vcs.Repo{NameWithOwner: "Forge-AI/monorepo"}}
+	l := lane{native: true, repo: &vcs.Repo{NameWithOwner: "acme/app"}}
 
 	states, err := stackQueueStates(withGTAPI(t.Context(), gtapi.NewNativeWithToken(srv.URL, "stub")), l, false, byName)
 	if err != nil {
@@ -98,9 +96,9 @@ func TestStackQueueStatesOnANativeLaneLooksNoPullRequestUpByHead(t *testing.T) {
 	}
 }
 
-// TestStackRebaseParentPushesOnlyTheBranchItMoves is release-picture's #25937:
-// stacking #25907 onto it with --parent also restacked and pushed #25937 onto
-// newer trunk while it sat in the merge queue, and --dry-run never said so.
+// TestStackRebaseParentPushesOnlyTheBranchItMoves covers stacking a child onto
+// a parent with --parent also restacking and pushing the parent onto newer
+// trunk while it sat in the merge queue, without --dry-run reporting it.
 func TestStackRebaseParentPushesOnlyTheBranchItMoves(t *testing.T) {
 	f := shipGTRepo(t)
 	stubOpenPRs(t, f, nil, "p", "c")
@@ -273,9 +271,9 @@ func TestStackRebaseDryRunSaysWhyAQueuedBaseKeepsALaggingChainOffTrunk(t *testin
 	}
 }
 
-// TestStackSubmitNeverPushesAPullRequestInFailureHandling is #31667 in
-// Forge-AI/monorepo: Graphite dropped its queue flag while it retested the
-// pull request alone after its batch failed CI.
+// TestStackSubmitNeverPushesAPullRequestInFailureHandling covers Graphite
+// dropping its queue flag while it retests a pull request alone after its
+// batch failed CI.
 func TestStackSubmitNeverPushesAPullRequestInFailureHandling(t *testing.T) {
 	f := stackRebaseRepo(t, "base", "feature")
 	api := stubGTAPI(t)
@@ -305,10 +303,10 @@ func TestStackSubmitNeverPushesAPullRequestInFailureHandling(t *testing.T) {
 	}
 }
 
-// TestStackSubmitMovesAPullRequestTheQueueEvicted is run-retry-fixes' #31086:
-// Graphite still flagged it in the queue after the queue ejected it for failed
-// CI, so stack submit kept it at its ejected head and --parent refused to move
-// it, though ccx vcs pr status read it out of the queue.
+// TestStackSubmitMovesAPullRequestTheQueueEvicted covers Graphite still
+// flagging a PR in the queue after the queue ejected it for failed CI, so stack
+// submit kept it at its ejected head and --parent refused to move it, though
+// ccx vcs pr status read it out of the queue.
 func TestStackSubmitMovesAPullRequestTheQueueEvicted(t *testing.T) {
 	f := stackRebaseRepo(t, "base", "feature")
 	api := stubGTAPI(t)
@@ -391,9 +389,9 @@ func TestStackSubmitReplaysAQueuedBranchThatConflictsWithTrunk(t *testing.T) {
 	}
 }
 
-// TestShipNewBranchOnAnOpenParentReadsTheQueue is hot-deploy's #25973: ship
-// --new-branch stacked on a parent with an open pull request refused, because
-// the merge queue read sent a null prNumbers and graphite answered 400.
+// TestShipNewBranchOnAnOpenParentReadsTheQueue covers ship --new-branch
+// stacked on a parent with an open pull request refusing because the merge
+// queue read sent a null prNumbers and graphite answered 400.
 func TestShipNewBranchOnAnOpenParentReadsTheQueue(t *testing.T) {
 	f := shipGTRepo(t)
 	api := stubGTAPI(t)
@@ -418,10 +416,10 @@ func TestShipNewBranchOnAnOpenParentReadsTheQueue(t *testing.T) {
 	}
 }
 
-// TestShipDerivesATitleAboveARewoundParent is oncall-false-alarm-one-post's
-// ship on 2026-10-29: cut while its parent held its commit, then the parent was
-// force-pushed back below it, and the submit read the commits above gt's
-// recorded parent revision, the branch's own head, finding none to title.
+// TestShipDerivesATitleAboveARewoundParent covers a child branch cut while its
+// parent held its commit, then the parent was force-pushed back below it, and
+// the submit read the commits above gt's recorded parent revision, the branch's
+// own head, finding none to title.
 func TestShipDerivesATitleAboveARewoundParent(t *testing.T) {
 	f := shipGTRepo(t)
 	api := stubGTAPI(t)
@@ -464,9 +462,9 @@ func stackQueuedBase(t *testing.T) (*vcstest.Fixture, *gtAPIStub) {
 	return f, api
 }
 
-// TestShipRefusesACommitOntoAQueuedBranchBeforeCommitting is #43587 in
-// Forge-AI/monorepo: ship committed onto the queued branch, then the stack
-// rebase refused to push it, leaving an unpushed commit to reset by hand.
+// TestShipRefusesACommitOntoAQueuedBranchBeforeCommitting covers ship
+// committing onto a queued branch before the stack rebase refuses to push it,
+// leaving an unpushed commit to reset by hand.
 func TestShipRefusesACommitOntoAQueuedBranchBeforeCommitting(t *testing.T) {
 	f, _ := stackQueuedBase(t)
 	head := gitAt(t, f.Env(), f.Dir, "rev-parse", "HEAD")
@@ -493,9 +491,9 @@ func TestShipRefusesACommitOntoAQueuedBranchBeforeCommitting(t *testing.T) {
 	}
 }
 
-// TestShipTipOnlyOpensAChildOfAQueuedBranch is #43587's child: --tip-only
-// ships it onto the queued parent's published head and leaves the parent where
-// the queue holds it.
+// TestShipTipOnlyOpensAChildOfAQueuedBranch covers --tip-only shipping a child
+// onto a queued parent's published head and leaving the parent where the queue
+// holds it.
 func TestShipTipOnlyOpensAChildOfAQueuedBranch(t *testing.T) {
 	f, api := stackQueuedBase(t)
 	published := gitAt(t, f.Env(), f.RemoteDir, "rev-parse", "base")
@@ -518,10 +516,10 @@ func TestShipTipOnlyOpensAChildOfAQueuedBranch(t *testing.T) {
 	}
 }
 
-// TestShipTakesTheCommitsAboveARewoundParent is #43587's child as it stood
-// after the hand reset: cut while the parent held a stray commit, gt recorded
-// its parent revision at that commit, its own head, so once the parent was
-// reset below it the run read the child as empty and refused its title.
+// TestShipTakesTheCommitsAboveARewoundParent covers a child branch after a
+// hand reset: cut while the parent held a stray commit, gt recorded its parent
+// revision at that commit, its own head, so once the parent was reset below it
+// the run read the child as empty and refused its title.
 func TestShipTakesTheCommitsAboveARewoundParent(t *testing.T) {
 	for _, landed := range []bool{false, true} {
 		t.Run(map[bool]string{false: "open parent", true: "landed parent"}[landed], func(t *testing.T) {

@@ -62,9 +62,9 @@ func TestShipLeavesAPullRequestTheQueueIsRestackingAlone(t *testing.T) {
 	}
 }
 
-// TestStackSubmitWaitsOutTheQueuesRestackOntoTrunk is #31266: base landed and
-// the queue parked feature on graphite-base/101 to restack it onto trunk, so a
-// push of feature onto trunk would race graphite-app's own force-push.
+// TestStackSubmitWaitsOutTheQueuesRestackOntoTrunk covers the case where base
+// landed and the queue parked feature on graphite-base/101 to restack it onto
+// trunk, so a push of feature onto trunk would race graphite-app's own force-push.
 func TestStackSubmitWaitsOutTheQueuesRestackOntoTrunk(t *testing.T) {
 	f := shipGTRepo(t)
 	api := stubGTAPI(t)
@@ -102,9 +102,9 @@ func TestStackSubmitWaitsOutTheQueuesRestackOntoTrunk(t *testing.T) {
 	}
 }
 
-// TestStackSubmitMovesAParkedPullRequestGraphiteNoLongerRestacks is #33251:
-// the queue parked it on graphite-base/33251 when its parent landed and never
-// restacked it, so Graphite read it as needing a restack an hour later.
+// TestStackSubmitMovesAParkedPullRequestGraphiteNoLongerRestacks covers a pull
+// request the queue parked on graphite-base/101 when its parent landed and
+// never restacked, so Graphite read it as needing a restack an hour later.
 func TestStackSubmitMovesAParkedPullRequestGraphiteNoLongerRestacks(t *testing.T) {
 	f := shipGTRepo(t)
 	api := stubGTAPI(t)
@@ -193,9 +193,9 @@ func TestStackSubmitPushesAPullRequestGraphiteHasNoRecordOfThroughItsRebasing(t 
 	}
 }
 
-// TestStackSubmitPushesOverAStaleRebasingOnceGraphitesRestackStands is
-// #40214: Graphite kept reporting the stack REBASING for 25 minutes after
-// graphite-app had pushed its restack of every pull request in it.
+// TestStackSubmitPushesOverAStaleRebasingOnceGraphitesRestackStands covers
+// Graphite reporting the stack REBASING for 25 minutes after graphite-app had
+// pushed its restack of every pull request in it.
 func TestStackSubmitPushesOverAStaleRebasingOnceGraphitesRestackStands(t *testing.T) {
 	f, api, remoteFeature := rebasingFeature(t)
 	api.mu.Lock()

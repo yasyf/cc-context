@@ -418,7 +418,7 @@ func TestDirtIgnoresToolDroppings(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(f.worktree, ".git-pr-watch", "pr"), 0o700); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
-	f.write(filepath.Join(f.worktree, ".git-pr-watch", "pr", "32890.json"), "{}\n")
+	f.write(filepath.Join(f.worktree, ".git-pr-watch", "pr", "890.json"), "{}\n")
 
 	dirt, err := f.relocator.dirt(context.Background(), f.git, f.worktree)
 	if err != nil {

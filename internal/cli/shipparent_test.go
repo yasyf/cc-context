@@ -56,10 +56,10 @@ func assertOnlyOwnCommit(t *testing.T, f *vcstest.Fixture) {
 	}
 }
 
-// TestShipGTParentReparentsATrackedBranch is #24579's shape: --parent on a
-// branch gt already tracked onto trunk used to be ignored without a word, so the
-// submit proposed the parent's commits as the branch's own. The branch now
-// moves onto the parent, carrying only its own commit.
+// TestShipGTParentReparentsATrackedBranch covers --parent on a
+// branch gt already tracked onto trunk: it used to be ignored without a word,
+// so the submit proposed the parent's commits as the branch's own. The branch
+// now moves onto the parent, carrying only its own commit.
 func TestShipGTParentReparentsATrackedBranch(t *testing.T) {
 	f := shipGTRepo(t)
 	shipParentRewritten(t, f, "main")
@@ -285,7 +285,7 @@ func TestShipGTParentReplaysNoTrunkCommitTheParentLacks(t *testing.T) {
 
 // TestShipDryRunMirrorsTheReparent pins the dry run to the decision the real
 // run makes: it used to report the tracked parent and derive the pull request's
-// title from the parent's commit, which is the title #24579 opened with.
+// title from the parent's commit.
 func TestShipDryRunMirrorsTheReparent(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -949,11 +949,11 @@ func TestShipGTTipOnlyRefusesToRehomeOntoAReusedLandedAncestor(t *testing.T) {
 	}
 }
 
-// TestShipGTTipOnlyReparentsAMidStackBranchOntoTrunkWithItsOwnCommitsAlone is
-// port-serve-s6's #44730: --parent main --tip-only --restack on a branch above
-// two published parents with open pull requests replayed every commit above
-// trunk as the branch's own, so its pull request carried both parents' work,
-// and left the lane's working copy on the old tree.
+// TestShipGTTipOnlyReparentsAMidStackBranchOntoTrunkWithItsOwnCommitsAlone
+// covers --parent main --tip-only --restack on a branch above two published
+// parents with open pull requests: it used to replay every commit above trunk
+// as the branch's own, so its pull request carried both parents' work, and left
+// the lane's working copy on the old tree.
 func TestShipGTTipOnlyReparentsAMidStackBranchOntoTrunkWithItsOwnCommitsAlone(t *testing.T) {
 	f := shipGTRepo(t)
 	shipGTStack(t, f, "a", "b", "c")
@@ -990,10 +990,10 @@ func TestShipGTTipOnlyReparentsAMidStackBranchOntoTrunkWithItsOwnCommitsAlone(t 
 	}
 }
 
-// TestShipGTReparentOntoAParentBelowTheOldOneDropsTheOldParentsCommits is
-// Forge-AI/monorepo#45419: --parent onto a branch the old parent was stacked
-// on found the new parent already in the branch's history, moved nothing, and
-// reported the reparent, so the pull request kept the old parent's commit.
+// TestShipGTReparentOntoAParentBelowTheOldOneDropsTheOldParentsCommits covers
+// --parent onto a branch the old parent was stacked on: it used to find the
+// new parent already in the branch's history, move nothing, and report the
+// reparent, so the pull request kept the old parent's commit.
 func TestShipGTReparentOntoAParentBelowTheOldOneDropsTheOldParentsCommits(t *testing.T) {
 	f := shipGTRepo(t)
 	shipGTStack(t, f, "a", "b", "c")
@@ -1021,11 +1021,11 @@ func TestShipGTReparentOntoAParentBelowTheOldOneDropsTheOldParentsCommits(t *tes
 	}
 }
 
-// TestShipGTTipOnlyRetracksAParentGraphiteCallsDiverged is p8a-step7's
-// #207148: the landing runner rebased the parent in the shared clone, so
-// Graphite's record of it named a base its history no longer held, and gt
-// refused to track the new branch onto a diverged branch. --tip-only re-tracks
-// the parent with gt's own remedy, then ships the branch onto it alone.
+// TestShipGTTipOnlyRetracksAParentGraphiteCallsDiverged covers a parent
+// rebased in a shared clone so Graphite's record of it names a base its
+// history no longer holds, causing gt to refuse tracking the new branch onto a
+// diverged branch. --tip-only re-tracks the parent with gt's own remedy, then
+// ships the branch onto it alone.
 func TestShipGTTipOnlyRetracksAParentGraphiteCallsDiverged(t *testing.T) {
 	f := shipGTRepo(t)
 	stackCommit(t, f, "m1.txt")
@@ -1055,9 +1055,8 @@ func TestShipGTTipOnlyRetracksAParentGraphiteCallsDiverged(t *testing.T) {
 }
 
 // TestShipGTTipOnlyRetracksADivergedParentOntoTrunkOnceItsRecordedParentLeftItsHistory
-// is p8a-step7's #210347: dar-p8a-step7-stream-relay was rebased off the
-// durable-v3/ssql-signal-5 branch Graphite still recorded as its parent, and gt
-// refused to re-track it onto a branch no longer in its history.
+// covers a parent rebased off the branch Graphite still recorded as its parent,
+// where gt refused to re-track it onto a branch no longer in its history.
 func TestShipGTTipOnlyRetracksADivergedParentOntoTrunkOnceItsRecordedParentLeftItsHistory(t *testing.T) {
 	f := shipGTRepo(t)
 	shipGTStack(t, f, "q", "p")
@@ -1119,9 +1118,9 @@ func TestShipGTTipOnlyMovesOntoTheParentsPublishedHeadWhenItsTrackingRefIsStale(
 	mustRun(t, f.Env(), f.Dir, "git", "merge-base", "--is-ancestor", published, "n")
 }
 
-// TestShipDryRunUnderTipOnlyPublishesAnUntrackedBranchAlone is the dry run
-// behind #207148, which told p8a-step7 an untracked branch shipped with
-// --tip-only would publish its parent's whole downstack.
+// TestShipDryRunUnderTipOnlyPublishesAnUntrackedBranchAlone covers the dry run
+// that used to report an untracked branch shipped with --tip-only as
+// publishing its parent's whole downstack.
 func TestShipDryRunUnderTipOnlyPublishesAnUntrackedBranchAlone(t *testing.T) {
 	r := &shipDryRun{branch: "n", parent: "p", trunk: "main"}
 	if anchor := dryRunAnchor(gtState{}, true, false, false, r); anchor != "" || !slices.Equal(r.notes, []string{"n is untracked; --tip-only records it on p's published head and publishes it alone"}) {

@@ -8,6 +8,6 @@
     "owner=cli"
   ],
   "exit": 0,
-  "stdout": "{\"data\":{\"viewer\":{\"login\":\"poetic-svc\"},\"repositoryOwner\":{\"viewerIsAMember\":false}}}",
+  "stdout": "{\"data\":{\"viewer\":{\"login\":\"example-svc\"},\"repositoryOwner\":{\"viewerIsAMember\":false}}}",
   "stderr": ""
 }

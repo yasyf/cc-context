@@ -59,7 +59,7 @@ type gtAPIStub struct {
 	onSubmit   func(entry gtStubSubmitEntry)
 	refuseOnce map[string]string
 	// unrecorded counts, per branch, the coming submits Graphite answers for
-	// without adding a version, as it did for #30280 after a restack push.
+	// without adding a version after a restack push.
 	unrecorded map[string]int
 	// restacks adds, per branch, a newest version graphite-app's own restack
 	// push records: authorless, Graphite-generated, onto the current base. A

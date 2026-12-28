@@ -179,23 +179,23 @@ func TestPRWatchRunReportsAnEjectionThenExitsWhenEveryPRLanded(t *testing.T) {
 	ejected := prWatchSnapshot{State: "OPEN", Head: watchHeadA, Mergeable: "CONFLICTING", Evicted: "it had merge conflicts"}
 	landed := prWatchSnapshot{State: "CLOSED", Head: watchHeadB, Squash: watchSquash}
 	poller := &scriptedPoller{ticks: []prWatchTick{
-		watchTick(map[int]prWatchSnapshot{27949: queued}),
-		watchTick(map[int]prWatchSnapshot{27949: queued}),
-		watchTick(map[int]prWatchSnapshot{27949: ejected}),
-		watchTick(map[int]prWatchSnapshot{27949: landed}),
+		watchTick(map[int]prWatchSnapshot{749: queued}),
+		watchTick(map[int]prWatchSnapshot{749: queued}),
+		watchTick(map[int]prWatchSnapshot{749: ejected}),
+		watchTick(map[int]prWatchSnapshot{749: landed}),
 	}}
 	var out bytes.Buffer
 	var slept []time.Duration
 	state := filepath.Join(t.TempDir(), "watch.json")
 	run := newTestWatchRun(poller, prWatchOpts{interval: time.Minute, until: prWatchUntilLanded, state: state}, &out, &slept)
 
-	if err := run.watch(context.Background(), []int{27949}, map[int]prWatchSnapshot{}); err != nil {
+	if err := run.watch(context.Background(), []int{749}, map[int]prWatchSnapshot{}); err != nil {
 		t.Fatalf("watch: %v", err)
 	}
 
-	want := "#27949 queued\n" +
-		"#27949 ejected (it had merge conflicts)\n#27949 conflicting\n" +
-		"#27949 new-head b2b2b2b2b\n#27949 landed 815d915c0\n"
+	want := "#749 queued\n" +
+		"#749 ejected (it had merge conflicts)\n#749 conflicting\n" +
+		"#749 new-head b2b2b2b2b\n#749 landed 815d915c0\n"
 	if out.String() != want {
 		t.Errorf("output =\n%s\nwant\n%s", out.String(), want)
 	}
@@ -206,8 +206,8 @@ func TestPRWatchRunReportsAnEjectionThenExitsWhenEveryPRLanded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load state: %v", err)
 	}
-	if !saved[27949].landed() {
-		t.Errorf("saved state = %+v, want the landing", saved[27949])
+	if !saved[749].landed() {
+		t.Errorf("saved state = %+v, want the landing", saved[749])
 	}
 }
 
@@ -237,12 +237,12 @@ func TestPRWatchRunStoppedBeforeAVerdictNamesWhatItWaitedOn(t *testing.T) {
 func TestPRWatchRunResumesFromStateWithoutReplaying(t *testing.T) {
 	t.Parallel()
 	queued := prWatchSnapshot{State: "OPEN", Head: watchHeadA, Queued: true, Green: true}
-	poller := &scriptedPoller{ticks: []prWatchTick{watchTick(map[int]prWatchSnapshot{27949: queued})}}
+	poller := &scriptedPoller{ticks: []prWatchTick{watchTick(map[int]prWatchSnapshot{749: queued})}}
 	var out bytes.Buffer
 	var slept []time.Duration
 	run := newTestWatchRun(poller, prWatchOpts{interval: time.Minute, until: prWatchUntilNever, once: true}, &out, &slept)
 
-	if err := run.watch(context.Background(), []int{27949}, map[int]prWatchSnapshot{27949: queued}); err != nil {
+	if err := run.watch(context.Background(), []int{749}, map[int]prWatchSnapshot{749: queued}); err != nil {
 		t.Fatalf("watch: %v", err)
 	}
 	if out.Len() != 0 {
@@ -294,12 +294,12 @@ func TestPRWatchRunSleepsToTheNextProbeWhileRateLimited(t *testing.T) {
 
 func TestPRWatchRunStopsOnAMissingPR(t *testing.T) {
 	t.Parallel()
-	poller := &scriptedPoller{errs: []error{&prstate.MissingError{Repo: "o/r", PRs: []int{99999}}}}
+	poller := &scriptedPoller{errs: []error{&prstate.MissingError{Repo: "o/r", PRs: []int{9999}}}}
 	var slept []time.Duration
 	run := newTestWatchRun(poller, prWatchOpts{interval: time.Minute, until: prWatchUntilLanded}, io.Discard, &slept)
 
-	err := run.watch(context.Background(), []int{99999}, map[int]prWatchSnapshot{})
-	if err == nil || !strings.Contains(err.Error(), "o/r has no pull request #99999") || len(poller.asked) != 1 {
+	err := run.watch(context.Background(), []int{9999}, map[int]prWatchSnapshot{})
+	if err == nil || !strings.Contains(err.Error(), "o/r has no pull request #9999") || len(poller.asked) != 1 {
 		t.Fatalf("err = %v after %d polls, want the missing PR named at once", err, len(poller.asked))
 	}
 }
@@ -314,7 +314,7 @@ func TestPRWatchRunJoinsPRsTheLanePrefixDiscovers(t *testing.T) {
 	}}
 	var out bytes.Buffer
 	var slept []time.Duration
-	run := newTestWatchRun(poller, prWatchOpts{interval: time.Minute, until: prWatchUntilNever, once: true, prefix: "yasyf/v3-x/"}, &out, &slept)
+	run := newTestWatchRun(poller, prWatchOpts{interval: time.Minute, until: prWatchUntilNever, once: true, prefix: "alice/lane-x/"}, &out, &slept)
 
 	if err := run.watch(context.Background(), nil, map[int]prWatchSnapshot{}); err != nil {
 		t.Fatalf("watch: %v", err)
@@ -450,7 +450,7 @@ func TestPRWatchHoldsGreenOnAFreshHeadUntilItsWorkflowsFinish(t *testing.T) {
 			"rateLimit":{"remaining":4900,"resetAt":"2026-09-30T07:00:00Z"},
 			"repository":{
 				"trunk":{"name":"dev","target":{"history":{"nodes":[]}}},
-				"p0":{"number":25131,"state":"OPEN","headRefOid":"%s","mergeable":"MERGEABLE",
+				"p0":{"number":131,"state":"OPEN","headRefOid":"%s","mergeable":"MERGEABLE",
 					"checks":{"nodes":[{"commit":{"oid":"%[1]s",
 						"statusCheckRollup":{"state":"SUCCESS","contexts":{"nodes":[
 							{"__typename":"CheckRun","name":"Socket Security","conclusion":"SUCCESS","status":"COMPLETED"}]}},
@@ -462,23 +462,23 @@ func TestPRWatchHoldsGreenOnAFreshHeadUntilItsWorkflowsFinish(t *testing.T) {
 		suite string
 		want  []string
 	}{
-		{"QUEUED", []string{"#25131 new-head b2b2b2b2b"}},
-		{"COMPLETED", []string{"#25131 new-head b2b2b2b2b", "#25131 green"}},
+		{"QUEUED", []string{"#131 new-head b2b2b2b2b"}},
+		{"COMPLETED", []string{"#131 new-head b2b2b2b2b", "#131 green"}},
 	} {
 		t.Run(tc.suite, func(t *testing.T) {
 			github := stubPRState(t, pollAt(tc.suite))
 			_, gt := stubPRInfo(t, prInfoOpen)
-			store, err := openPRState(withGTAPI(t.Context(), gt), "Forge-AI/monorepo", io.Discard)
+			store, err := openPRState(withGTAPI(t.Context(), gt), "acme/app", io.Discard)
 			if err != nil {
 				t.Fatal(err)
 			}
 
-			tick, err := prWatchSource{store: store}.poll(t.Context(), []int{25131}, map[int]prWatchSnapshot{25131: greenAtOldHead})
+			tick, err := prWatchSource{store: store}.poll(t.Context(), []int{131}, map[int]prWatchSnapshot{131: greenAtOldHead})
 			if err != nil {
 				t.Fatalf("poll: %v", err)
 			}
 
-			_, events := prWatchStep(25131, greenAtOldHead, tick.snapshots[25131])
+			_, events := prWatchStep(131, greenAtOldHead, tick.snapshots[131])
 			if got := watchEvents(t, events); !slices.Equal(got, tc.want) {
 				t.Errorf("events = %q, want %q", got, tc.want)
 			}
@@ -494,43 +494,43 @@ func TestPRWatchUntilCIIsRedOnAFailedBuildkiteStatusWhileAnActionsRunIsOpen(t *t
 		"rateLimit":{"remaining":4900,"resetAt":"2026-09-30T07:00:00Z"},
 		"repository":{
 			"trunk":{"name":"dev","target":{"history":{"nodes":[]}}},
-			"p0":{"number":52069,"state":"OPEN","headRefOid":"%s","mergeable":"MERGEABLE",
+			"p0":{"number":569,"state":"OPEN","headRefOid":"%s","mergeable":"MERGEABLE",
 				"checks":{"nodes":[{"commit":{"oid":"%[1]s",
 					"statusCheckRollup":{"state":"FAILURE","contexts":{"totalCount":4,"nodes":[
 						{"__typename":"CheckRun","name":"pr-events","conclusion":"SUCCESS","status":"COMPLETED","checkSuite":{"databaseId":1,"workflowRun":{"workflow":{"databaseId":7}}}},
 						{"__typename":"CheckRun","name":"ai-review","conclusion":null,"status":"IN_PROGRESS","checkSuite":{"databaseId":2,"workflowRun":{"workflow":{"databaseId":8}}}},
-						{"__typename":"StatusContext","context":"buildkite/test","state":"FAILURE","targetUrl":"https://buildkite.com/forge/test/builds/118056"},
-						{"__typename":"StatusContext","context":"emergency-head","state":"SUCCESS","targetUrl":"https://buildkite.com/forge/test/builds/118056"}]}},
+						{"__typename":"StatusContext","context":"buildkite/test","state":"FAILURE","targetUrl":"https://buildkite.com/acme/test/builds/1856"},
+						{"__typename":"StatusContext","context":"emergency-head","state":"SUCCESS","targetUrl":"https://buildkite.com/acme/test/builds/1856"}]}},
 					"checkSuites":{"nodes":[{"status":"COMPLETED"},{"status":"IN_PROGRESS"}]}}}]}}
 		}}}`, watchHeadA)
 	stubPRState(t, poll)
-	_, gt := stubPRInfo(t, `{"prNumber":52069,"state":"OPEN","baseRefName":"dev","mergeQueueStatus":null,"mergeCommitSha":null}`)
-	store, err := openPRState(withGTAPI(t.Context(), gt), "Forge-AI/monorepo", io.Discard)
+	_, gt := stubPRInfo(t, `{"prNumber":569,"state":"OPEN","baseRefName":"dev","mergeQueueStatus":null,"mergeCommitSha":null}`)
+	store, err := openPRState(withGTAPI(t.Context(), gt), "acme/app", io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	tick, err := prWatchSource{store: store, ci: true}.poll(t.Context(), []int{52069}, nil)
+	tick, err := prWatchSource{store: store, ci: true}.poll(t.Context(), []int{569}, nil)
 	if err != nil {
 		t.Fatalf("poll: %v", err)
 	}
 
-	snap := tick.snapshots[52069]
+	snap := tick.snapshots[569]
 	if snap.CI != prWatchCIRed || !slices.Equal(snap.Failing, []string{"buildkite/test"}) {
 		t.Errorf("--until ci = %q failing %q, want red on buildkite/test while ai-review still runs", snap.CI, snap.Failing)
 	}
 }
 
-// Forge-AI/monorepo#48311 at d7d8e1f on 2026-11-09, three minutes after its
-// push: dev's ruleset requires buildkite/test, and Buildkite had not yet
-// created the head's build, so only bookkeeping checks had reported.
+// acme/app#481 three minutes after its push: dev's ruleset requires
+// buildkite/test, and Buildkite had not yet created the head's build, so only
+// bookkeeping checks had reported.
 func TestPRWatchUntilCIHoldsAHeadWithOnlyBookkeepingChecksPending(t *testing.T) {
 	poll := func(buildkite string) string {
 		return fmt.Sprintf(`{"data":{
 			"rateLimit":{"remaining":4900,"resetAt":"2026-11-09T11:00:00Z"},
 			"repository":{
 				"trunk":{"name":"dev","target":{"history":{"nodes":[]}}},
-				"p0":{"number":48311,"state":"OPEN","headRefOid":"%s","mergeable":"MERGEABLE",
+				"p0":{"number":481,"state":"OPEN","headRefOid":"%s","mergeable":"MERGEABLE",
 					"baseRef":{"branchProtectionRule":null,"rules":{"nodes":[
 						{"type":"PULL_REQUEST","parameters":{}},
 						{"type":"REQUIRED_STATUS_CHECKS","parameters":{"requiredStatusChecks":[{"context":"buildkite/test"}]}},
@@ -549,24 +549,24 @@ func TestPRWatchUntilCIHoldsAHeadWithOnlyBookkeepingChecksPending(t *testing.T) 
 		want                []string
 	}{
 		{"before buildkite/test reports", "", "", nil},
-		{"once buildkite/test passed", `,{"__typename":"StatusContext","context":"buildkite/test","state":"SUCCESS"}`, prWatchCIGreen, []string{"#48311 green"}},
+		{"once buildkite/test passed", `,{"__typename":"StatusContext","context":"buildkite/test","state":"SUCCESS"}`, prWatchCIGreen, []string{"#481 green"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stubPRState(t, poll(tc.buildkite))
-			_, gt := stubPRInfo(t, `{"prNumber":48311,"state":"OPEN","baseRefName":"dev","mergeQueueStatus":null,"mergeCommitSha":null}`)
-			store, err := openPRState(withGTAPI(t.Context(), gt), "Forge-AI/monorepo", io.Discard)
+			_, gt := stubPRInfo(t, `{"prNumber":481,"state":"OPEN","baseRefName":"dev","mergeQueueStatus":null,"mergeCommitSha":null}`)
+			store, err := openPRState(withGTAPI(t.Context(), gt), "acme/app", io.Discard)
 			if err != nil {
 				t.Fatal(err)
 			}
 			running := prWatchSnapshot{State: "OPEN", Head: watchHeadA, Mergeable: "MERGEABLE", HeadSince: time.Now().Add(-3 * time.Minute)}
 
-			tick, err := prWatchSource{store: store, ci: true}.poll(t.Context(), []int{48311}, map[int]prWatchSnapshot{48311: running})
+			tick, err := prWatchSource{store: store, ci: true}.poll(t.Context(), []int{481}, map[int]prWatchSnapshot{481: running})
 			if err != nil {
 				t.Fatalf("poll: %v", err)
 			}
 
-			snap := tick.snapshots[48311]
-			if _, events := prWatchStep(48311, running, snap); !slices.Equal(watchEvents(t, events), tc.want) {
+			snap := tick.snapshots[481]
+			if _, events := prWatchStep(481, running, snap); !slices.Equal(watchEvents(t, events), tc.want) {
 				t.Errorf("events = %q, want %q", watchEvents(t, events), tc.want)
 			}
 			if snap.CI != tc.ci {
@@ -701,37 +701,37 @@ func TestPRWatchPollReadsQueueEvictionAndTrunkSquash(t *testing.T) {
 		"rateLimit":{"remaining":4900,"resetAt":"2026-09-30T07:00:00Z"},
 		"repository":{
 			"trunk":{"name":"dev","target":{"history":{"nodes":[
-				{"oid":"1111111111111111111111111111111111111111","messageHeadline":"api: fix (#261180)"},
-				{"oid":"%s","messageHeadline":"ci: 🚀 add a deploy pipeline (#25116)"}]}}},
-			"p0":{"number":25116,"state":"CLOSED","headRefOid":"%s","mergeable":"UNKNOWN","reviewDecision":"APPROVED",
+				{"oid":"1111111111111111111111111111111111111111","messageHeadline":"api: fix (#618)"},
+				{"oid":"%s","messageHeadline":"ci: 🚀 add a deploy pipeline (#116)"}]}}},
+			"p0":{"number":116,"state":"CLOSED","headRefOid":"%s","mergeable":"UNKNOWN","reviewDecision":"APPROVED",
 				"checks":{"nodes":[]}},
 			"t0":{"compare":{"status":"BEHIND"}},
-			"p1":{"number":26918,"state":"OPEN","headRefOid":"%[3]s","mergeable":"CONFLICTING","reviewDecision":"APPROVED",
+			"p1":{"number":218,"state":"OPEN","headRefOid":"%[3]s","mergeable":"CONFLICTING","reviewDecision":"APPROVED",
 				"checks":{"nodes":[{"commit":{"oid":"%[3]s","statusCheckRollup":{"state":"FAILURE","contexts":{"nodes":[
 					{"__typename":"CheckRun","name":"lint","conclusion":"SUCCESS","status":"COMPLETED"},
 					{"__typename":"StatusContext","context":"buildkite/tests","state":"FAILURE"}]}}}}]},
 				"comments":{"nodes":[{"body":"thanks"},{"body":%[4]s}]}}
 		}}}`, watchSquash, watchHeadB, watchHeadA, mustJSON(t, prActivityEvicted)))
 	_, gt := stubPRInfo(t, prInfoEvicted, prInfoLanded)
-	store, err := openPRState(withGTAPI(t.Context(), gt), "Forge-AI/monorepo", io.Discard)
+	store, err := openPRState(withGTAPI(t.Context(), gt), "acme/app", io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	tick, err := prWatchSource{store: store}.poll(t.Context(), []int{25116, 26918}, map[int]prWatchSnapshot{26918: {State: "OPEN", Queued: true}})
+	tick, err := prWatchSource{store: store}.poll(t.Context(), []int{116, 218}, map[int]prWatchSnapshot{218: {State: "OPEN", Queued: true}})
 	if err != nil {
 		t.Fatalf("poll: %v", err)
 	}
 
-	evicted := tick.snapshots[26918]
+	evicted := tick.snapshots[218]
 	if evicted.Queued || evicted.Evicted != "it had merge conflicts" {
-		t.Errorf("#26918 queue = %v %q, want evicted for merge conflicts", evicted.Queued, evicted.Evicted)
+		t.Errorf("#218 queue = %v %q, want evicted for merge conflicts", evicted.Queued, evicted.Evicted)
 	}
 	if !reflect.DeepEqual(evicted.Failing, []string{"buildkite/tests"}) || evicted.Green || !evicted.Approved {
-		t.Errorf("#26918 = %+v", evicted)
+		t.Errorf("#218 = %+v", evicted)
 	}
-	if landed := tick.snapshots[25116]; landed.Squash != watchSquash {
-		t.Errorf("#25116 squash = %q, want the trunk commit whose subject ends (#25116)", landed.Squash)
+	if landed := tick.snapshots[116]; landed.Squash != watchSquash {
+		t.Errorf("#116 squash = %q, want the trunk commit whose subject ends (#116)", landed.Squash)
 	}
 	query := github.queries[0]
 	if !strings.Contains(query, "rateLimit { remaining resetAt }") || strings.Count(query, "comments(last: 100)") != 1 {
@@ -753,34 +753,34 @@ func mustJSON(t *testing.T, v any) string {
 
 func TestPRWatchSnapshotOfLandingAndQueueEvidence(t *testing.T) {
 	t.Parallel()
-	trunk := prstate.Trunk{Name: "dev", History: []prstate.Commit{{OID: watchSquash, Headline: "ci: add a deploy pipeline (#27949)"}}}
+	trunk := prstate.Trunk{Name: "dev", History: []prstate.Commit{{OID: watchSquash, Headline: "ci: add a deploy pipeline (#749)"}}}
 	merged := decodePRInfo(t, prInfoLanded)
 	queued := prWatchSnapshot{State: "OPEN", Head: watchHeadA, Queued: true}
 
 	t.Run("graphite merged before github closed holds the queue", func(t *testing.T) {
 		t.Parallel()
-		snap := prWatchSnapshotOf(25116, prstate.PR{State: "OPEN", HeadRefOid: watchHeadA, Graphite: &merged}, trunk, queued)
+		snap := prWatchSnapshotOf(116, prstate.PR{State: "OPEN", HeadRefOid: watchHeadA, Graphite: &merged}, trunk, queued)
 		if !snap.Queued {
 			t.Fatalf("snap = %+v, want the queue held so no ejection is reported", snap)
 		}
 	})
 	t.Run("merged into a parent branch is not a landing", func(t *testing.T) {
 		t.Parallel()
-		pr := prstate.PR{State: "MERGED", BaseRefName: "yasyf/parent", HeadRefOid: watchHeadA, MergeCommit: watchHeadB, SquashOn: []string{"yasyf/parent"}, Graphite: &merged}
+		pr := prstate.PR{State: "MERGED", BaseRefName: "alice/parent", HeadRefOid: watchHeadA, MergeCommit: watchHeadB, SquashOn: []string{"alice/parent"}, Graphite: &merged}
 		if snap := prWatchSnapshotOf(4, pr, trunk, queued); snap.landed() {
 			t.Fatalf("snap = %+v, want no landing from a merge into a parent", snap)
 		}
 	})
 	t.Run("a closed pr whose squash is on the trunk lands", func(t *testing.T) {
 		t.Parallel()
-		snap := prWatchSnapshotOf(27949, prstate.PR{State: "CLOSED", HeadRefOid: watchHeadA, Graphite: &merged}, trunk, queued)
+		snap := prWatchSnapshotOf(749, prstate.PR{State: "CLOSED", HeadRefOid: watchHeadA, Graphite: &merged}, trunk, queued)
 		if snap.Squash != watchSquash {
 			t.Fatalf("squash = %q", snap.Squash)
 		}
 	})
 	t.Run("graphite's squash on the trunk lands", func(t *testing.T) {
 		t.Parallel()
-		snap := prWatchSnapshotOf(25116, prstate.PR{State: "CLOSED", HeadRefOid: watchHeadA, SquashOn: []string{"dev"}, Graphite: &merged}, trunk, queued)
+		snap := prWatchSnapshotOf(116, prstate.PR{State: "CLOSED", HeadRefOid: watchHeadA, SquashOn: []string{"dev"}, Graphite: &merged}, trunk, queued)
 		if snap.Squash != merged.MergeCommitSha {
 			t.Fatalf("squash = %q, want Graphite's", snap.Squash)
 		}
@@ -1043,7 +1043,7 @@ func TestPRWatchJobGradesTheHeadAnAmendPushed(t *testing.T) {
 			"rateLimit":{"remaining":4900,"resetAt":"2026-09-30T07:00:00Z"},
 			"repository":{
 				"trunk":{"name":"dev","target":{"history":{"nodes":[]}}},
-				"p0":{"number":25131,"state":"OPEN","headRefOid":"%s","mergeable":"MERGEABLE",
+				"p0":{"number":131,"state":"OPEN","headRefOid":"%s","mergeable":"MERGEABLE",
 					"checks":{"nodes":[{"commit":{"oid":"%s",
 						"statusCheckRollup":{"state":%q,"contexts":{"nodes":[
 							{"__typename":"CheckRun","name":"Socket Security","conclusion":"SUCCESS","status":"COMPLETED"}%s]}},
@@ -1055,11 +1055,11 @@ func TestPRWatchJobGradesTheHeadAnAmendPushed(t *testing.T) {
 		t.Helper()
 		github := stubPRState(t, greenAtOldHead, amended)
 		_, gt := stubPRInfo(t, prInfoOpen)
-		store, err := openPRState(withGTAPI(t.Context(), gt), "Forge-AI/monorepo", io.Discard)
+		store, err := openPRState(withGTAPI(t.Context(), gt), "acme/app", io.Discard)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := store.Read(t.Context(), prstate.Want{PRs: []int{25131}}); err != nil {
+		if _, err := store.Read(t.Context(), prstate.Want{PRs: []int{131}}); err != nil {
 			t.Fatalf("read the old head: %v", err)
 		}
 		return store, github
@@ -1079,33 +1079,33 @@ func TestPRWatchJobGradesTheHeadAnAmendPushed(t *testing.T) {
 			store, github := readOldHead(t, tc.amended)
 			prStateEdit(t, func(st *prstate.State) {
 				st.AttemptedAt = st.AttemptedAt.Add(-prstate.MinInterval - time.Second)
-				pr := st.PRs[25131]
+				pr := st.PRs[131]
 				pr.PolledAt = pr.PolledAt.Add(-prstate.MinInterval / 2)
-				st.PRs[25131] = pr
+				st.PRs[131] = pr
 			})
 
-			tick, err := prWatchSource{store: store, job: "lint", since: time.Now()}.poll(t.Context(), []int{25131}, map[int]prWatchSnapshot{})
+			tick, err := prWatchSource{store: store, job: "lint", since: time.Now()}.poll(t.Context(), []int{131}, map[int]prWatchSnapshot{})
 			if err != nil {
 				t.Fatalf("poll: %v", err)
 			}
 
-			if snap := tick.snapshots[25131]; snap.Head != watchHeadB || snap.Job != tc.want || len(github.queries) != 2 {
+			if snap := tick.snapshots[131]; snap.Head != watchHeadB || snap.Job != tc.want || len(github.queries) != 2 {
 				t.Errorf("job = %q on %s after %d queries, want %q on the amended head %s after 2", snap.Job, sha9(snap.Head), len(github.queries), tc.want, sha9(watchHeadB))
 			}
 		})
 	}
 	t.Run("a head this machine pushed binds before GitHub shows it", func(t *testing.T) {
 		store, _ := readOldHead(t, greenAtOldHead)
-		if err := store.Pushed(t.Context(), map[int]string{25131: watchHeadB}); err != nil {
+		if err := store.Pushed(t.Context(), map[int]string{131: watchHeadB}); err != nil {
 			t.Fatal(err)
 		}
 
-		tick, err := prWatchSource{store: store, job: "lint", since: time.Now()}.poll(t.Context(), []int{25131}, map[int]prWatchSnapshot{})
+		tick, err := prWatchSource{store: store, job: "lint", since: time.Now()}.poll(t.Context(), []int{131}, map[int]prWatchSnapshot{})
 		if err != nil {
 			t.Fatalf("poll: %v", err)
 		}
 
-		if snap := tick.snapshots[25131]; snap.Head != watchHeadB || snap.Job != "" || snap.Green {
+		if snap := tick.snapshots[131]; snap.Head != watchHeadB || snap.Job != "" || snap.Green {
 			t.Errorf("snapshot = job %q green %t on %s, want the pushed head %s waiting", snap.Job, snap.Green, sha9(snap.Head), sha9(watchHeadB))
 		}
 	})

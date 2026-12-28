@@ -6,16 +6,16 @@
   },
   "repository": {
    "p0": {
-    "number": 29551,
+    "number": 551,
     "state": "OPEN",
     "title": "t",
     "createdAt": "2026-10-02T20:07:05Z",
     "author": {
-     "login": "yasyf"
+     "login": "alice"
     },
     "isDraft": false,
     "baseRefName": "dev",
-    "headRefName": "yasyf/pr-29551",
+    "headRefName": "alice/pr-551",
     "headRefOid": "eb8dbfd40a4c985e609484e5c29aac068267feb9",
     "mergeable": "MERGEABLE",
     "mergeStateStatus": "CLEAN",
@@ -25,7 +25,7 @@
       {
        "state": "APPROVED",
        "author": {
-        "login": "poetic-svc"
+        "login": "example-svc"
        },
        "commit": {
         "oid": "eb8dbfd40a4c985e609484e5c29aac068267feb9"
@@ -34,7 +34,7 @@
       {
        "state": "APPROVED",
        "author": {
-        "login": "forge-pr-reviewer"
+        "login": "review-bot"
        },
        "commit": {
         "oid": "eb8dbfd40a4c985e609484e5c29aac068267feb9"
@@ -101,16 +101,16 @@
     }
    },
    "p1": {
-    "number": 29552,
+    "number": 552,
     "state": "OPEN",
     "title": "t",
     "createdAt": "2026-10-02T20:08:34Z",
     "author": {
-     "login": "yasyf"
+     "login": "alice"
     },
     "isDraft": false,
-    "baseRefName": "yasyf/dsf-deploy-resolve-direct",
-    "headRefName": "yasyf/pr-29552",
+    "baseRefName": "alice/deploy-step-1",
+    "headRefName": "alice/pr-552",
     "headRefOid": "8cf1cf3d437a1d938a4a43c282800083d0aa8359",
     "mergeable": "MERGEABLE",
     "mergeStateStatus": "UNSTABLE",
@@ -120,7 +120,7 @@
       {
        "state": "APPROVED",
        "author": {
-        "login": "poetic-svc"
+        "login": "example-svc"
        },
        "commit": {
         "oid": "8cf1cf3d437a1d938a4a43c282800083d0aa8359"
@@ -129,7 +129,7 @@
       {
        "state": "APPROVED",
        "author": {
-        "login": "forge-pr-reviewer"
+        "login": "review-bot"
        },
        "commit": {
         "oid": "8cf1cf3d437a1d938a4a43c282800083d0aa8359"
@@ -198,16 +198,16 @@
     }
    },
    "p2": {
-    "number": 29558,
+    "number": 558,
     "state": "OPEN",
     "title": "t",
     "createdAt": "2026-10-02T20:32:10Z",
     "author": {
-     "login": "yasyf"
+     "login": "alice"
     },
     "isDraft": false,
-    "baseRefName": "yasyf/dsf-dashboard-publish-on-dev",
-    "headRefName": "yasyf/pr-29558",
+    "baseRefName": "alice/deploy-step-2",
+    "headRefName": "alice/pr-558",
     "headRefOid": "db88469c23e7ddfdf809ec9ebfa615ee1a817769",
     "mergeable": "MERGEABLE",
     "mergeStateStatus": "UNSTABLE",
@@ -217,7 +217,7 @@
       {
        "state": "APPROVED",
        "author": {
-        "login": "poetic-svc"
+        "login": "example-svc"
        },
        "commit": {
         "oid": "db88469c23e7ddfdf809ec9ebfa615ee1a817769"
@@ -226,7 +226,7 @@
       {
        "state": "APPROVED",
        "author": {
-        "login": "forge-pr-reviewer"
+        "login": "review-bot"
        },
        "commit": {
         "oid": "db88469c23e7ddfdf809ec9ebfa615ee1a817769"

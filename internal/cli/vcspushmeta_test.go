@@ -2,10 +2,9 @@ package cli
 
 import "testing"
 
-// TestVcsPushLeavesTheNextShipAPublicationItAgreesWith is release-slack-backlog's
-// #25890: a ccx vcs push of a rewrite rewrote the publication receipt but not
-// Graphite's last submitted version, and the next ship refused the two as
-// changed.
+// TestVcsPushLeavesTheNextShipAPublicationItAgreesWith covers a ccx vcs push
+// of a rewrite updating the publication receipt without updating Graphite's
+// last submitted version, causing the next ship to refuse the two as changed.
 func TestVcsPushLeavesTheNextShipAPublicationItAgreesWith(t *testing.T) {
 	f := stackRebaseRepo(t, "feature")
 	stackAdvanceTrunk(t, f, "upstream.txt", "upstream\n")

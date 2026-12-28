@@ -40,6 +40,6 @@ set or install — configure one and re-run with `--refresh`.
 - Fetched pages and indexes cache for 24 hours; pass `--refresh` on `outline`,
   `read`, or `search` to bypass the TTL.
 - MCP mirrors: `ccx_web_outline`, `ccx_web_read`, `ccx_web_search`.
-- For a one-shot question about a page without pulling page chunks into your
-  context, spawn `cc-context:web-fetch` with the URL and prompt verbatim. For
-  multi-page research, spawn `cc-context:web-researcher`.
+- On hosts that load `cc-context` reader subagents, delegate a one-shot page
+  question to `cc-context:web-fetch` (with the URL and prompt verbatim) and
+  multi-page research to `cc-context:web-researcher`.

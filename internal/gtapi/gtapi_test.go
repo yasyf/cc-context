@@ -52,19 +52,19 @@ func TestCheckAuth(t *testing.T) {
 		}
 		assertHeaders(t, r, true)
 		sent := decodeBody(t, r)
-		if sent["repoOwner"] != "Forge-AI" || sent["repoName"] != "cc-context" {
-			t.Errorf("params = %v, want repoOwner=Forge-AI repoName=cc-context", sent)
+		if sent["repoOwner"] != "acme" || sent["repoName"] != "cc-context" {
+			t.Errorf("params = %v, want repoOwner=acme repoName=cc-context", sent)
 		}
-		_, _ = fmt.Fprint(w, `{"githubLogin":"yasyf","canSubmitPrs":false}`)
+		_, _ = fmt.Fprint(w, `{"githubLogin":"alice","canSubmitPrs":false}`)
 	}))
 	t.Cleanup(ts.Close)
 
-	got, err := testClient(ts.URL).CheckAuth(context.Background(), "Forge-AI", "cc-context")
+	got, err := testClient(ts.URL).CheckAuth(context.Background(), "acme", "cc-context")
 	if err != nil {
 		t.Fatalf("CheckAuth: %v", err)
 	}
-	if got != (CheckAuthResponse{GithubLogin: "yasyf", CanSubmitPrs: false}) {
-		t.Errorf("CheckAuth = %+v, want {yasyf false}", got)
+	if got != (CheckAuthResponse{GithubLogin: "alice", CanSubmitPrs: false}) {
+		t.Errorf("CheckAuth = %+v, want {alice false}", got)
 	}
 }
 
@@ -75,14 +75,14 @@ func TestIsRepoSynced(t *testing.T) {
 		}
 		assertHeaders(t, r, false)
 		q := r.URL.Query()
-		if q.Get("repoOwner") != "Forge-AI" || q.Get("repoName") != "monorepo" {
-			t.Errorf("query = %v, want repoOwner=Forge-AI repoName=monorepo", q)
+		if q.Get("repoOwner") != "acme" || q.Get("repoName") != "app" {
+			t.Errorf("query = %v, want repoOwner=acme repoName=app", q)
 		}
 		_, _ = fmt.Fprint(w, `{"result":{"status":"SYNCED"}}`)
 	}))
 	t.Cleanup(ts.Close)
 
-	got, err := testClient(ts.URL).IsRepoSynced(context.Background(), "Forge-AI", "monorepo")
+	got, err := testClient(ts.URL).IsRepoSynced(context.Background(), "acme", "app")
 	if err != nil {
 		t.Fatalf("IsRepoSynced: %v", err)
 	}
@@ -106,7 +106,7 @@ func TestIsRepoSyncedUnaddableCarriesMessage(t *testing.T) {
 	}
 }
 
-const pullRequestInfoFixture = `{"result":{"status":"ok","prs":[{"prNumber":17096,"title":"sandsql: dormant markers keep the pool parked across deploys","body":"## Context\n\nBlue/green SandSQL deploys hand the lease from blue to green","authorGithubHandle":"yasyf","state":"OPEN","reviewDecision":"APPROVED","url":"https://app.graphite.com/github/pr/Forge-AI/monorepo/17096","headRefName":"yasyf/park-across-deploys","baseRefName":"dev","isBaseRefGraphiteBase":false,"isDraft":false,"versions":[{"headSha":"5374451bde131fb6f5353136eaed91c70f48ffbc","baseSha":"24b2e2e374b934ca7fed076641d7bd4a77cefb09","baseName":"yasyf/boot-epoch-restamp","createdAt":"2026-08-30T12:01:48.213Z","authorGithubHandle":"yasyf","isGraphiteGenerated":true},{"headSha":"4ba73b7062dc5c3e8b4097beb159d52faf279248","baseSha":"4e0f6df1f02ffe4be418177a8626a630170063ad","baseName":"dev","createdAt":"2026-08-30T14:55:30.756Z","isGraphiteGenerated":false}],"cliTrunk":"dev"}]}}`
+const pullRequestInfoFixture = `{"result":{"status":"ok","prs":[{"prNumber":412,"title":"cache: release idle handles during reload","body":"## Context\n\nReloading config drains active handles before swapping the table.","authorGithubHandle":"alice","state":"OPEN","reviewDecision":"APPROVED","url":"https://app.graphite.com/github/pr/acme/app/412","headRefName":"alice/cache-reload","baseRefName":"dev","isBaseRefGraphiteBase":false,"isDraft":false,"versions":[{"headSha":"5374451bde131fb6f5353136eaed91c70f48ffbc","baseSha":"24b2e2e374b934ca7fed076641d7bd4a77cefb09","baseName":"alice/table-swap","createdAt":"2026-08-30T12:01:48.213Z","authorGithubHandle":"alice","isGraphiteGenerated":true},{"headSha":"4ba73b7062dc5c3e8b4097beb159d52faf279248","baseSha":"4e0f6df1f02ffe4be418177a8626a630170063ad","baseName":"dev","createdAt":"2026-08-30T14:55:30.756Z","isGraphiteGenerated":false}],"cliTrunk":"dev"}]}}`
 
 func TestPullRequestInfo(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -115,11 +115,11 @@ func TestPullRequestInfo(t *testing.T) {
 		}
 		assertHeaders(t, r, true)
 		sent := decodeBody(t, r)
-		if sent["repoOwner"] != "Forge-AI" || sent["repoName"] != "monorepo" {
-			t.Errorf("params = %v, want repoOwner=Forge-AI repoName=monorepo", sent)
+		if sent["repoOwner"] != "acme" || sent["repoName"] != "app" {
+			t.Errorf("params = %v, want repoOwner=acme repoName=app", sent)
 		}
-		if nums, ok := sent["prNumbers"].([]any); !ok || len(nums) != 1 || nums[0] != float64(17096) {
-			t.Errorf("prNumbers = %v, want [17096]", sent["prNumbers"])
+		if nums, ok := sent["prNumbers"].([]any); !ok || len(nums) != 1 || nums[0] != float64(412) {
+			t.Errorf("prNumbers = %v, want [412]", sent["prNumbers"])
 		}
 		if sent["consistent"] != false {
 			t.Errorf("consistent = %v, want false", sent["consistent"])
@@ -132,9 +132,9 @@ func TestPullRequestInfo(t *testing.T) {
 	t.Cleanup(ts.Close)
 
 	got, err := testClient(ts.URL).PullRequestInfo(context.Background(), PullRequestInfoRequest{
-		RepoOwner: "Forge-AI",
-		RepoName:  "monorepo",
-		PRNumbers: []int{17096},
+		RepoOwner: "acme",
+		RepoName:  "app",
+		PRNumbers: []int{412},
 		Callsite:  "ccx",
 	})
 	if err != nil {
@@ -144,14 +144,14 @@ func TestPullRequestInfo(t *testing.T) {
 		t.Fatalf("prs = %d, want 1", len(got))
 	}
 	pr := got[0]
-	if pr.PRNumber != 17096 || pr.State != PROpen || pr.HeadRefName != "yasyf/park-across-deploys" || pr.BaseRefName != "dev" {
-		t.Errorf("pr = %+v, want 17096 OPEN yasyf/park-across-deploys dev", pr)
+	if pr.PRNumber != 412 || pr.State != PROpen || pr.HeadRefName != "alice/cache-reload" || pr.BaseRefName != "dev" {
+		t.Errorf("pr = %+v, want 412 OPEN alice/cache-reload dev", pr)
 	}
 	if pr.ReviewDecision != "APPROVED" || pr.IsDraft || pr.CliTrunk != "dev" {
 		t.Errorf("pr = %+v, want APPROVED, not draft, cliTrunk dev", pr)
 	}
-	if len(pr.Versions) != 2 || pr.Versions[0].BaseName != "yasyf/boot-epoch-restamp" || !pr.Versions[0].IsGraphiteGenerated {
-		t.Errorf("versions = %+v, want 2 with first based on yasyf/boot-epoch-restamp", pr.Versions)
+	if len(pr.Versions) != 2 || pr.Versions[0].BaseName != "alice/table-swap" || !pr.Versions[0].IsGraphiteGenerated {
+		t.Errorf("versions = %+v, want 2 with first based on alice/table-swap", pr.Versions)
 	}
 }
 
@@ -163,10 +163,10 @@ func TestPullRequestInfoRequestSendsPRNumbersAsAnArray(t *testing.T) {
 	}{
 		{"nil", nil, "[]"},
 		{"empty", []int{}, "[]"},
-		{"named", []int{25982}, "[25982]"},
+		{"named", []int{582}, "[582]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			data, err := json.Marshal(PullRequestInfoRequest{RepoOwner: "Forge-AI", RepoName: "monorepo", PRNumbers: tc.numbers, PRHeadRefNames: []string{"demeter2-golive"}, Consistent: true})
+			data, err := json.Marshal(PullRequestInfoRequest{RepoOwner: "acme", RepoName: "app", PRNumbers: tc.numbers, PRHeadRefNames: []string{"feat/release-cut"}, Consistent: true})
 			if err != nil {
 				t.Fatalf("marshal: %v", err)
 			}
@@ -177,8 +177,8 @@ func TestPullRequestInfoRequestSendsPRNumbersAsAnArray(t *testing.T) {
 			if got := string(sent["prNumbers"]); got != tc.want {
 				t.Errorf("prNumbers = %s, want %s", got, tc.want)
 			}
-			if got := string(sent["prHeadRefNames"]); got != `["demeter2-golive"]` {
-				t.Errorf("prHeadRefNames = %s, want [\"demeter2-golive\"]", got)
+			if got := string(sent["prHeadRefNames"]); got != `["feat/release-cut"]` {
+				t.Errorf("prHeadRefNames = %s, want [\"feat/release-cut\"]", got)
 			}
 		})
 	}
@@ -198,17 +198,17 @@ func TestPullRequestInfoByHeadRefAloneIsAccepted(t *testing.T) {
 	t.Cleanup(ts.Close)
 
 	got, err := testClient(ts.URL).PullRequestInfo(context.Background(), PullRequestInfoRequest{
-		RepoOwner:      "Forge-AI",
-		RepoName:       "monorepo",
-		PRHeadRefNames: []string{"yasyf/park-across-deploys"},
+		RepoOwner:      "acme",
+		RepoName:       "app",
+		PRHeadRefNames: []string{"alice/cache-reload"},
 		Consistent:     true,
 		Callsite:       "ccx",
 	})
 	if err != nil {
 		t.Fatalf("PullRequestInfo: %v", err)
 	}
-	if len(got) != 1 || got[0].HeadRefName != "yasyf/park-across-deploys" {
-		t.Errorf("prs = %+v, want the one yasyf/park-across-deploys record", got)
+	if len(got) != 1 || got[0].HeadRefName != "alice/cache-reload" {
+		t.Errorf("prs = %+v, want the one alice/cache-reload record", got)
 	}
 }
 
@@ -237,12 +237,12 @@ func TestPreSubmitPullRequests(t *testing.T) {
 			t.Fatalf("branches = %v, want 2 entries", sent["branches"])
 		}
 		first := branches[0].(map[string]any)
-		if first["headRefName"] != "yasyf/park-across-deploys" || first["prNumber"] != float64(17096) {
-			t.Errorf("branches[0] = %v, want yasyf/park-across-deploys 17096", first)
+		if first["headRefName"] != "alice/cache-reload" || first["prNumber"] != float64(412) {
+			t.Errorf("branches[0] = %v, want alice/cache-reload 412", first)
 		}
 		second := branches[1].(map[string]any)
-		if second["headRefName"] != "yasyf/new-branch" {
-			t.Errorf("branches[1] = %v, want yasyf/new-branch", second)
+		if second["headRefName"] != "alice/new-branch" {
+			t.Errorf("branches[1] = %v, want alice/new-branch", second)
 		}
 		if _, present := second["prNumber"]; present {
 			t.Errorf("branches[1] = %v, want no prNumber", second)
@@ -251,9 +251,9 @@ func TestPreSubmitPullRequests(t *testing.T) {
 	}))
 	t.Cleanup(ts.Close)
 
-	got, err := testClient(ts.URL).PreSubmitPullRequests(context.Background(), "Forge-AI", "monorepo", []PreSubmitBranch{
-		{HeadRefName: "yasyf/park-across-deploys", PRNumber: 17096},
-		{HeadRefName: "yasyf/new-branch"},
+	got, err := testClient(ts.URL).PreSubmitPullRequests(context.Background(), "acme", "app", []PreSubmitBranch{
+		{HeadRefName: "alice/cache-reload", PRNumber: 412},
+		{HeadRefName: "alice/new-branch"},
 	})
 	if err != nil {
 		t.Fatalf("PreSubmitPullRequests: %v", err)
@@ -270,25 +270,25 @@ func TestMergeabilityStatusesOmitsAnUntrackedPullRequest(t *testing.T) {
 		}
 		assertHeaders(t, r, true)
 		sent := decodeBody(t, r)
-		if sent["repoOwner"] != "Forge-AI" || sent["repoName"] != "monorepo" {
-			t.Errorf("params = %v, want repoOwner=Forge-AI repoName=monorepo", sent)
+		if sent["repoOwner"] != "acme" || sent["repoName"] != "app" {
+			t.Errorf("params = %v, want repoOwner=acme repoName=app", sent)
 		}
 		if numbers, ok := sent["prNumbers"].([]any); !ok || len(numbers) != 2 {
 			t.Errorf("prNumbers = %v, want 2 entries", sent["prNumbers"])
 		}
-		_, _ = fmt.Fprint(w, `{"mergeabilityStatuses":[{"prNumber":29438,"forgeSource":"github","mergeabilityStatus":"READY_TO_MERGE"}]}`)
+		_, _ = fmt.Fprint(w, `{"mergeabilityStatuses":[{"prNumber":438,"forgeSource":"github","mergeabilityStatus":"READY_TO_MERGE"}]}`)
 	}))
 	t.Cleanup(ts.Close)
 
-	got, err := testClient(ts.URL).MergeabilityStatuses(context.Background(), "Forge-AI", "monorepo", []int{29427, 29438})
+	got, err := testClient(ts.URL).MergeabilityStatuses(context.Background(), "acme", "app", []int{427, 438})
 	if err != nil {
 		t.Fatalf("MergeabilityStatuses: %v", err)
 	}
-	if status, tracked := got[29438]; !tracked || status != "READY_TO_MERGE" {
-		t.Errorf("29438 = %q, %t, want READY_TO_MERGE tracked", status, tracked)
+	if status, tracked := got[438]; !tracked || status != "READY_TO_MERGE" {
+		t.Errorf("438 = %q, %t, want READY_TO_MERGE tracked", status, tracked)
 	}
-	if status, tracked := got[29427]; tracked {
-		t.Errorf("29427 = %q, want it absent: Graphite tracks no stack for it", status)
+	if status, tracked := got[427]; tracked {
+		t.Errorf("427 = %q, want it absent: Graphite tracks no stack for it", status)
 	}
 }
 
@@ -316,13 +316,13 @@ func TestMergeabilityStatusesBatchesUnderGraphitesLimit(t *testing.T) {
 
 	numbers := make([]int, 90)
 	for i := range numbers {
-		numbers[i] = 31000 + i
+		numbers[i] = 1000 + i
 	}
-	got, err := testClient(ts.URL).MergeabilityStatuses(context.Background(), "Forge-AI", "monorepo", numbers)
+	got, err := testClient(ts.URL).MergeabilityStatuses(context.Background(), "acme", "app", numbers)
 	if err != nil {
 		t.Fatalf("MergeabilityStatuses: %v", err)
 	}
-	if len(got) != 90 || got[31089] != "WAITING_ON_DOWNSTACK" || fmt.Sprint(sizes) != "[40 40 10]" {
+	if len(got) != 90 || got[1089] != "WAITING_ON_DOWNSTACK" || fmt.Sprint(sizes) != "[40 40 10]" {
 		t.Errorf("got %d statuses over requests of %v, want all 90 over [40 40 10]", len(got), sizes)
 	}
 }
@@ -368,7 +368,7 @@ func TestPreSubmitErrorResultIsTyped(t *testing.T) {
 	}
 }
 
-const submitFixture = `{"prs":[{"head":"yasyf/park-across-deploys","headSha":"16bf1a961379f905613734391dd3438f8a3222c9","base":"dev","baseSha":"4e0f6df1f02ffe4be418177a8626a630170063ad","prNumber":17096,"prURL":"https://app.graphite.com/github/pr/Forge-AI/monorepo/17096","status":"updated","repoName":"monorepo","repoOwner":"Forge-AI","githubId":"PR_kwDOJwz6x88AAAABBgD_aA","forgeSource":"github"}]}`
+const submitFixture = `{"prs":[{"head":"alice/cache-reload","headSha":"16bf1a961379f905613734391dd3438f8a3222c9","base":"dev","baseSha":"4e0f6df1f02ffe4be418177a8626a630170063ad","prNumber":412,"prURL":"https://app.graphite.com/github/pr/acme/app/412","status":"updated","repoName":"app","repoOwner":"acme","githubId":"PR_kwDOExample000000001","forgeSource":"github"}]}`
 
 func TestSubmitPullRequests(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -385,8 +385,8 @@ func TestSubmitPullRequests(t *testing.T) {
 			t.Fatalf("prs = %d entries, want 2", len(prs))
 		}
 		update := prs[0].(map[string]any)
-		if update["action"] != "update" || update["prNumber"] != float64(17096) || update["headSha"] != "16bf1a961379f905613734391dd3438f8a3222c9" {
-			t.Errorf("prs[0] = %v, want update of 17096", update)
+		if update["action"] != "update" || update["prNumber"] != float64(412) || update["headSha"] != "16bf1a961379f905613734391dd3438f8a3222c9" {
+			t.Errorf("prs[0] = %v, want update of 412", update)
 		}
 		create := prs[1].(map[string]any)
 		if create["action"] != "create" || create["title"] != "vcs: submit over http" || create["body"] != "A body." {
@@ -400,23 +400,23 @@ func TestSubmitPullRequests(t *testing.T) {
 	t.Cleanup(ts.Close)
 
 	got, err := testClient(ts.URL).SubmitPullRequests(context.Background(), SubmitRequest{
-		RepoOwner:       "Forge-AI",
-		RepoName:        "monorepo",
+		RepoOwner:       "acme",
+		RepoName:        "app",
 		TrunkBranchName: "dev",
 		PRs: []SubmitPR{
 			{
 				Action:   SubmitUpdate,
-				Head:     "yasyf/park-across-deploys",
+				Head:     "alice/cache-reload",
 				HeadSha:  "16bf1a961379f905613734391dd3438f8a3222c9",
 				Base:     "dev",
 				BaseSha:  "4e0f6df1f02ffe4be418177a8626a630170063ad",
-				PRNumber: 17096,
+				PRNumber: 412,
 			},
 			{
 				Action:  SubmitCreate,
-				Head:    "yasyf/submit-over-http",
+				Head:    "alice/submit-over-http",
 				HeadSha: "a41a1f0775d71ff3470db48f998a116cb10f9562",
-				Base:    "yasyf/park-across-deploys",
+				Base:    "alice/cache-reload",
 				BaseSha: "16bf1a961379f905613734391dd3438f8a3222c9",
 				Title:   "vcs: submit over http",
 				Body:    "A body.",
@@ -430,9 +430,9 @@ func TestSubmitPullRequests(t *testing.T) {
 		t.Fatalf("submitted = %d, want 1", len(got))
 	}
 	want := SubmittedPR{
-		Head:     "yasyf/park-across-deploys",
-		PRNumber: 17096,
-		PRURL:    "https://app.graphite.com/github/pr/Forge-AI/monorepo/17096",
+		Head:     "alice/cache-reload",
+		PRNumber: 412,
+		PRURL:    "https://app.graphite.com/github/pr/acme/app/412",
 		Status:   "updated",
 	}
 	if got[0].Head != want.Head || got[0].PRNumber != want.PRNumber || got[0].PRURL != want.PRURL || got[0].Status != want.Status {
@@ -442,7 +442,7 @@ func TestSubmitPullRequests(t *testing.T) {
 
 func TestSubmitPerBranchFailureIsTyped(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = fmt.Fprint(w, `{"prs":[{"head":"yasyf/landed","prNumber":42,"prURL":"https://app.graphite.com/github/pr/o/r/42","status":"created","repoOwner":"o","repoName":"r"},{"head":"yasyf/refused","error":"base branch not found","status":"error"}]}`)
+		_, _ = fmt.Fprint(w, `{"prs":[{"head":"alice/landed","prNumber":42,"prURL":"https://app.graphite.com/github/pr/o/r/42","status":"created","repoOwner":"o","repoName":"r"},{"head":"alice/refused","error":"base branch not found","status":"error"}]}`)
 	}))
 	t.Cleanup(ts.Close)
 
@@ -454,13 +454,13 @@ func TestSubmitPerBranchFailureIsTyped(t *testing.T) {
 	if !errors.As(err, &submitErr) {
 		t.Fatalf("SubmitPullRequests error = %v, want *SubmitError", err)
 	}
-	if len(submitErr.Submitted) != 1 || submitErr.Submitted[0].Head != "yasyf/landed" || submitErr.Submitted[0].PRNumber != 42 {
-		t.Errorf("Submitted = %+v, want [yasyf/landed 42]", submitErr.Submitted)
+	if len(submitErr.Submitted) != 1 || submitErr.Submitted[0].Head != "alice/landed" || submitErr.Submitted[0].PRNumber != 42 {
+		t.Errorf("Submitted = %+v, want [alice/landed 42]", submitErr.Submitted)
 	}
-	if len(submitErr.Failed) != 1 || submitErr.Failed[0] != (BranchSubmitError{Head: "yasyf/refused", Message: "base branch not found"}) {
-		t.Errorf("Failed = %+v, want [{yasyf/refused base branch not found}]", submitErr.Failed)
+	if len(submitErr.Failed) != 1 || submitErr.Failed[0] != (BranchSubmitError{Head: "alice/refused", Message: "base branch not found"}) {
+		t.Errorf("Failed = %+v, want [{alice/refused base branch not found}]", submitErr.Failed)
 	}
-	if want := "gtapi: submit: 1 of 2 branches failed: yasyf/refused: base branch not found"; err.Error() != want {
+	if want := "gtapi: submit: 1 of 2 branches failed: alice/refused: base branch not found"; err.Error() != want {
 		t.Errorf("error = %q, want %q", err.Error(), want)
 	}
 }

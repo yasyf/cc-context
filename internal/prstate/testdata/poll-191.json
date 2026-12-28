@@ -28,10 +28,10 @@
     "title": "title of #190",
     "createdAt": "2026-09-29T20:00:00Z",
     "author": {
-     "login": "yasyf"
+     "login": "alice"
     },
     "baseRefName": "main",
-    "headRefName": "yasyf/gh-budget/next",
+    "headRefName": "alice/gh-budget/next",
     "headRefOid": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
     "mergeable": "MERGEABLE",
     "mergeStateStatus": "CLEAN",

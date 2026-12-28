@@ -287,8 +287,8 @@ func TestSearchToolSearchesAnHTTPSRepoInItsClone(t *testing.T) {
 	commitAll(t, remote)
 	declared, _ := writeTree(t, "declared.go", "package declared\n\nfunc Needle() {}\n")
 	data := t.TempDir()
-	const url = "https://git.test/yasyf/remote"
-	clone := filepath.Join(data, "clones", "git.test", "yasyf", "remote")
+	const url = "https://git.test/alice/remote"
+	clone := filepath.Join(data, "clones", "git.test", "alice", "remote")
 
 	ctx := render.WithEnv(workspace.WithRoot(t.Context(), declared),
 		fakeAstGrepOnPath(t, []string{"remote.go"}),
@@ -436,8 +436,8 @@ func TestSearchToolLiteralRelativeRepoSearchesUnderTheDeclaredRoot(t *testing.T)
 
 func TestDepsToolDeclaredRootRootsRelativePath(t *testing.T) {
 	t.Parallel()
-	declared, hit := writeTree(t, "a.go", "package a\n\nimport \"github.com/yasyf/declaredpkg\"\n\nvar _ = declaredpkg.X\n")
-	other, _ := writeTree(t, "a.go", "package a\n\nimport \"github.com/yasyf/otherpkg\"\n\nvar _ = otherpkg.X\n")
+	declared, hit := writeTree(t, "a.go", "package a\n\nimport \"github.com/alice/declaredpkg\"\n\nvar _ = declaredpkg.X\n")
+	other, _ := writeTree(t, "a.go", "package a\n\nimport \"github.com/alice/otherpkg\"\n\nvar _ = otherpkg.X\n")
 
 	cs := connectTestServer(workspace.WithRoot(t.Context(), declared), t)
 	out, isErr := callText(t, cs, "ccx_code_deps", map[string]any{"path": "a.go"})
@@ -454,7 +454,7 @@ func TestDepsToolDeclaredRootRootsRelativePath(t *testing.T) {
 
 func TestDepsToolReachesAFileOnlyTheDeclaredRootHas(t *testing.T) {
 	t.Parallel()
-	declared, hit := writeNested(t, "sub/a.go", "package a\n\nimport \"github.com/yasyf/declaredpkg\"\n\nvar _ = declaredpkg.X\n")
+	declared, hit := writeNested(t, "sub/a.go", "package a\n\nimport \"github.com/alice/declaredpkg\"\n\nvar _ = declaredpkg.X\n")
 
 	cs := connectTestServer(workspace.WithRoot(t.Context(), declared), t)
 	out, isErr := callText(t, cs, "ccx_code_deps", map[string]any{"path": "sub/a.go"})
@@ -467,7 +467,7 @@ func TestDepsToolReachesAFileOnlyTheDeclaredRootHas(t *testing.T) {
 }
 
 func TestDepsToolWithoutARootReadsCwd(t *testing.T) {
-	cwd, _ := writeTree(t, "a.go", "package a\n\nimport \"github.com/yasyf/cwdpkg\"\n\nvar _ = cwdpkg.X\n")
+	cwd, _ := writeTree(t, "a.go", "package a\n\nimport \"github.com/alice/cwdpkg\"\n\nvar _ = cwdpkg.X\n")
 	t.Chdir(cwd)
 
 	cs := connectTestServer(t.Context(), t)

@@ -156,7 +156,7 @@ func TestReadSharesOnePollAcrossStoresWithinTheMinimumInterval(t *testing.T) {
 
 func TestARecordPolledBeforeItsBranchChangedOwnerAnswersNoRead(t *testing.T) {
 	t.Parallel()
-	const branch = "yasyf/gh-budget/pr-190"
+	const branch = "alice/gh-budget/pr-190"
 	mixed := func(provider string) *gtapi.Client {
 		return gtapi.NewNativeWithToken("https://example.invalid", "stub").WithBranchProviders(map[string]string{branch: provider})
 	}
@@ -307,7 +307,7 @@ func TestReadWaitsOutTheMinimumIntervalForANewLane(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.now = c.now.Add(10 * time.Second)
-	if _, err := store.Read(testCtx(t), Want{Prefixes: []string{"yasyf/gh-budget/"}}); err != nil {
+	if _, err := store.Read(testCtx(t), Want{Prefixes: []string{"alice/gh-budget/"}}); err != nil {
 		t.Fatal(err)
 	}
 	if len(c.slept) != 1 || c.slept[0] != 20*time.Second || gh.requests() != 3 || gh.vars[2]["p0"] != float64(190) {
@@ -374,14 +374,14 @@ func TestReadersWaitingOutTheIntervalShareTheNextPoll(t *testing.T) {
 		_, err := first.Read(ctx, Want{PRs: []int{190}})
 		return err
 	}
-	st, err := second.Read(ctx, Want{Prefixes: []string{"yasyf/gh-budget/"}})
+	st, err := second.Read(ctx, Want{Prefixes: []string{"alice/gh-budget/"}})
 	if err != nil {
 		t.Fatalf("second read: %v", err)
 	}
-	if firstGH.requests() != 2 || secondGH.requests() != 0 || fmt.Sprint(st.Lanes["yasyf/gh-budget/"].PRs) != "[190]" {
+	if firstGH.requests() != 2 || secondGH.requests() != 0 || fmt.Sprint(st.Lanes["alice/gh-budget/"].PRs) != "[190]" {
 		t.Fatalf("requests = %d, %d; lanes = %v; want the sleeping reader's lease read by the other store's poll", firstGH.requests(), secondGH.requests(), st.Lanes)
 	}
-	if got := firstGH.vars[1]; got["l0"] != "yasyf/gh-budget/" || got["p0"] != float64(190) {
+	if got := firstGH.vars[1]; got["l0"] != "alice/gh-budget/" || got["p0"] != float64(190) {
 		t.Errorf("second poll vars = %v, want the lane's lease beside #190", got)
 	}
 }
@@ -407,7 +407,7 @@ func TestAReaderThatWaitedReturnsTheFailureOfThePollItWaitedFor(t *testing.T) {
 		}
 		return nil
 	}
-	_, err := second.Read(ctx, Want{Prefixes: []string{"yasyf/gh-budget/"}})
+	_, err := second.Read(ctx, Want{Prefixes: []string{"alice/gh-budget/"}})
 	if err == nil || !strings.Contains(err.Error(), "the poll at 2026-09-30T07:00:30Z failed") || !strings.Contains(err.Error(), "502") {
 		t.Errorf("read = %v, want the failure of the poll it waited for", err)
 	}
@@ -419,7 +419,7 @@ func TestAReaderThatWaitedReturnsTheFailureOfThePollItWaitedFor(t *testing.T) {
 func TestSecondaryLimitProbesEveryTwoMinutesAndResumesOnTheFirst200(t *testing.T) {
 	t.Parallel()
 	limited := reply{status: http.StatusForbidden, header: map[string]string{"Retry-After": "3600"}, body: `{"message":"You have exceeded a secondary rate limit."}`}
-	probed := reply{body: `{"data":{"viewer":{"login":"yasyf"},"rateLimit":{"remaining":4000,"resetAt":"2026-09-30T08:00:00Z"}}}`}
+	probed := reply{body: `{"data":{"viewer":{"login":"alice"},"rateLimit":{"remaining":4000,"resetAt":"2026-09-30T08:00:00Z"}}}`}
 	c := &clock{now: epoch}
 	store, gh := newStore(t, t.TempDir(), c, nil, limited, limited, probed, ok(t, "poll-190.json"))
 	gh.rest = restLimited(190)
@@ -574,20 +574,20 @@ func TestSettledPRsAreNotPolledAgain(t *testing.T) {
 func TestMissingPRIsDroppedFromTheBatchAndReported(t *testing.T) {
 	t.Parallel()
 	c := &clock{now: epoch}
-	notFound := reply{body: `{"data":null,"errors":[{"type":"NOT_FOUND","path":["repository","p1"],"message":"Could not resolve to a PullRequest with the number of 99999."}]}`}
+	notFound := reply{body: `{"data":null,"errors":[{"type":"NOT_FOUND","path":["repository","p1"],"message":"Could not resolve to a PullRequest with the number of 9999."}]}`}
 	store, gh := newStore(t, t.TempDir(), c, nil, notFound, ok(t, "poll-190.json"))
-	gh.rest = map[string]reply{"/repos/yasyf/cc-context/pulls/99999": {status: http.StatusNotFound, body: `{"message":"Not Found"}`}}
+	gh.rest = map[string]reply{"/repos/yasyf/cc-context/pulls/9999": {status: http.StatusNotFound, body: `{"message":"Not Found"}`}}
 
-	st, err := store.Read(testCtx(t), Want{PRs: []int{190, 99999}})
+	st, err := store.Read(testCtx(t), Want{PRs: []int{190, 9999}})
 	var missing *MissingError
-	if !errors.As(err, &missing) || fmt.Sprint(missing.PRs) != "[99999]" {
-		t.Fatalf("read = %v, want #99999 reported missing", err)
+	if !errors.As(err, &missing) || fmt.Sprint(missing.PRs) != "[9999]" {
+		t.Fatalf("read = %v, want #9999 reported missing", err)
 	}
-	if _, leased := st.Leases.PRs[99999]; leased || st.PRs[190].State != "OPEN" {
-		t.Errorf("state = %+v, want #99999's lease dropped and #190 polled", st)
+	if _, leased := st.Leases.PRs[9999]; leased || st.PRs[190].State != "OPEN" {
+		t.Errorf("state = %+v, want #9999's lease dropped and #190 polled", st)
 	}
 	if _, asked := gh.vars[1]["p1"]; asked {
-		t.Errorf("retry vars = %v, want #99999 left out", gh.vars[1])
+		t.Errorf("retry vars = %v, want #9999 left out", gh.vars[1])
 	}
 }
 
@@ -600,15 +600,15 @@ func TestAPRGraphQLCannotResolveIsReadOverRESTBeforeItIsDropped(t *testing.T) {
 	c := &clock{now: epoch}
 	notFound := reply{body: `{"data":null,"errors":[` +
 		`{"type":"NOT_FOUND","path":["repository","p0"],"message":"Could not resolve to a PullRequest with the number of 190."},` +
-		`{"type":"NOT_FOUND","path":["repository","p1"],"message":"Could not resolve to a PullRequest with the number of 99999."}]}`}
+		`{"type":"NOT_FOUND","path":["repository","p1"],"message":"Could not resolve to a PullRequest with the number of 9999."}]}`}
 	store, gh := newStore(t, t.TempDir(), c, nil, notFound, ok(t, "poll-190.json"))
 	gh.rest = rest190()
-	gh.rest["/repos/yasyf/cc-context/pulls/99999"] = reply{status: http.StatusNotFound, body: `{"message":"Not Found"}`}
+	gh.rest["/repos/yasyf/cc-context/pulls/9999"] = reply{status: http.StatusNotFound, body: `{"message":"Not Found"}`}
 
-	st, err := store.Read(testCtx(t), Want{PRs: []int{190, 99999}})
+	st, err := store.Read(testCtx(t), Want{PRs: []int{190, 9999}})
 	var missing *MissingError
-	if !errors.As(err, &missing) || fmt.Sprint(missing.PRs) != "[99999]" {
-		t.Fatalf("read = %v, want only #99999, which REST also has no record of, reported missing", err)
+	if !errors.As(err, &missing) || fmt.Sprint(missing.PRs) != "[9999]" {
+		t.Fatalf("read = %v, want only #9999, which REST also has no record of, reported missing", err)
 	}
 	if pr := st.PRs[190]; pr.Source != SourceAppRefused || pr.State != "OPEN" || pr.HeadRefOid != restHead {
 		t.Errorf("#190 = %+v, want the user's REST record of the open pull request GraphQL could not resolve", pr)
@@ -620,24 +620,24 @@ func TestLanePrefixReadsTheRecordsOfPRsItDiscovers(t *testing.T) {
 	c := &clock{now: epoch}
 	store, gh := newStore(t, t.TempDir(), c, nil, ok(t, "poll-lane.json"), ok(t, "poll-190.json"), ok(t, "poll-lane.json"))
 
-	st, err := store.Read(testCtx(t), Want{Prefixes: []string{"yasyf/gh-budget/"}})
+	st, err := store.Read(testCtx(t), Want{Prefixes: []string{"alice/gh-budget/"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := st.Lanes["yasyf/gh-budget/"].PRs; fmt.Sprint(got) != "[190]" {
+	if got := st.Lanes["alice/gh-budget/"].PRs; fmt.Sprint(got) != "[190]" {
 		t.Fatalf("lane = %v, want [190], the other branch's PR filtered out by prefix", got)
 	}
-	if gh.requests() != 2 || gh.vars[0]["l0"] != "yasyf/gh-budget/" || gh.vars[1]["p0"] != float64(190) {
+	if gh.requests() != 2 || gh.vars[0]["l0"] != "alice/gh-budget/" || gh.vars[1]["p0"] != float64(190) {
 		t.Fatalf("vars = %v, want the lane read, then its new PR's record in a follow-up", gh.vars)
 	}
 	if st.PRs[190].State != "OPEN" {
 		t.Errorf("#190 = %+v, want its record read in the same Read", st.PRs[190])
 	}
 	c.now = c.now.Add(MinInterval)
-	if _, err := store.Read(testCtx(t), Want{Prefixes: []string{"yasyf/gh-budget/"}}); err != nil {
+	if _, err := store.Read(testCtx(t), Want{Prefixes: []string{"alice/gh-budget/"}}); err != nil {
 		t.Fatal(err)
 	}
-	if gh.requests() != 3 || gh.vars[2]["l0"] != "yasyf/gh-budget/" || gh.vars[2]["p0"] != float64(190) {
+	if gh.requests() != 3 || gh.vars[2]["l0"] != "alice/gh-budget/" || gh.vars[2]["p0"] != float64(190) {
 		t.Errorf("next poll vars = %v, want the lane and its leased PR in one query", gh.vars[2])
 	}
 }
@@ -645,7 +645,7 @@ func TestLanePrefixReadsTheRecordsOfPRsItDiscovers(t *testing.T) {
 func TestAProbeThatFindsTheQuotaDrainedWaitsForItsReset(t *testing.T) {
 	t.Parallel()
 	limited := reply{status: http.StatusForbidden, header: map[string]string{"Retry-After": "60"}, body: `{"message":"secondary rate limit"}`}
-	drained := reply{body: `{"data":{"viewer":{"login":"yasyf"},"rateLimit":{"remaining":50,"resetAt":"2026-09-30T07:40:00Z"}}}`}
+	drained := reply{body: `{"data":{"viewer":{"login":"alice"},"rateLimit":{"remaining":50,"resetAt":"2026-09-30T07:40:00Z"}}}`}
 	c := &clock{now: epoch}
 	store, gh := newStore(t, t.TempDir(), c, nil, limited, drained)
 	gh.rest = restLimited(190)
@@ -695,8 +695,8 @@ const restHead = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
 func rest190() map[string]reply {
 	return map[string]reply{
 		"/repos/yasyf/cc-context/pulls/190": {body: `{"number":190,"state":"open","merged":false,"title":"title of #190","created_at":"2026-09-29T20:00:00Z",` +
-			`"draft":false,"changed_files":3,"mergeable":false,"mergeable_state":"dirty","merge_commit_sha":"d4d4","user":{"login":"yasyf"},` +
-			`"base":{"ref":"main"},"head":{"ref":"yasyf/gh-budget/pr-190","sha":"` + restHead + `"},"labels":[{"name":"merge"}]}`},
+			`"draft":false,"changed_files":3,"mergeable":false,"mergeable_state":"dirty","merge_commit_sha":"d4d4","user":{"login":"alice"},` +
+			`"base":{"ref":"main"},"head":{"ref":"alice/gh-budget/pr-190","sha":"` + restHead + `"},"labels":[{"name":"merge"}]}`},
 		"/repos/yasyf/cc-context/pulls/190/reviews": {body: `[{"state":"CHANGES_REQUESTED","user":{"login":"ann"}},{"state":"COMMENTED","user":{"login":"bob[bot]"}},` +
 			`{"state":"APPROVED","user":{"login":"bob[bot]"},"commit_id":"b2b2"},{"state":"APPROVED","user":{"login":"ann"},"commit_id":"` + restHead + `"},{"state":"APPROVED","user":{"login":"cat"}},{"state":"DISMISSED","user":{"login":"cat"}}]`},
 		"/repos/yasyf/cc-context/commits/" + restHead + "/check-runs": {body: `{"total_count":2,"check_runs":[{"name":"test","status":"completed","conclusion":"success"},` +
@@ -720,7 +720,7 @@ func TestAFailedPollReadsThroughRESTAndSpacesTheNextPoll(t *testing.T) {
 	}
 	pr := st.PRs[190]
 	if pr.Source != SourceREST || pr.State != "OPEN" || pr.HeadRefOid != restHead || pr.Mergeable != "CONFLICTING" || pr.MergeStateStatus != "DIRTY" ||
-		pr.MergeCommit != "" || pr.Author != "yasyf" || !pr.QueueLabelled() || !strings.HasPrefix(pr.Activity, ActivityHeading) {
+		pr.MergeCommit != "" || pr.Author != "alice" || !pr.QueueLabelled() || !strings.HasPrefix(pr.Activity, ActivityHeading) {
 		t.Errorf("#190 = %+v, want the REST record of the open pull request", pr)
 	}
 	if fmt.Sprint(pr.Reviews) != "[{ann APPROVED "+restHead+"} {bob APPROVED b2b2}]" {
@@ -818,7 +818,7 @@ func TestAQueueUnknownRecordAnswersNoReadOncePastThePollInterval(t *testing.T) {
 		t.Error("a queue-unknown record read stale inside the poll interval")
 	}
 	if st.fresh(want, epoch.Add(MinInterval)) {
-		t.Error("a queue-unknown record answered a five-minute read past the poll interval, the stale unknown #46614 and #46618 read as held")
+		t.Error("a queue-unknown record answered a five-minute read past the poll interval")
 	}
 	st.PRs[190] = PR{Number: 190, State: "OPEN", PolledAt: epoch}
 	if !st.fresh(want, epoch.Add(MinInterval)) {
@@ -829,14 +829,14 @@ func TestAQueueUnknownRecordAnswersNoReadOncePastThePollInterval(t *testing.T) {
 func TestALaneIsFreshOnlyWithEveryMemberRead(t *testing.T) {
 	t.Parallel()
 	st := State{
-		Lanes: map[string]Lane{"yasyf/gh-budget/": {PRs: []int{190}, PolledAt: epoch}},
+		Lanes: map[string]Lane{"alice/gh-budget/": {PRs: []int{190}, PolledAt: epoch}},
 		PRs:   map[int]PR{},
 	}
-	if st.fresh(Want{Prefixes: []string{"yasyf/gh-budget/"}}, epoch) {
+	if st.fresh(Want{Prefixes: []string{"alice/gh-budget/"}}, epoch) {
 		t.Error("a lane whose member was never read reads fresh")
 	}
 	st.PRs[190] = PR{Number: 190, State: "OPEN", PolledAt: epoch}
-	if !st.fresh(Want{Prefixes: []string{"yasyf/gh-budget/"}}, epoch.Add(time.Second)) {
+	if !st.fresh(Want{Prefixes: []string{"alice/gh-budget/"}}, epoch.Add(time.Second)) {
 		t.Error("a lane with every member just read reads stale")
 	}
 }
@@ -846,7 +846,7 @@ func TestAnotherReadersPollReadsWhatALaneAskedForSinceTheLastPollDiscovers(t *te
 	dir := t.TempDir()
 	c := &clock{now: epoch}
 	laneReader, laneGH := newStore(t, dir, c, nil, ok(t, "poll-lane.json"), ok(t, "poll-190.json"))
-	lane := Want{Prefixes: []string{"yasyf/gh-budget/"}}
+	lane := Want{Prefixes: []string{"alice/gh-budget/"}}
 	if _, err := laneReader.Read(testCtx(t), lane); err != nil {
 		t.Fatal(err)
 	}

@@ -6,9 +6,9 @@ import (
 	"testing"
 )
 
-// TestShipAmendOfAQueuedBranchRefusesInsteadOfClaimingItPublished is
-// breakglass-land's #26045: ship --amend of a queued branch kept it at its
-// published head to spare the queue, then reported "published" that old head.
+// TestShipAmendOfAQueuedBranchRefusesInsteadOfClaimingItPublished covers
+// ship --amend of a queued branch keeping it at its published head to spare
+// the queue, then reporting "published" that old head.
 func TestShipAmendOfAQueuedBranchRefusesInsteadOfClaimingItPublished(t *testing.T) {
 	f := stackRebaseRepo(t, "feature")
 	api := stubGTAPI(t)

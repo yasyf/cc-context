@@ -1779,9 +1779,9 @@ func TestStackRebaseRetargetsAPullRequestOffItsRecordedParent(t *testing.T) {
 	}
 }
 
-// TestStackRebaseLeavesAChildOnTrunkWhenTrunkHoldsItsParent is #31981: its
-// parent replayed onto a trunk already holding its change, so the submit left
-// the parent out and based the child on trunk, and the verdict then moved the
+// TestStackRebaseLeavesAChildOnTrunkWhenTrunkHoldsItsParent covers a parent
+// replaying onto a trunk already holding its change, so the submit leaves the
+// parent out and bases the child on trunk, without the verdict moving the
 // child's pull request back onto the parent with a REST base edit.
 func TestStackRebaseLeavesAChildOnTrunkWhenTrunkHoldsItsParent(t *testing.T) {
 	t.Parallel()
@@ -1834,10 +1834,10 @@ func TestStackRebaseNamesTheRetargetGitHubRefused(t *testing.T) {
 	}
 }
 
-// TestStackRebaseMovesAPullRequestTheSubmitLeftParked is #32726 in
-// Forge-AI/monorepo: the submit gave feature its parent, yet its pull request
-// still sat on Graphite's graphite-base branch afterwards and the run reported
-// success; a second identical submit moved it.
+// TestStackRebaseMovesAPullRequestTheSubmitLeftParked covers a submit that
+// gave feature its parent, yet its pull request still sat on Graphite's
+// graphite-base branch afterwards while the run reported success; a second
+// identical submit moved it.
 func TestStackRebaseMovesAPullRequestTheSubmitLeftParked(t *testing.T) {
 	t.Parallel()
 	f := stackRebaseRepo(t, "base", "feature")
@@ -2718,7 +2718,7 @@ func TestStackContinueStopsAReparentedSubStackAtItsTipAfterAReplan(t *testing.T)
 func TestStackContinueRefusesAPullRequestClosedMidRun(t *testing.T) {
 	t.Parallel()
 	f := shipGTRepo(t, vcstest.GTStack("base"))
-	stubOpenPRs(t, f, map[string]*stackPR{"feature": {Number: 26108, Title: "feature", State: "OPEN"}}, "base")
+	stubOpenPRs(t, f, map[string]*stackPR{"feature": {Number: 608, Title: "feature", State: "OPEN"}}, "base")
 	stackConflicting(t, f)
 	mustRun(t, f.Env(), f.Dir, "git", "push", "-q", "origin", "base", "feature")
 	remote := gitAt(t, f.Env(), f.RemoteDir, "rev-parse", "refs/heads/feature")
@@ -2727,13 +2727,13 @@ func TestStackContinueRefusesAPullRequestClosedMidRun(t *testing.T) {
 		t.Fatal("stack rebase succeeded, want the conflict to stop")
 	}
 	ws := stackWorkspaceOf(t, err)
-	stubOpenPRs(t, f, map[string]*stackPR{"feature": {Number: 26108, Title: "feature", State: "CLOSED"}}, "base")
+	stubOpenPRs(t, f, map[string]*stackPR{"feature": {Number: 608, Title: "feature", State: "CLOSED"}}, "base")
 	writeShipFile(t, ws, "c.txt", "resolved\n")
 	mustRun(t, f.Env(), ws, "git", "add", "c.txt")
 	shipResetLog(t, f)
 
 	_, _, err = runStackCmdIn(t, f, ws, "continue")
-	if err == nil || !strings.Contains(err.Error(), "feature's pull request #26108 closed without landing while the run was stopped") {
+	if err == nil || !strings.Contains(err.Error(), "feature's pull request #608 closed without landing while the run was stopped") {
 		t.Fatalf("continue = %v, want the closed pull request refused", err)
 	}
 	if got := gitAt(t, f.Env(), f.RemoteDir, "rev-parse", "refs/heads/feature"); got != remote {
@@ -3679,7 +3679,7 @@ func TestStackVerdictRereadsAPullRequestGitHubStillShowsAtTheOldHead(t *testing.
 	var out bytes.Buffer
 	cmd.SetOut(&out)
 
-	if _, err := stackVerdict(ctx, cmd, lane{repo: &vcs.Repo{NameWithOwner: "Forge-AI/monorepo"}}, run, []string{"feature"}, []string{"feature"}); err != nil {
+	if _, err := stackVerdict(ctx, cmd, lane{repo: &vcs.Repo{NameWithOwner: "acme/app"}}, run, []string{"feature"}, []string{"feature"}); err != nil {
 		t.Fatal(err)
 	}
 	if reads != 2 {
@@ -3690,13 +3690,13 @@ func TestStackVerdictRereadsAPullRequestGitHubStillShowsAtTheOldHead(t *testing.
 	}
 }
 
-// TestStackVerdictNamesTheBotThatOverwroteThePush is #31266: graphite-app
-// force-pushed its restack over the head the run had just pushed, which is no
+// TestStackVerdictNamesTheBotThatOverwroteThePush covers graphite-app
+// force-pushing its restack over the head the run had just pushed, which is no
 // stale read to wait out.
 func TestStackVerdictNamesTheBotThatOverwroteThePush(t *testing.T) {
 	run := &stackRebaseRun{Trunk: "main", Branches: []stackRebaseBranch{{Name: "feature", Parent: "main", NewHead: "bbbbbbbbbbbbbbbb"}}}
 	var reads int
-	ctx := withStackPRs(stackVerdictEvents(t, "aaaaaaaaaaaaaaaa yasyf\nbbbbbbbbbbbbbbbb yasyf\naaaaaaaaaaaaaaaa graphite-app[bot]\n"), func(context.Context, render.Dir, string, []string) (map[string]*stackPR, error) {
+	ctx := withStackPRs(stackVerdictEvents(t, "aaaaaaaaaaaaaaaa alice\nbbbbbbbbbbbbbbbb alice\naaaaaaaaaaaaaaaa graphite-app[bot]\n"), func(context.Context, render.Dir, string, []string) (map[string]*stackPR, error) {
 		reads++
 		return map[string]*stackPR{"feature": {Number: 7, State: "OPEN", Head: "aaaaaaaaaaaaaaaa", Base: "main", Mergeable: "MERGEABLE"}}, nil
 	})
@@ -3704,7 +3704,7 @@ func TestStackVerdictNamesTheBotThatOverwroteThePush(t *testing.T) {
 	var out bytes.Buffer
 	cmd.SetOut(&out)
 
-	if _, err := stackVerdict(ctx, cmd, lane{repo: &vcs.Repo{NameWithOwner: "Forge-AI/monorepo"}}, run, []string{"feature"}, []string{"feature"}); err != nil {
+	if _, err := stackVerdict(ctx, cmd, lane{repo: &vcs.Repo{NameWithOwner: "acme/app"}}, run, []string{"feature"}, []string{"feature"}); err != nil {
 		t.Fatal(err)
 	}
 	if reads != 1 {
@@ -3736,7 +3736,7 @@ func TestStackRebaseCarriesABranchGraphiteParkedOnItsBase(t *testing.T) {
 				}
 			}
 			stackAdvanceTrunk(t, f, "upstream.txt", "upstream\n")
-			stubOpenPRs(t, f, map[string]*stackPR{"feature": {Number: 27090, Title: "feature", State: "OPEN", Base: "graphite-base/27090"}}, "base")
+			stubOpenPRs(t, f, map[string]*stackPR{"feature": {Number: 790, Title: "feature", State: "OPEN", Base: "graphite-base/790"}}, "base")
 			mustRun(t, f.Env(), f.Dir, "git", "switch", "-q", "base")
 
 			out, errOut, err := runStackCmd(t, f, "rebase", "--no-push")
@@ -3746,8 +3746,8 @@ func TestStackRebaseCarriesABranchGraphiteParkedOnItsBase(t *testing.T) {
 			if carried := stackOnto(t, f, "base", "feature") && stackOnto(t, f, "origin/main", "feature"); carried != tt.carried {
 				t.Errorf("feature carried onto the restacked base = %t, want %t:\n%s%s", carried, tt.carried, out, errOut)
 			}
-			if !tt.carried && (!strings.Contains(errOut, "left feature alone") || strings.Contains(errOut, "--parent graphite-base/27090")) {
-				t.Errorf("stderr = %q, want feature named as left alone, never re-parented onto graphite-base/27090", errOut)
+			if !tt.carried && (!strings.Contains(errOut, "left feature alone") || strings.Contains(errOut, "--parent graphite-base/790")) {
+				t.Errorf("stderr = %q, want feature named as left alone, never re-parented onto graphite-base/790", errOut)
 			}
 		})
 	}

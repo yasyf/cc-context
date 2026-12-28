@@ -1253,9 +1253,9 @@ func stackBesideBase(t *testing.T, f *vcstest.Fixture, name string, own bool) {
 	}
 }
 
-// TestStackSubmitLeavesAStrayBranchAlone is #25109: a branch gt parents on this
+// TestStackSubmitLeavesAStrayBranchAlone covers a branch gt parents on this
 // stack whose pull request targets trunk and whose history carries none of its
-// parent's work belongs to another lane, and a submit run from the stack below
+// parent's work belonging to another lane: a submit run from the stack below
 // it must neither replay it onto that parent nor push it.
 func TestStackSubmitLeavesAStrayBranchAlone(t *testing.T) {
 	for _, tt := range []struct {
@@ -1533,18 +1533,18 @@ func TestStackNewTakesASlashedBranchName(t *testing.T) {
 	f := shipGTRepo(t)
 	shipGTStack(t, f, "base")
 
-	out, _, err := runStackCmd(t, f, "new", "--full-history", "yasyf/feature")
+	out, _, err := runStackCmd(t, f, "new", "--full-history", "alice/feature")
 	if err != nil {
 		t.Fatalf("stack new: %v", err)
 	}
 	path := out[strings.LastIndex(out, shipSep)+len(shipSep):]
-	if base := filepath.Base(path); base != "yasyf-feature" {
-		t.Errorf("minted %q, want a pool entry named yasyf-feature", path)
+	if base := filepath.Base(path); base != "alice-feature" {
+		t.Errorf("minted %q, want a pool entry named alice-feature", path)
 	}
-	if there := gitAt(t, f.Env(), path, "branch", "--show-current"); there != "yasyf/feature" {
-		t.Errorf("the new working copy is on %q, want yasyf/feature", there)
+	if there := gitAt(t, f.Env(), path, "branch", "--show-current"); there != "alice/feature" {
+		t.Errorf("the new working copy is on %q, want alice/feature", there)
 	}
-	if parent := dropGTParent(t, f, "yasyf/feature"); parent != "base" {
+	if parent := dropGTParent(t, f, "alice/feature"); parent != "base" {
 		t.Errorf("gt parent = %s, want base", parent)
 	}
 }
@@ -2053,11 +2053,10 @@ func TestStackSubmitRefusesToStackOnAnUnpublishedBranchAnotherLaneHolds(t *testi
 	}
 }
 
-// TestStackSubmitDropsAnotherLanesUnpushedParentItsChildsPullRequestLeft is
-// stack-prep-4's #207534: ssql-signal-3 landed long ago and its branch left
-// origin, gt still recorded the next branch on it, and submit refused it as
-// another lane's unpushed branch although the child's pull request bases on
-// trunk.
+// TestStackSubmitDropsAnotherLanesUnpushedParentItsChildsPullRequestLeft covers
+// a parent that landed long ago and left origin while gt still recorded the
+// next branch on it, so submit previously refused it as another lane's unpushed
+// branch although the child's pull request bases on trunk.
 func TestStackSubmitDropsAnotherLanesUnpushedParentItsChildsPullRequestLeft(t *testing.T) {
 	f := shipGTRepo(t)
 	api := stubGTAPI(t)

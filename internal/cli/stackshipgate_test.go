@@ -9,9 +9,9 @@ import (
 	"github.com/yasyf/cc-context/internal/vcstest"
 )
 
-// shipGTLandedBottom is join-scope's #27533 and the landed-parent tip ship: a, b, c
-// published, a landed on trunk, and a ship from c that would replay b and c
-// onto trunk for no change of their own.
+// shipGTLandedBottom sets up the landed-parent tip ship: a, b, c published, a
+// landed on trunk, and a ship from c that would replay b and c onto trunk for
+// no change of their own.
 func shipGTLandedBottom(t *testing.T) (*vcstest.Fixture, string) {
 	t.Helper()
 	f := shipGTRepo(t)

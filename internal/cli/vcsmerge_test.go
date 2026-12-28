@@ -440,7 +440,7 @@ func TestVcsMergeAdminPassesTheQueueOfARepositoryTheViewerOwns(t *testing.T) {
 	for _, tc := range []struct{ name, queue, repo string }{
 		{"trunk", "trunk", "yasyf/cc-context"},
 		{"mixed", "mixed", "yasyf/cc-context"},
-		{"not this checkout", "trunk", "yasyf/elsewhere"},
+		{"not this checkout", "trunk", "yasyf/cc-notes"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := vcsMergeQueueRepo(t, tc.queue)

@@ -11,11 +11,11 @@ func TestStackRebaseParentLeavesTheNamedParentsLaneWhereItIs(t *testing.T) {
 			t.Parallel()
 			f := shipGTRepo(t)
 			stubStackPRs(t, f, nil)
-			shipGTStack(t, f, "yasyf/m-01", "yasyf/m-02")
+			shipGTStack(t, f, "alice/m-01", "alice/m-02")
 			mustRun(t, f.Env(), f.Dir, "git", "switch", "-q", "main")
-			shipGTStack(t, f, "yasyf/m-03")
-			mustRun(t, f.Env(), f.Dir, "git", "push", "-q", "origin", "yasyf/m-01", "yasyf/m-02", "yasyf/m-03")
-			held := map[string]string{"yasyf/m-01": restackSiblingPath(t, "one"), "yasyf/m-02": restackSiblingPath(t, "two")}
+			shipGTStack(t, f, "alice/m-03")
+			mustRun(t, f.Env(), f.Dir, "git", "push", "-q", "origin", "alice/m-01", "alice/m-02", "alice/m-03")
+			held := map[string]string{"alice/m-01": restackSiblingPath(t, "one"), "alice/m-02": restackSiblingPath(t, "two")}
 			before := map[string]string{}
 			for name, ws := range held {
 				mustRun(t, f.Env(), f.Dir, "git", "worktree", "add", "-q", ws, name)
@@ -23,7 +23,7 @@ func TestStackRebaseParentLeavesTheNamedParentsLaneWhereItIs(t *testing.T) {
 			}
 			stackAdvanceTrunk(t, f, "upstream.txt", "upstream\n")
 
-			out, errOut, err := runStackCmd(t, f, append([]string{"rebase", "--parent", "yasyf/m-03=yasyf/m-02"}, args...)...)
+			out, errOut, err := runStackCmd(t, f, append([]string{"rebase", "--parent", "alice/m-03=alice/m-02"}, args...)...)
 			if err != nil {
 				t.Fatalf("stack rebase: %v\n%s%s", err, out, errOut)
 			}
@@ -38,11 +38,11 @@ func TestStackRebaseParentLeavesTheNamedParentsLaneWhereItIs(t *testing.T) {
 					t.Errorf("plan = %q, want %s kept at its local head", out, name)
 				}
 			}
-			if !stackOnto(t, f, "yasyf/m-02", "yasyf/m-03") {
-				t.Errorf("yasyf/m-03 is not on yasyf/m-02:\n%s", out)
+			if !stackOnto(t, f, "alice/m-02", "alice/m-03") {
+				t.Errorf("alice/m-03 is not on alice/m-02:\n%s", out)
 			}
-			if got := stackParent(t, f, "yasyf/m-03"); got != "yasyf/m-02" {
-				t.Errorf("gt parent of yasyf/m-03 = %s, want yasyf/m-02", got)
+			if got := stackParent(t, f, "alice/m-03"); got != "alice/m-02" {
+				t.Errorf("gt parent of alice/m-03 = %s, want alice/m-02", got)
 			}
 		})
 	}

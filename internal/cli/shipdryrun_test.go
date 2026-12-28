@@ -283,9 +283,9 @@ func TestShipDryRunNamesTheMovingPRHeads(t *testing.T) {
 	f := dryRunFixture(t)
 	stub := stubGTAPI(t)
 	f.Decorate(stub.ctx)
-	stub.prs["a"] = 20001
-	stub.prs["b"] = 22285
-	stub.prs["c"] = 23277
+	stub.prs["a"] = 201
+	stub.prs["b"] = 277
+	stub.prs["c"] = 285
 
 	report := dryRunReport(t, f, "-m", "fix: frobnicate")
 
@@ -294,9 +294,9 @@ func TestShipDryRunNamesTheMovingPRHeads(t *testing.T) {
 		t.Fatalf("pr head lines = %v, want one per open pull request the submit pushes", heads)
 	}
 	for i, want := range []string{
-		"#20001" + shipSep + "a" + shipSep,
-		"#22285" + shipSep + "b" + shipSep,
-		"#23277" + shipSep + "c" + shipSep,
+		"#201" + shipSep + "a" + shipSep,
+		"#277" + shipSep + "b" + shipSep,
+		"#285" + shipSep + "c" + shipSep,
 	} {
 		if !strings.HasPrefix(heads[i], want) {
 			t.Errorf("pr head %d = %q, want it to lead with %q", i, heads[i], want)
@@ -317,7 +317,7 @@ func TestShipDryRunNamesTheDerivedTitles(t *testing.T) {
 	f := dryRunFixture(t)
 	stub := stubGTAPI(t)
 	f.Decorate(stub.ctx)
-	stub.prs["b"] = 22285
+	stub.prs["b"] = 285
 	writeShipFile(t, f.Dir, "c.txt", "moved on\n")
 	mustRun(t, f.Env(), f.Dir, "git", "commit", "-qm", "c moves on", "c.txt")
 
@@ -342,7 +342,7 @@ func TestShipDryRunRefusesANewPullRequestWithNoBody(t *testing.T) {
 	f := dryRunFixture(t)
 	stub := stubGTAPI(t)
 	f.Decorate(stub.ctx)
-	stub.prs["b"] = 22285
+	stub.prs["b"] = 285
 	mustRun(t, f.Env(), f.Dir, "git", "commit", "-q", "--amend", "-m", "c")
 
 	report := dryRunReport(t, f, "-m", "fix: frobnicate")
@@ -360,7 +360,7 @@ func TestShipDryRunDropsALandedBranch(t *testing.T) {
 	f := dryRunFixture(t)
 	stub := stubGTAPI(t)
 	f.Decorate(stub.ctx)
-	stub.prs["b"] = 22285
+	stub.prs["b"] = 285
 
 	report := dryRunReport(t, f, "-m", "fix: frobnicate", "--landed", "a")
 

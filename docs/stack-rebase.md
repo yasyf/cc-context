@@ -96,9 +96,9 @@ the saved run without redoing a resolution.
 
 The refusal holds only while Graphite's `mergeability-status` reads the parked
 pull request as `REBASING` or queued. The queue does not always restack a
-parked child: #33251 sat on `graphite-base/33251` for an hour after its parent
-landed, and Graphite read it as needing a restack. A parked pull request
-Graphite reads any other way has no restack coming, so the submit moves
+parked child: a pull request can sit on `graphite-base/<n>` for an hour after
+its parent landed while Graphite reads it as needing a restack. A parked pull
+request Graphite reads any other way has no restack coming, so the submit moves
 `graphite-base/<n>` and the pull request onto their new base itself.
 
 `ccx vcs stack restack` selects the repository's backend: stack replay for
@@ -232,8 +232,8 @@ date, restacks the branches above it, and checks Graphite again:
 
 ```text
 repairing · Graphite holds no mergeability record for:
-#29427 feature/api · parent dev · Graphite tracks no stack for it · its server-side parent is still feature/pools
-repaired · #29427 republished with a fresh head and tracked by Graphite
+#427 feature/api · parent dev · Graphite tracks no stack for it · its server-side parent is still feature/pools
+repaired · #427 republished with a fresh head and tracked by Graphite
 ```
 
 When Graphite still holds no row, the command exits non-zero naming each pull
@@ -245,20 +245,17 @@ parent merged through the queue. Graphite's `pull-request-info` lists them
 beside the pull request even after its newest version records the right base.
 
 Graphite drops them from the record by itself once it finishes processing the
-landing, with every approval intact. On monorepo #33116 the record held
-#33109 and #33110 from their 17:40Z landing until some time before 20:46Z. On
-#33129 it held #33122 from its 21:00Z landing until about 22:33Z. No client
-write preceded either clear. `stack submit` republishes nothing for such a pull
+landing, with every approval intact; that clear can take an hour or more with
+no client write needed. `stack submit` republishes nothing for such a pull
 request and exits 0 with a `waiting on Graphite` line naming the landed pull
 requests:
 
 ```text
-#33129 yasyf/ssql-hack-bench-infra-workload-ids-1 · parent dev · Graphite tracks no stack for it · its server-side stack still holds #33122, which already landed
+#429 feature/workload-ids · parent dev · Graphite tracks no stack for it · its server-side stack still holds #422, which already landed
 ```
 
 A fresh head, a close and reopen on GitHub, and a republish with the right
-parent each leave the record in place. On #32336, #32363, and #32334 the rows
-were still missing 17 minutes after a close and reopen. `stack rebase` and
+parent each leave the record in place for tens of minutes. `stack rebase` and
 `stack continue` exit non-zero for an untracked pull request that a fresh head
 can repair; run `ccx vcs stack submit` to repair it.
 

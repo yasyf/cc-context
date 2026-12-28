@@ -176,13 +176,13 @@ func TestPollDecodesARecordedGitHubResponse(t *testing.T) {
 	c := &clock{now: epoch}
 	store, gh := newStore(t, t.TempDir(), c, nil, ok(t, "recorded-cc-context-189-190.json"))
 
-	st, err := store.Read(testCtx(t), Want{PRs: []int{189, 190}, Prefixes: []string{"yasyf/gh-budget/"}})
+	st, err := store.Read(testCtx(t), Want{PRs: []int{189, 190}, Prefixes: []string{"alice/gh-budget/"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	pr := st.PRs[190]
-	if pr.State != "MERGED" || pr.HeadRefName != "yasyf/v3-pr-subscribe/pr-watch" || pr.MergeCommit != "6120690334dc2ddbb7f9c6e08a668ee300384bb4" ||
-		pr.Author != "yasyf" || pr.ChangedFiles != 5 || pr.CreatedAt.IsZero() {
+	if pr.State != "MERGED" || pr.HeadRefName != "alice/pr-subscribe/pr-watch" || pr.MergeCommit != "6120690334dc2ddbb7f9c6e08a668ee300384bb4" ||
+		pr.Author != "alice" || pr.ChangedFiles != 5 || pr.CreatedAt.IsZero() {
 		t.Errorf("#190 = %+v", pr)
 	}
 	if fmt.Sprint(pr.SquashOn) != "[main]" || pr.settled() {
@@ -194,7 +194,7 @@ func TestPollDecodesARecordedGitHubResponse(t *testing.T) {
 	if st.Trunk.Name != "main" || len(st.Trunk.History) != 100 || st.Rate.Remaining == 0 {
 		t.Errorf("trunk %q with %d commits, rate %+v", st.Trunk.Name, len(st.Trunk.History), st.Rate)
 	}
-	if lane, ok := st.Lanes["yasyf/gh-budget/"]; !ok || len(lane.PRs) != 0 {
+	if lane, ok := st.Lanes["alice/gh-budget/"]; !ok || len(lane.PRs) != 0 {
 		t.Errorf("lane = %+v, want an empty lane recorded", lane)
 	}
 	if gh.requests() != 1 {
@@ -348,18 +348,18 @@ func TestQueueReadRetriesAStackReadThatOutlivesItsDeadline(t *testing.T) {
 }
 
 func TestAPRTrunkStillHasNoRecordOfAfterARereadIsNotQueuedAndOnlyThere(t *testing.T) {
-	reread := map[int]string{45492: "notQueued", 45493: "queued:testing"}
+	reread := map[int]string{492: "notQueued", 493: "queued:testing"}
 	for _, tt := range []struct {
 		provider string
 		number   int
 		state    string
 		known    bool
 	}{
-		{"trunk", 45464, "notQueued", true},
-		{"trunk", 45493, "queued:testing", true},
-		{"github", 45464, "", false},
-		{"graphite", 45464, "", false},
-		{"github", 45492, "notQueued", true},
+		{"trunk", 464, "notQueued", true},
+		{"trunk", 493, "queued:testing", true},
+		{"github", 464, "", false},
+		{"graphite", 464, "", false},
+		{"github", 492, "notQueued", true},
 	} {
 		if state, known := settledQueue(tt.provider, reread, tt.number); state != tt.state || known != tt.known {
 			t.Errorf("settledQueue(%s, #%d) = %q, %t; want %q, %t", tt.provider, tt.number, state, known, tt.state, tt.known)
@@ -370,7 +370,7 @@ func TestAPRTrunkStillHasNoRecordOfAfterARereadIsNotQueuedAndOnlyThere(t *testin
 func TestAFailedPageCostsRESTReadsForItsOwnPullRequestsAlone(t *testing.T) {
 	t.Parallel()
 	node := func(n int) string {
-		return fmt.Sprintf(`"p%d":{"number":%d,"state":"OPEN","title":"t","createdAt":"2026-09-28T15:00:00Z","author":{"login":"yasyf"},`+
+		return fmt.Sprintf(`"p%d":{"number":%d,"state":"OPEN","title":"t","createdAt":"2026-09-28T15:00:00Z","author":{"login":"alice"},`+
 			`"baseRefName":"main","headRefName":"pr-%d","headRefOid":"abc","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","reviewDecision":"APPROVED",`+
 			`"changedFiles":1,"mergeCommit":null,"labels":{"nodes":[]},"checks":{"nodes":[]}}`, n-1, n, n)
 	}

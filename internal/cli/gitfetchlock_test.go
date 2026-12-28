@@ -34,8 +34,8 @@ func TestTrunkFetchWaitsOutAnotherWorktreesRefLock(t *testing.T) {
 }
 
 // holdCommitGraphLock is another worktree's fetch of a shared clone, mid-write
-// of the commit-graph under fetch.writeCommitGraph, which the monorepo's clone
-// sets: concurrent stack submits refused "Unable to create
+// of the commit-graph under fetch.writeCommitGraph, which a large repository's
+// clone sets: concurrent stack submits refused "Unable to create
 // '.git/objects/info/commit-graphs/commit-graph-chain.lock': File exists".
 func holdCommitGraphLock(t *testing.T, f *vcstest.Fixture, dir string) {
 	t.Helper()
@@ -113,8 +113,8 @@ func TestAlignInAPromisorCloneSkipsAnotherWorktreesCommitGraphLock(t *testing.T)
 	}
 }
 
-// TestRemoteHeadsFetchIntoAPromisorCloneSkipsTheSubmoduleWalk is fix-release-noop:
-// a fetch into the monorepo's partial clone, which carries a submodule, walked
+// TestRemoteHeadsFetchIntoAPromisorCloneSkipsTheSubmoduleWalk covers a fetch
+// into a large repository's partial clone carrying a submodule, which walked
 // every ref tip for submodule commits, met a ref another worktree was deleting,
 // and died "fatal: bad object 0000000000000000000000000000000000000000".
 func TestRemoteHeadsFetchIntoAPromisorCloneSkipsTheSubmoduleWalk(t *testing.T) {

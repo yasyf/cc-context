@@ -40,9 +40,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   under 55 minutes left. When `CCX_GITHUB_APP_TOKEN_FILE` names a file holding
   that line, ccx reads every repository of that account through its token and
   mints none, and `GH_TOKEN` or `GITHUB_TOKEN` no longer pins reads to the
-  user's token, since a launcher that sets both, such as cc-remote's worker
+  user's token, since a launcher that sets both, such as a remote worker
   terminal, sets `GH_TOKEN` for writes. A missing file, another account, or a
-  token near expiry keeps the read on the user's token. Before, a cc-remote
+  token near expiry keeps the read on the user's token. Before, a remote
   worker read everything on the user's token, uncached and unfloored, since
   its `GH_TOKEN` pinned it and no app key was there to mint with.
 - `ccx vcs worktree add <name> --at <commit>` cuts `<name>` at that commit of
@@ -217,8 +217,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   when it fails on a transient network error, and a TLS handshake timeout now
   counts as one. Before, only a cached read or a `gh api graphql` query was
   retried, so a `gh pr view`, `gh pr checks`, or `gh api` REST read run with
-  `--max-age 0s`, as the long-running drive's lander and the monorepo's
-  `stack-enqueue` run them, failed on the first
+  `--max-age 0s`, as a landing runner's `stack-enqueue` runs them, failed on the first
   `net/http: TLS handshake timeout` and ended the landing that made it.
 
 - `ccx vcs ship --dry-run` on a shallow clone previews a stack whose bases this
@@ -227,7 +226,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   does, and plans from those refs without cutting a local branch. Before, it
   fetched nothing, so it refused every base it found no local branch for and
   failed `found no common commit in this shallow clone` on a depth-1 clone,
-  such as a cc-remote Sprite's, which the run itself ships from.
+  such as a remote worker's, which the run itself ships from.
 - `ccx vcs ship` on a depth-1 branch deepens the clone to the merge base of the
   branch and the head it moves onto before it reads the branch's own commits.
   Before, `git replay` was handed the parent of the shallow boundary, which the
@@ -439,8 +438,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`ccx vcs ship --dry-run` on a mid-stack branch plans the restack the ship
   makes.** The report read each branch's base from this checkout's stack record,
   which a restack run in another checkout leaves naming a base the branch no
-  longer holds. From #41015, mid-stack in native stack #53276 of
-  Forge-AI/monorepo, `--tip-only` planned a restack of that one branch that
+  longer holds. From a mid-stack branch in a native stack, `--tip-only`
+  planned a restack of that one branch that
   rewrote 17,779 paths, and a plain ship planned to move the green, approved pull
   requests below it onto trunk. The ship itself reads the furthest of the
   parent's head and the recorded base that the branch still holds, and keeps an
@@ -462,7 +461,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`ccx vcs ship` and the stack verbs no longer give a branch the pull request
   of an earlier branch with the same name.** They find a branch's pull request
   by its head branch name and, with no open one, took the newest closed or
-  merged one. In Forge-AI/monorepo, `release-simplify-2` picked up #30312,
+  merged one. A reused branch name picked up a pull request
   merged months earlier from a branch of that name, and `ccx vcs ship` failed
   in its stack rebase on that pull request's head, which the checkout did not
   hold. A closed or merged pull request now belongs to the branch only when the
@@ -474,20 +473,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stack into the run. It stays at its published head, the branch is rebased onto
   it, and gt records the new parent when the run finishes; `--dry-run` prints the
   move as `onto <parent> (was <old parent>)`. A lane moving a branch published
-  onto trunk with `ccx vcs stack move --onto yasyf/upload-cleanup-class` got "was
+  onto trunk with `ccx vcs stack move --onto feat/upload-cleanup` got "was
   published onto dev and gt records it on dev, and neither is in this run" and
   was told to run `gt track` by hand. Without a named parent, that refusal is
   unchanged.
 - **`ccx vcs pr status` stops counting a failed Buildkite build behind another
-  status as a running check.** Forge-AI/monorepo#51823 read `ci pending: 1
-  running` for two hours at head 1a74d25 with every check finished. Its
-  `emergency-head` status passed while linking build 117631, which failed, and
+  status as a running check.** A pull request read `ci pending: 1
+  running` for two hours with every check finished because another passing
+  status linked a failed Buildkite build, and
   the redundant-skip proof read every passing status with a Buildkite link as
   that build's own verdict, so a build that never passed counted as one still
   running. The proof now reads only the status a build reports for its own
   pipeline, `buildkite/<pipeline>`. `ccx vcs ship` uses the same proof.
 - **`ccx vcs ship` reads its CI verdict off the pull request's checks, Buildkite
-  included.** Ship printed `CI success` for Forge-AI/monorepo#52013 once its one
+  included.** Ship printed `CI success` for a pull request once its one
   GitHub Actions workflow passed, while `buildkite/test` on the same head was
   red, because the verdict counted only Actions runs. Ship waits for the verdict
   `ccx vcs pr watch --until ci` gives the head. A pending Buildkite status keeps
@@ -497,7 +496,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `CI error`, not a verdict from the Actions runs alone.
 - **`ccx vcs push` and `ccx vcs ship` refuse a push that would close an open
   pull request.** A lane resolving a rebase conflict pushed while HEAD still sat
-  on the base, and GitHub closed Forge-AI/monorepo#50894 and #50896, since a pull
+  on the base, and GitHub closed two open pull requests, since a pull
   request whose head carries no commits over its base is closed on the push.
   Push now refuses while a git rebase, merge, cherry-pick or revert is stopped in
   the working copy, as ship already did for a rebase, naming the command that
@@ -535,7 +534,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   boundary the two reach, doubling the step until they meet, at most 16384
   commits and never `--unshallow`. Only then does the rebase run, so it replays
   only the branch's own commits. A branch still cut after the cap is refused
-  before anything moves. A Sprite's depth-1 monorepo checkout found no merge
+  before anything moves. A Sprite's depth-1 checkout of a large repository found no merge
   base for an older branch, and a raw rebase replayed it from the initial
   commit; ccx's own verbs refused and asked for a manual `git fetch --deepen`.
   The deepen fetches the boundary commits themselves, so a local branch with
@@ -628,12 +627,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request of its own, such as cc-skills' `dashboard-fold-2b`, onto that branch's published head
   instead of refusing it. The run takes the branch as trunk and leaves it and the branches gt
   records below it where they are. Before, every lane on such a line was refused once its base
-  moved, with "dashboard-fold-2, dashboard-fold-2b, dashboard-pages-needs have no pull request, and
+  moved, with "line-a, line-b, line-c have no pull request, and
   stack rebase never opens one", and fell back to a raw rebase. A branch with no pull request that
   sits below one whose pull request is based elsewhere is still refused.
 - `ccx vcs ship` waits out a Trunk `429` on its merge-queue read instead of failing after it has
-  committed, which left a commit unpublished until someone reran the ship, as on
-  Forge-AI/monorepo #50704. A queue read now retries on `Retry-After`, in seconds or as a date, or
+  committed, which left a commit unpublished until someone reran the ship. A queue read now retries on `Retry-After`, in seconds or as a date, or
   on a floor doubling from one second, with up to a quarter of jitter. It gives up with the `429`
   after five waits or two minutes of waiting, whichever comes first, and a `Retry-After` past two
   minutes fails at once. A Trunk `429` had waited only when it carried a whole-second `Retry-After`
@@ -680,18 +678,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ccx vcs ship --parent <line>` and `ccx vcs stack rebase` no longer replay a long-lived line's own
   commits when the local line branch trails its published head. A child's from point now moves up
   to what it shares with the parent's published head, and the dry run titles a new pull request from
-  the child's own first commit instead of the line's. Lanes on `dashboard-fold-2b` hit conflicts in
+  the child's own first commit instead of the line's. Lanes on a long-lived line branch hit conflicts in
   11 files and a title taken from another pull request.
 - `ccx vcs ship` with a staged index names what it left out, as `left uncommitted N path(s): ...`.
   It commits exactly the index, so a lane's unstaged edit could miss the pull request with nothing in
   the output to say so. Nothing is swept, and the work stays in the working copy.
 - `ccx vcs stack rebase --above` and every other run reading a parent from a pull request's base no
   longer plan a branch with no recorded parent revision from its merge base when that parent was
-  rewritten since it was cut. Forge-AI/monorepo#49305 was replayed onto `dev`, and the dry run for its child
+  rewritten since it was cut. When a parent branch was replayed onto `dev`, the dry run for its child
   would have re-applied 37 commits. The branch now replays from the furthest head the parent's
   local and remote-tracking reflogs remember it holding. The plan also prints how many commits each
   branch replays.
-- `ccx vcs pr status` also applies the landed-while-unmerged read to a pull request Graphite or the native lane answers for, which is where Forge-AI/monorepo#49847 stayed `not queued` after the first fix.
+- `ccx vcs pr status` also applies the landed-while-unmerged read to a pull request Graphite or the native lane answers for, where an open pull request had stayed `not queued` after the first fix.
 - `ccx vcs pr status` reads an open or closed pull request as landed when its own squash `(#N)` is on the base
   branch and carries every change its head makes. Trunk can merge a pull request, report an error, and
   leave it open; the status read it as not queued with CI red.
@@ -754,20 +752,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   merge commit. A pull request outside any stack now goes through the plain
   merge API; a stack member still goes through the asynchronous one. `--admin`
   is refused on any repository your own account does not own. Lanes merging a
-  stack member in a yasyf repository used to hand-roll `gh api` calls against
+  stack member in an owned repository used to hand-roll `gh api` calls against
   `merge-async`, since `gh pr merge` refuses one.
 - **A cleanup proof no longer writes a copy of each Git LFS file it reads.** The
   daemon's git children now run a clean filter built into `ccx`. It hashes the
   stream and returns the pointer `git-lfs` would, so an edit still shows as a
   mismatch, and `.git/lfs/tmp` stays empty. This removes about 211 MiB of writes
-  per first proof of a monorepo tree; the 381 MiB read remains.
+  per first proof of a large repository tree; the 381 MiB read remains.
 - **A job proves its tree at the cost of one read.** The scratch index now lives
   until the job is done and is refreshed before each `git status`, so a job's
   later proofs and resumes re-read only the files that changed.
 - **A cleanup proof no longer re-reads every file of a tree whose index
   survives.** Proving a retired tree against its saved `HEAD` used an empty
   index, so `git status` hashed all tracked files and sent each Git LFS file
-  through `git-lfs`: about 381 MiB read and 211 MiB written per monorepo tree.
+  through `git-lfs`: about 381 MiB read and 211 MiB written per large repository tree.
   The throwaway index now keeps the stat data of the tree's last index.
 - **`ccx vcs ship` and stack rebase read a branch head without paying for every
   remote ref.** `git ls-remote origin refs/heads/<x>` sends no ref prefix, so on
@@ -799,21 +797,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Semantic search reads its index in place, so every session on a worktree
   shares one copy of it.** A loaded index used to be decoded onto each
-  process's heap: on the monorepo's 281,362 chunks that was 1,267 MB per `ccx
+  process's heap: on a 281,362-chunk repository that was 1,267 MB per `ccx
   mcp` server after one search, and a 12.6 s, 1,838 MB load for every one-shot
   `ccx code search`. The index cache now stores chunk text as a binary blob and
   persists its BM25 postings, and a load maps the chunk, vector, and posting
   files read-only instead of reading them. Chunk contents and vector rows alias
   those mappings, so the kernel holds one copy for every process that searches
   the same index and can drop those pages under memory pressure. A server now
-  holds 189 MB after its first monorepo search, 22 MB of it index and most of
+  holds 189 MB after its first search of that repository, 22 MB of it index and most of
   the rest the embedding model, and a one-shot search takes 2.4 s and peaks at
   352 MB. A query reads only its own terms' postings, and the ranking is
   unchanged. The first search after upgrading converts each existing index from
   the previous format without re-embedding anything.
 - **An idle `ccx mcp` server gives back its embedding models too, not just its
   indexes.** A server that had run one semantic or web search kept each
-  embedder's model memory for the rest of its life. On the monorepo, a server
+  embedder's model memory for the rest of its life. On that repository, a server
   still held 370 MB 24 minutes after its last search, with its index long gone.
   Both embedders now release their WebAssembly instance after fifteen minutes
   without an encode, alongside the index, and the next search reloads it from
@@ -1076,8 +1074,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`ccx vcs pr status` never serves a cached unknown queue state past the
   poll interval.** A record polled while Graphite did not answer read
-  `unknown` for as long as `--max-age` allowed, so at 7:39 AM on Oct 31 a
-  five-minute-old unknown made #46614 and #46618 look held in the queue when
+  `unknown` for as long as `--max-age` allowed, so a
+  five-minute-old unknown made two pull requests look held in the queue when
   they were not. Such a record now stays fresh for 30 seconds, the cache's poll
   interval, and a later read polls again.
 
@@ -1497,8 +1495,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`ccx vcs pr recreate <n>` replaces a pull request Graphite no longer
   tracks.** When Graphite's stack record for an open pull request still holds
   pull requests that already landed, the merge queue reads it as untracked,
-  and neither a fresh head nor a close and reopen clears the record, as on
-  monorepo #33428 and #33116. The command closes the pull request, opens a
+  and neither a fresh head nor a close and reopen clears the record. The command closes the pull request, opens a
   fresh one on the same branch through Graphite with the same title, body, and
   draft state plus a `Replaces #<n>` line, copies its labels, and links the
   old one to it. When
@@ -1752,8 +1749,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   turned into a dash, plus eight hex digits of the run's start.
 
 - **`ccx vcs stack submit` refuses a branch that conflicts with trunk under a
-  parent another worktree holds.** On Oct 22 the merge queue ejected monorepo
-  #42038 for conflicts with `dev`, and both `stack submit` and
+  parent another worktree holds.** When the merge queue ejected a pull request
+  for conflicts with `dev`, both `stack submit` and
   `stack submit --restack` still kept it on its old base and reported it
   `mergeable`. Its parent was checked out in another worktree, so the run kept
   the parent at its published head on an older `dev`, and GitHub graded the
@@ -1781,7 +1778,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `scripts/build-*.sh`, and later worktrees on the same sources reuse the cache.
 
 - **An unscoped `ccx vcs ship` no longer sweeps untracked machine-local
-  files into the commit.** On Oct 20 a lane in Forge-AI/interview-tools
+  files into the commit.** On Oct 20 a lane in acme/tools
   shipped with nothing staged, and the sweep committed the untracked
   `mise.local.toml` (`swept 1 path(s): mise.local.toml`), so the lane had to
   drop the commit by hand. The sweep now leaves untracked files named
@@ -1790,7 +1787,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   swept, and naming a path on the command line ships it as before.
 
 - **`ccx vcs gh` runs a `gh api` read outside the installation on the user's
-  token.** The guard pack rewrote `gh api /orgs/Forge-FDE/installations` to
+  token.** The guard pack rewrote `gh api /orgs/acme-org/installations` to
   `ccx vcs gh`, which sent it on the checkout's installation token, and GitHub
   answered HTTP 403. Only `/user` went to the user's token. Now every
   `gh api` endpoint other than `repos/…` and `rate_limit` runs on the
@@ -1798,9 +1795,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   installation's quota stay on the app's token.
 
 - **A ccx fetch into a partial clone with submodules no longer dies on `bad
-  object 0000…`.** On Oct 20 a `ccx vcs ship --tip-only --amend` in the
-  monorepo refused with `stack rebase: git fetch origin: git: exit status 128:
-  fatal: bad object 0000000000000000000000000000000000000000`. The monorepo is
+  object 0000…`.** On Oct 20 a `ccx vcs ship --tip-only --amend` in
+  acme/app refused with `stack rebase: git fetch origin: git: exit status 128:
+  fatal: bad object 0000000000000000000000000000000000000000`. The repository is
   a `blob:none` clone with a submodule, so git's on-demand submodule
   recursion walked every ref tip after the fetch. Git reads a ref deleted
   mid-walk, or any broken ref, as the null OID, and the walk died on it. Every
@@ -1808,12 +1805,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `fetch.writeCommitGraph=false` it already set.
 
 - **`ccx vcs stack continue` keeps a run's `--parent` re-parenting when it
-  replans.** In the monorepo drive on Oct 20, a `stack rebase --parent
-  durable-step-6b-run-migration=durable-step-6a-fork-wiring --to
-  durable-step-6b-infra` stopped on conflicts eight times. After the last
+  replans.** A `stack rebase --parent
+  feat-b-migration=feat-a-wiring --to
+  feat-b-infra` stopped on conflicts eight times. After the last
   `continue`, the replan for a branch that moved or landed during the stop
-  refused with `--to durable-step-6b-infra cannot stop there:
-  durable-step-6a-detach-route, durable-step-6a-fork-wiring, above it`. The
+  refused with `--to feat-b-infra cannot stop there:
+  feat-a-route, feat-a-wiring, above it`. The
   replan rebuilt the plan from gt's recorded parents and dropped the
   `--parent` override, so the two branches that now sit below the moved
   sub-stack read as stacked above the `--to` tip. A run now records the
@@ -1821,8 +1818,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it.
 
 - **`ccx vcs ship --no-push` commits a published branch on its own head when
-  its parent moved.** In the monorepo drive on Oct 20, a `--no-push` ship from
-  `durable-step-6b-mac`, whose parent had moved locally, replayed the branch
+  its parent moved.** A `--no-push` ship from
+  `feat-b-client`, whose parent had moved locally, replayed the branch
   onto that parent after the commit. The commit landed off the head the lane
   had published, and the only report line was `restacked 1 branch`. The
   in-place replay now holds the shipped branch when it is published, the way
@@ -1831,9 +1828,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ccx vcs stack rebase to replay it onto base`. A pushing ship still restacks
   and submits as before.
 
-- **`ccx vcs stack rebase` pushes only the invoking lane's branches.** In the
-  monorepo drive on Oct 19, a rebase run from step 7's top worktree planned to
-  push `durable-step-6b-run-migration`, a step 6 branch no working copy held,
+- **`ccx vcs stack rebase` pushes only the invoking lane's branches.** A
+  rebase run from a top worktree planned to
+  push `feat-b-migration`, a lower branch no working copy held,
   because only the branches another working copy held counted as another
   lane's. Every branch below the nearest one another working copy holds now
   belongs to that working copy's lane, and the run keeps it at its published
@@ -1847,17 +1844,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`ccx vcs ship` claims each pull request it opens or updates as
   `owner/repo#N`.** It passed `cci claim --pr` a bare number, so a drive's
   `opened` records could not say which repository a pull request belongs to:
-  the monorepo drive held `opened #397` and `opened #428` from captain-hook
-  and cc-context beside its own `#40339`, and the landing runner could not
+  a multi-repo drive held `opened #397` and `opened #428` from captain-hook
+  and cc-context beside its own pull requests, and the landing runner could not
   tell them apart. A reader that filters `--pr owner/repo#N` finds these
   records and the older bare ones once cci matches both (cc-inbox #102); a
   reader that still filters by the bare number misses the new ones.
 
 - **`ccx vcs ship` and `ccx vcs stack rebase` name a git rebase left in
   progress in the working copy before doing anything else.** A predecessor
-  lane's stopped rebase left a monorepo worktree on a detached HEAD with a
-  half-applied index (Oct 19), and ship misread it as downstack trouble,
-  refusing with "own commits do not replay onto mem-d5-canary-impact
+  lane's stopped rebase left a worktree on a detached HEAD with a
+  half-applied index, and ship misread it as downstack trouble,
+  refusing with "own commits do not replay onto feat-canary
   cleanly" and later failing in `git switch`. Both commands now refuse up
   front, naming the branch being rebased, its base, and the working copy,
   and point at `git rebase --continue`, `--abort`, or `--quit`. A stack
@@ -1866,7 +1863,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`ccx vcs ship --tip-only` no longer reads the Graphite base of an
   ancestor it keeps at its published head.** The run looked up the base
   Graphite records for every branch of the stack, so a stale local ref of
-  an untracked branch two levels down refused a tip-only ship (`mem-d7a-claim-edit
+  an untracked branch two levels down refused a tip-only ship (`feat-ancestor
   ... is at 367e966583de here and 1fdafcad4570 on the remote, and gt does
   not track it`). Only the branches a tip-only run moves have their recorded
   bases fetched now.
@@ -1875,9 +1872,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   branch the run never stands on, and names the branch when it does.** The
   ref write verified every unmoved branch of the stack, so a lane resetting a
   kept branch far below the one branch the run moved failed the whole write
-  with git's raw `cannot lock ref ... is at X but expected Y` (monorepo,
-  Oct 19: `mem-da4-closed-loop-replay` reset in a sibling worktree during a
-  rebase that only moved `mem-da1-batch-loop`). The write now verifies only
+  with git's raw `cannot lock ref ... is at X but expected Y` (when
+  `feat-replay` reset in a sibling worktree during a
+  rebase that only moved `feat-batch`). The write now verifies only
   each unmoved branch a moved one was replayed onto, and a refusal names
   every branch that moved, from and to which head, and the working copy
   holding it.
@@ -1885,9 +1882,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`ccx vcs ship` with path arguments stages a tracked file inside an
   ignored directory.** Ship handed its paths to one `git add -A`, which
   refuses a directory an ignore rule matches even when the files under it
-  are tracked. On macOS, `core.ignorecase` makes monorepo's `VERSION` rule
-  match `go/sand/internal/version/`, so shipping that directory failed whole
-  (monorepo #39628). Ship now stages tracked content with `git add -u` and
+  are tracked. On macOS, `core.ignorecase` makes a `VERSION` rule
+  match `pkg/internal/version/`, so shipping that directory failed whole.
+  Ship now stages tracked content with `git add -u` and
   each untracked file git does not ignore by name. A path holding only
   ignored files is refused with the rule that ignores it.
 
@@ -1901,9 +1898,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   red.** `ccx vcs pr status`, `pr watch`, `vcs status`, and the ship gate
   treated every run on the head as a verdict. GitHub lists runs in no time
   order, and its own rollup state counts a cancelled run that a later run
-  replaced. On monorepo, where a workflow cancels its superseded run, green
-  pull requests read `ci red: grade` or `ci red: rollup failure` (#38537,
-  #38482). Now the latest run of each check name decides, by start time and
+  replaced. Where a workflow cancels its superseded run, green
+  pull requests read `ci red: grade` or `ci red: rollup failure`.
+  Now the latest run of each check name decides, by start time and
   then run id, and a skipped run does not replace one that was graded. When
   the rollup lists every context, its state is regraded from the runs that
   stand. A cancelled run with no later run still reads red.
@@ -1912,8 +1909,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   locally.** When a sibling worktree held the parent and had amended it past
   its published head, the stack gate read that local head and refused with
   `rewrote that head ... pass --include`, though a tip-only ship publishes onto
-  the parent's published head and never moves the parent. On monorepo this
-  refused a child already based on the published parent (#38523). A tip-only
+  the parent's published head and never moves the parent. This
+  refused a child already based on the published parent. A tip-only
   run now skips the rewrite check. A child that carries the parent's
   unpublished commits is still refused.
 
@@ -1929,9 +1926,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`ccx vcs ship --no-push` leaves published parents where they are.** The
   in-place restack after a commit-only ship rewrote every downstack branch gt
-  read as off its parent. From a new stacked branch on monorepo that was 12
+  read as off its parent. From a new stacked branch on a deep stack that was 12
   published branches, and it rewrote their parent revisions in
-  `.graphite_metadata`; the lane restored the refs by hand (cci #76726). A
+  `.graphite_metadata`; the lane restored the refs by hand. A
   parent with a remote-tracking branch is now held and named as left off its
   parent, and `--dry-run` says the same. Unpublished parents and the shipped
   branch restack as before, and a pushing ship is unchanged.
@@ -1941,15 +1938,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ancestor of the head it published. The stack run took the published head
   there whatever `--drop-commits` said, so `ccx vcs stack submit
   --drop-commits` printed `taking the remote head` and the branch could never
-  drop its top commits; the lane on monorepo #36888 reverted them instead
-  (cci #76726). With the flag the local head is now the one published.
+  drop its top commits; the lane had to revert them instead.
+  With the flag the local head is now the one published.
 
 - **A pull request poll reads only what was asked for since the last one.**
   Every `ccx vcs pr status`, `pr state`, and `pr watch` poll used to read
-  every pull request leased on the machine in the last 15 minutes. On the
-  monorepo that was 333 leases and about nine GraphQL requests per poll. It
+  every pull request leased on the machine in the last 15 minutes. On
+  a busy repository that was 333 leases and about nine GraphQL requests per poll. It
   drained the GitHub App's GraphQL quota, and every reader then sat out a
-  backoff of up to ten minutes (cci #69611). A poll now reads the pull
+  backoff of up to ten minutes. A poll now reads the pull
   requests and lane prefixes its caller named, plus those another process
   asked for since the previous poll that are not already fresh. A leased pull
   request nobody asks about again keeps its last record until someone does.
@@ -1957,9 +1954,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`ccx vcs stack submit` waits out Graphite's own restack.** When a parent
   lands, Graphite's merge queue restacks the pull requests above it and
   force-pushes each one. A submit run in that window pushed the same branches,
-  and the two writers interleaved. On monorepo #38083 the run reported its own
+  and the two writers interleaved: the run reported its own
   head while origin ended on Graphite's later copy, whose diff carried both
-  parents' commits (cci #75243). A run that submits anything now refuses before
+  parents' commits. A run that submits anything now refuses before
   it pushes when Graphite reports a pull request of the stack `REBASING`,
   and `ccx vcs stack continue` checks again before it publishes. Graphite moved that pull
   request straight to trunk, so the existing parked-branch check missed it.
@@ -1967,9 +1964,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`ccx vcs stack submit` keeps a parent this clone has no branch for.** Another
   clone can insert a branch below one of the stack's, basing its pull request
   on a branch this clone never fetched. The submit then replayed it onto the
-  parent gt last recorded here and retargeted its pull request there.
-  On monorepo #37115 that dropped its Graphite parent #38074, and the lane
-  repaired it by hand with `stack rebase --parent` (cci #74355). The run now
+  parent gt last recorded here and retargeted its pull request there,
+  dropping its Graphite parent so the lane had to
+  repair it by hand with `stack rebase --parent`. The run now
   fetches that base, tracks it onto its own pull request's base, keeps it at
   its published head, and names it on stderr. It does so when the remote
   carries the base, its pull request is open, and the branch's published head
@@ -1980,7 +1977,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ccx vcs ship` and `ccx vcs stack submit` carried every `Release-*` trailer
   closing a live pull request body onto the new body, so a lane that reversed
   a `Release-Order` ended up with both directions in the body. Nothing in ccx
-  could remove the stale line, and on monorepo #37980 the lane patched the
+  could remove the stale line, so the lane had to patch the
   body over the REST API by hand. A body file whose closing trailers name a
   key now replaces every carried line of that key. A closing trailer of the
   form `Release-Order: -` retracts the key, and both the marker and the live
@@ -1989,7 +1986,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **The pull-request REST fallback reads as the user when the app's quota is
   spent.** On Oct 15 `ccx vcs pr status` refused with `403 API rate limit
-  exceeded for installation ID 140742353` while the gh user's token still had
+  exceeded for installation ID 123456` while the gh user's token still had
   budget, because the REST fallback reused the exhausted GitHub App
   installation token. A REST read the installation's quota refuses now retries
   once with the user's token when that token has more than 100 REST requests
@@ -2017,7 +2014,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the base its pull request targets, the push would leave that base holding
   the pull request's head, which GitHub reads as merged. The publication
   used to refuse and print `gh pr edit <n> --base <trunk>` for a person to
-  run, as on monorepo #37145. It now moves each such pull request onto trunk
+  run. It now moves each such pull request onto trunk
   before the push, through the Graphite submit that records the stack, and
   names the move on stderr. The submit after the push gives every pull request
   its real base. When Graphite refuses the entry, a GitHub base edit moves the
@@ -2042,7 +2039,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `"source": "REST"`, and `pr status` ends their lines with `· via REST`.
   A read that no poll answers within 30 seconds also goes to REST. Before,
   it could wait out another process's poll and then run one of its own. REST
-  names an app reviewer `forge-pr-reviewer[bot]`. The fallback drops the
+  names an app reviewer `review-bot[bot]`. The fallback drops the
   `[bot]` suffix, so it names reviewers the same way GraphQL does.
 
 - **The cleanup daemon no longer copies and sorts its whole queue on every
@@ -2086,12 +2083,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A ship in a partial clone no longer stops half way through moving the
   worktree.** After publishing, ship moves the worktree onto the published
-  head with `git read-tree -u`. In a `blob:none` clone such as the monorepo's,
+  head with `git read-tree -u`. In a `blob:none` clone such as acme/app's,
   that checkout fetches missing blobs from the promisor remote. With
   `fetch.writeCommitGraph` set, the fetch also rewrites the commit-graph, so
   it failed with `could not fetch <oid> from promisor remote` while another
   worktree held `commit-graph-chain.lock`. read-tree had already deleted
-  files, which left monorepo #36513's worktree half checked out. Every process
+  files, which left the worktree half checked out. Every process
   ccx starts now runs with `fetch.writeCommitGraph=false`, so an explicit or
   lazy fetch never takes that lock.
 
@@ -2186,7 +2183,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   trailers.** The release bot writes lines such as `Release-With: dashboard
   api` and `Release-Order: api before dashboard` at the end of a pull request's
   body. A later `--pr-body-file` from `ccx vcs ship` or `ccx vcs stack submit`
-  replaced the body wholesale, so the squash on monorepo #34980 landed without
+  replaced the body wholesale, so the squash landed without
   them. Before it overwrites the body of an open pull request, ccx now reads
   the live body and appends each `Release-*` trailer from its closing trailer
   paragraphs that the new body lacks, matched line for line. A new body that
@@ -2211,7 +2208,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`ccx vcs stack rebase --parent` and `--linearize` no longer stall in a
   repository with thousands of branches.** For every branch a run names a
   parent for, the rebase asked git once per tracked branch whether that
-  branch's head sat below it. On the monorepo's 3,100 tracked branches that
+  branch's head sat below it. On acme/app's 3,100 tracked branches that
   was 3,100 `git merge-base --is-ancestor` calls per named branch, and a
   dry run ran past four minutes. The rebase now lists the named branch's own
   commits once and checks only the heads among them.
@@ -2242,7 +2239,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`ccx vcs ship` refuses a value word as a branch name.** Git accepts a
   branch named `false`, so `--new-branch=false` cut, tracked, and submitted
-  one, as on monorepo #34975. `--new-branch`, `--branch`, and their aliases
+  one. `--new-branch`, `--branch`, and their aliases
   now refuse `true`, `false`, `null`, and `none` in any case before any
   repository read, naming the flag and the value.
 
@@ -2270,9 +2267,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   hears only the guard pack's CLI directions.
 
 - **`ccx vcs stack submit` republishes over Graphite's restack of a parked
-  pull request.** On monorepo #34213, after its parent landed, Graphite
-  restacked `monitor-titles-api-slug` onto a newer `dev` and deleted
-  `graphite-base/34213` between the submit's leases and its push, and the
+  pull request.** After a parent landed, Graphite
+  restacked a feature branch onto a newer `dev` and deleted
+  `graphite-base/<n>` between the submit's leases and its push, and the
   atomic push refused both refs as stale though the patches were identical.
   The stale-lease recovery compared patches from the submit's own trunk pin,
   so a restack onto a newer trunk never matched, and it never re-read the
@@ -2282,9 +2279,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it the same way.
 
 - **`ccx vcs ship` leaves the branches above it that other working copies
-  hold.** On monorepo, each branch of the oncall stack lived in the worktree
-  of the lane editing it, and a plain ship from `oncall-card-manage` replayed
-  `oncall-deploy-discovery` onto `oncall-escalation-reason` under the lanes
+  hold.** When each branch of a stack lived in the worktree
+  of the lane editing it, a plain ship from `feat-a` replayed
+  `feat-b` onto `feat-c` under the lanes
   holding them; only `--tip-only` shipped. Ship moved and resubmitted every
   published branch above the shipped one, wherever it was checked out. A
   branch above it that another working copy holds now stays where it is, with
@@ -2293,29 +2290,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   carries it as before, and `--dry-run` lists it as left instead of moved.
 
 - **`ccx vcs stack drop` finishes in seconds and replays branches other
-  working copies hold.** On monorepo, with 2,742 branches tracked, each drop
+  working copies hold.** With 2,742 branches tracked, each drop
   ran about 20 minutes: it checked every tracked branch for the dropped commits
   with its own `git merge-base` process, twice. It now asks git once with
   `for-each-ref --contains`. The replay also held every branch above the
   dropped one that another lane had checked out, so the strand check found
-  them still carrying the dropped commits and refused, as on fix-go-3's
-  `drop-go-catalog`. Those branches now move and their working copies follow;
+  them still carrying the dropped commits and refused.
+  Those branches now move and their working copies follow;
   a copy with uncommitted work refuses the drop before any pull request is
   retargeted.
 
 - **`ccx vcs stack submit` waits on Graphite for a stack record that still
   holds a landed pull request instead of naming `pr recreate`.** Graphite drops
-  a landed pull request from the record by itself, approvals intact: on monorepo
-  #33116 within about three hours of the landing, and on #33129 about 93
-  minutes after #33122 landed. Submit, rebase, and continue now print a
+  a landed pull request from the record by itself, approvals intact,
+  within a few hours of the landing. Submit, rebase, and continue now print a
   `waiting on Graphite` line naming the landed pull requests and exit 0, so no
   lane recreates approved pull requests for a record that clears on its own.
   A record holding a pull request that closed without landing still refuses
   and names `ccx vcs pr recreate`.
 
 - **A submit moves a pull request Graphite parked and stopped restacking.**
-  After a parent landed, the merge queue parked monorepo #33251 on
-  `graphite-base/33251` and never restacked it. An hour later
+  After a parent landed, the merge queue parked a pull request on
+  `graphite-base/<n>` and never restacked it. An hour later
   `ccx vcs stack continue` resolved every conflict and then refused to publish,
   telling the caller to wait for a restack that was not coming, and the lane
   moved refs by hand. The refusal now holds only while Graphite reads the
@@ -2327,7 +2323,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   conflict markers.** Continue checked only for unmerged index entries, so a
   file staged with `git add` while its `<<<<<<<`, `=======`, and `>>>>>>>`
   lines were still in it passed as resolved, and the run published the
-  markers, as in `admin.rs` on monorepo #33648. Continue now reads the staged
+  markers. Continue now reads the staged
   resolution as a text diff against `HEAD` and refuses while it adds any
   marker line, naming each one as `path:line`. The diff is forced to text so a
   `-diff` file such as `yarn.lock`, which `git diff --check` skips, is read
@@ -2339,7 +2335,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   moves the working copy holding it. When that working copy could not
   follow, the branch had already moved, so its index and files stayed on the
   older trunk and `git status` showed every trunk change in between as a
-  staged reversal, 88 files of it on monorepo #33579. Ship now moves the branch and
+  staged reversal (88 files of it in one case). Ship now moves the branch and
   its receipt back onto the source when the working copy cannot follow, and
   names the cause; `ccx vcs stack continue` moves them again.
 
@@ -2348,7 +2344,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ran `git reset --hard` in the same working copy, putting the branch back on
   the head it held before the amend. A `stack submit` from a child lane
   replayed that older head onto trunk and force-pushed it, dropping the
-  published amend without a word, as on monorepo #33534. The dropped-commit
+  published amend without a word. The dropped-commit
   check matches commits by subject, so an amend that keeps its subject passed.
   When the branch's reflog shows the local head is one it held before the
   published head, stack submit now refuses the branch and names the reset.
@@ -2358,14 +2354,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ship killed after its push left a publication run behind. The next ship
   on that branch committed first, then finished the dead run and refused
   with `cannot lock ref ... is at <new commit> but expected <old source>`.
-  Recovery took `ccx vcs stack abort`, a reset, and a cherry-pick, as on
-  monorepo #33287. Once the push is out, publication no longer re-verifies
+  Recovery took `ccx vcs stack abort`, a reset, and a cherry-pick.
+  Once the push is out, publication no longer re-verifies
   the source refs. A branch that moved keeps its local head and is named.
   The ship then publishes the new commit.
 
 - **A pull request read no longer waits forever for a poll it can use.** Each
   record a shared poll writes carries the poll's start time, and a read wanted
-  records polled less than 30 seconds before the current time. On monorepo a
+  records polled less than 30 seconds before the current time. On a large repository a
   poll over about 300 leased pull requests takes 60 to 250 seconds, so its
   records were already stale when they landed. Only the process that claimed
   the next poll got an answer, and `ccx vcs pr status` ran for 5 to 12 minutes
@@ -2375,7 +2371,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **No stack submit opens a pull request without a prepared body.** A fresh
   `ccx vcs stack submit` opened a pull request for every branch that had none,
-  titled and described from its commit, and opened monorepo #33429 with no
+  titled and described from its commit, and opened a pull request with no
   body. Only a resumed run held such a branch back. Stack submit, continue,
   and a ship's downstack now push a branch with no pull request and no
   `--pr-title` and `--pr-body-file` for it without submitting it, `--new-pr`
@@ -2384,7 +2380,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **No `ccx vcs` command waits behind another's pull request poll.** The
   shared pull request cache held one repo-wide lock across every GitHub and
-  Graphite request a poll made. On monorepo about twenty `pr watch`,
+  Graphite request a poll made. About twenty `pr watch`,
   `pr status`, `pr state`, and `ship` processes queued on it, and a ship sat
   ten minutes after its push to record the pushed heads. A read of fresh
   records now takes no lock, and a read renews its leases by touching one file
@@ -2398,7 +2394,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or stack submit that opened a pull request created it with the commit
   message as its body and wrote the `--pr-body-file` body in a restate after
   the submit. Review bots graded the commit message first, and a ship that
-  stalled after the submit left it in place for good, as on monorepo #33230.
+  stalled after the submit left it in place for good.
   Each pull request the submit opens now carries the stated title and body in
   its create entry; the restate runs only for a pull request that was already
   open.
@@ -2693,7 +2689,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the branch checked out here when the repository has no remote.
 
 - **`ccx vcs pr status` reads a conflicting PR as `blocked:conflict`.** It
-  read #31511 as `blocked:ci-pending` while GitHub reported it conflicting.
+  read a conflicting PR as `blocked:ci-pending` while GitHub reported it conflicting.
   The shared poll's GraphQL record holds mergeability `UNKNOWN` until GitHub
   computes it, and a rate limit serves it stale. In either case the verdict
   now reads mergeability from GitHub's REST pull endpoint, asking once
@@ -2707,7 +2703,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `CCX_STACK_NEW` unset, a child of a non-trunk branch in a full checkout went
   into the thin store, which adopted the parent at its last publication. When
   the parent's own clone had moved past that publication, the child started
-  without the parent's newer commits: `yasyf/test-serial-guard` was cut at
+  without the parent's newer commits: `feat/serial-guard` was cut at
   `dbf9832` while its parent sat at `94f2494`. The default now cuts such a
   child in the calling checkout's clone from the parent's local head. `--thin`
   and `CCX_STACK_NEW=thin` still adopt the published parent into the store.
@@ -2753,7 +2749,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A pull request in merge-queue failure handling reads queued.** When a
   queue batch fails CI, Graphite retests each pull request alone, and its
   pull-request-info record drops `isInGraphiteMq` meanwhile. Queue state read
-  only that flag, so #31667 in Forge-AI/monorepo printed `not queued ·
+  only that flag, so a pull request printed `not queued ·
   landable` while it sat in the queue, which invites a duplicate enqueue.
   `QUEUED_TO_MERGE`, `WAITING_TO_MERGE`, and `FAILURE_HANDLING` mergeability
   statuses now read queued, and `pr status` prints `queued (failure
@@ -2777,8 +2773,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Submits onto trunk wait out the merge queue's restack.** A pull request
   the queue parked on `graphite-base/<n>` after its parent landed was exempt
-  from that refusal when the submit moved it onto trunk. On #31266 in
-  Forge-AI/monorepo, graphite-app force-pushed its restack six seconds after
+  from that refusal when the submit moved it onto trunk. Graphite's bot
+  force-pushed its restack six seconds after
   `stack rebase` pushed the child onto `dev`, and the restack carried a replay
   of the landed parent. That submit now refuses too, and names the base to
   wait on.
@@ -2792,8 +2788,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A merge queue replay of a landed parent no longer blocks the fix.** After
   a parent squash-landed, Graphite's merge queue restacked its child and
   replayed the parent's own commit beneath the child's, overwriting the head
-  `stack rebase` had just pushed onto trunk. That is how #31266 in
-  Forge-AI/monorepo came to carry a second copy of #31254. The next
+  `stack rebase` had just pushed onto trunk, leaving the child
+  carrying a second copy of its landed parent. The next
   `stack rebase` refused the correct local head as `diverged`, and
   `ccx vcs push` refused it as `a divergence, not a rewrite`. Both now read a
   remote commit whose subject trunk carries with a ` (#N)` suffix, landed
@@ -2869,8 +2865,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the queue parked its child on `graphite-base/<n>` to replay it onto trunk.
   A `ship` or `stack submit` that moved the child onto a new parent in that
   window pushed `graphite-base/<n>` to the new parent's head, and the
-  queue's replay then dropped the new parent's commits from the child, as
-  happened to #31036 and #31041 in Forge-AI/monorepo. The submit now refuses
+  queue's replay then dropped the new parent's commits from the child.
+  The submit now refuses
   while a parked pull request's parent has landed, unless it goes to trunk,
   and names the base to wait on.
 
@@ -3043,14 +3039,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   when trunk's own merge rules agree.** The clean-merge check and every
   `git replay` now read `.gitattributes` from the tree they merge onto, not from
   the working copy. The check also covers each branch stacked on the one it
-  keeps. Forge-AI/monorepo's #22400 printed `merges cleanly onto dev` while two
-  `merge=binary` schema files conflicted with dev and its child #22402 had a
+  keeps. A pull request printed `merges cleanly onto dev` while two
+  `merge=binary` schema files conflicted with dev and its child had a
   modify/delete conflict, leaving the stack 225 commits behind.
 
 - **`ccx vcs stack rebase` moves a cleanly replayed branch's local ref onto
   its published head.** The same-commits check behind the move compares patch
   ids without diff context, so upstream edits next to a branch's hunks no
-  longer read as other changes. #29481's checkout stayed on its old head after
+  longer read as other changes. A branch's checkout stayed on its old head after
   its replay published `2a7f4bde`. A branch that still keeps its source is
   reported as `kept local <branch> at <sha> instead of its published head
   <sha> (<reason>)`.
@@ -3175,15 +3171,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   also finishes the push and retarget. A branch whose own commits already
   start at the parent's head is published and retargeted without a replay.
   This replaces the raw rebase and PR base edit needed to move
-  `yasyf/cc-remote#6` from `main` onto `ccr-core`, the branch of parent PR
-  #10. The flag refuses on Graphite and jj, when moving trunk, or when the
+  a pull request from `main` onto `core-branch`, the branch of its parent PR.
+  The flag refuses on Graphite and jj, when moving trunk, or when the
   parent is the branch itself.
 
 - **`ccx vcs stack rebase`, `restack`, and `submit` can stop at a branch.**
-  `--to <branch>` leaves branches above `<branch>` out of the run. In
-  Forge-AI/monorepo, a dry run from `yasyf/v3-b2-net/forge-dns-2` also
-  planned b2-data's `sanddb`, `restate`, and `rsw-cp`, stacked above
-  `yasyf/v3-b2-net/valkey`; `--to yasyf/v3-b2-net/valkey` stops at b2-net's
+  `--to <branch>` leaves branches above `<branch>` out of the run. A
+  dry run from `feat/net/step-2` also
+  planned the data lane's `feat/data/a` and `feat/data/b`, stacked above
+  `feat/net/step-3`; `--to feat/net/step-3` stops at the net lane's
   tip. Each seed keeps its downstack; of its upstack, only the branches
   `<branch>` sits on, and `<branch>` itself, join. The checked-out branch and
   every branch `--parent`, `--linearize`, or `--landed` names must be
@@ -3219,7 +3215,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the current Graphite downstack; `--lane-prefix` re-reads matching branches
   each poll so new PRs join. `--state` with `--once` persists snapshots for a
   caller's own polling loop. Line-per-event output feeds Claude Code's
-  Monitor. Forge-AI/monorepo #27949 was ejected from the Graphite merge queue
+  Monitor. A pull request was ejected from the Graphite merge queue
   on a merge conflict, and nobody polling every 5–30 minutes noticed.
 
 - **`# ccx:raw` runs a git, jj, or gt command as written.** The capt-hook VCS
@@ -3265,11 +3261,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   replayed onto trunk nor pushed, and the branch above it is published onto
   that head. The run says so: `keeping <branch> (checked out in <path>) at
   their published heads`. A held branch nothing own sits on is skipped as
-  before. In Forge-AI/monorepo, a submit from `yasyf/v3-l21-dev-check/check`
-  on 2026-10-01 printed `skipping yasyf/v3-l01-release-start/start (checked
+  before. A submit from `feat/check`
+  printed `skipping feat/start (checked
   out in …)` and then replayed and force-pushed that branch and
-  `yasyf/v3-l31-release-cli-verbs/verbs` with it, rewriting #28669 and
-  #28662 from a lane that owned neither: once every member was skipped the
+  `feat/verbs` with it, rewriting two pull requests
+  from a lane that owned neither: once every member was skipped the
   run fell back to the whole stack, and the tip's receipt pulled its
   published parents back in. A held parent that was never pushed is refused,
   since there is no published head to stack on.
@@ -3279,8 +3275,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   resolved is moved onto its published head once the push lands, like any
   cleanly replayed branch; the resolved patches differ from the source's by
   construction, so that difference no longer leaves it `on their sources`.
-  The earlier read kept Forge-AI/monorepo's `sentry-graphql-fingerprint`
-  checkout a commit behind #28635's head after a `ccx vcs ship --tip-only`
+  The earlier read kept a branch checkout
+  a commit behind its published head after a `ccx vcs ship --tip-only`
   conflict was resolved.
 
 - **`ccx vcs pr status` and `pr state` serve a backoff-refused read from the
@@ -3335,8 +3331,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`ship --tip-only` reads ancestors at their published heads.**
   A tip-only ship could refuse on another lane's ancestor with
-  `ccx: stack rebase: yasyf/rth-since-app-reads has diverged from
-  origin/yasyf/rth-since-app-reads (local cba9ff579569, remote 51764c443962)
+  `ccx: stack rebase: feat/app-reads has diverged from
+  origin/feat/app-reads (local cba9ff579569, remote 51764c443962)
   — someone pushed to it; reconcile the two by hand, then re-run`, despite
   its dry run promising to push no ancestor. The snapshot now takes every
   tip-only ancestor, and every branch pinned as another lane's, at its
@@ -3389,8 +3385,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Stack publication refuses a push that makes GitHub merge an open PR.**
   Reordering a stack with `stack rebase --linearize` could push a branch onto
   a head that already held its child's head while the child's PR still
-  targeted it, and GitHub reads that PR as merged. On 2026-10-02 this merged
-  Forge-AI/monorepo #29429-#29431 into #29428's branch within 3 seconds and
+  targeted it, and GitHub reads that PR as merged. This merged
+  three child pull requests into their parent's branch within 3 seconds and
   deleted their head branches. `stack rebase`, `stack submit`, and `ship` on
   the gt lane now check every open PR in the push plan whose planned parent
   differs from its current base, and refuse when that base is also pushed and
@@ -3600,9 +3596,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `fatal: invalid refspec '+refs/heads/feature:refs/remotes/./feature'`.
 
 - **`ccx vcs push` fetches only the branch it moves and the trunk.**
-  In Forge-AI/monorepo on 2026-10-01, a push stopped with
+  A push stopped with
   `push: git fetch origin: git: exit status 128: fatal: couldn't find remote
-  ref refs/heads/yasyf/v3-bg-pulumi-base`. Origin's fetch refspecs still named
+  ref refs/heads/feat/deleted-branch`. Origin's fetch refspecs still named
   that deleted branch, so the fetch blocked a push of an unrelated branch.
   Push now asks `git ls-remote` for its branch and the trunk named by
   `origin/HEAD`, or by the remote's own `HEAD` when `origin/HEAD` is unset,
@@ -3655,8 +3651,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and lease the pull request so the next poll reads it. The record's
   `pushedHead` sits beside GitHub's `headRefOid`, which keeps describing the
   head GitHub shows and the checks that ran on it, until GitHub reports the
-  push or ten minutes pass. GitHub's REST view of #28635 trailed a
-  `stack continue` push by more than four minutes on 2026-10-01.
+  push or ten minutes pass. GitHub's REST view of a pull request trailed a
+  `stack continue` push by more than four minutes.
 
 - **A publish re-reads a pull request GitHub still shows at its old head.**
   After `ccx vcs stack submit`, `stack continue`, or a `ccx vcs ship` that
@@ -3667,9 +3663,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ccx vcs stack submit if it stays`.
 
 - **`ccx vcs stack regenerate` owns every file below a declared directory.**
-  A `[[generated]]` path naming a directory, such as Forge-AI/monorepo's
-  `infra/ci/src/generated/row-graph`, now owns the files nested under it
-  (`row-graph/accounts/*.generated.json`). Before, a conflict in one of them
+  A `[[generated]]` path naming a directory, such as
+  `src/generated/graph`, now owns the files nested under it
+  (`graph/*.generated.json`). Before, a conflict in one of them
   was refused as an unresolved file no generator owns.
 
 - **`ccx vcs stack list`, `status`, `submit`, and `drop` name the repair for a
@@ -3679,7 +3675,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   nearest tracked ancestor), then rerun`.
 
 - **`ccx vcs ship` reports a pull request create GitHub refused after the
-  push.** Creating `yasyf/cc-remote`'s first pull request failed with
+  push.** Creating a repository's first pull request failed with
   `ship: gh api create pull: gh: exit status 1: unexpected end of JSON input`.
   GitHub answered with an error status and an empty JSON body, and `gh`
   reports that body only as a parse failure. The error didn't say the push had
@@ -3740,17 +3736,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Worktree cleanup accepts a worktree whose submodules are not checked
   out.** Cleanup refused any worktree whose index held a submodule entry,
   but git refuses to move a worktree only when one of those submodules is
-  checked out. In Forge-AI/monorepo, whose index carries
-  `fde-docs/vendor/book-of-iris`, `ccx vcs worktree rm` refused clean
+  checked out. In acme/app, whose index carries
+  `docs/vendor/example-sub`, `ccx vcs worktree rm` refused clean
   worktrees, and `ccx vcs stack continue` and `abort` refused to close their
   sparse conflict workspaces, which left the run stuck. Cleanup now refuses
   only a submodule with a `.git` at its path, and names that path.
 
 - **`ccx vcs stack rebase` moves branches that other clean worktrees hold.**
   After publishing, a branch checked out in another worktree kept its old
-  commit, and every branch above it stayed too. In Forge-AI/monorepo, where
+  commit, and every branch above it stayed too. In acme/app, where
   `ccx vcs stack new` gives each branch its own worktree, a rebase from the tip
-  published all six b2-net branches and moved none of them. Such a branch now
+  published all six net-lane branches and moved none of them. Such a branch now
   moves onto its published head, and its worktree is updated with it, when that
   worktree is clean and the head carries the same commits; a worktree with
   uncommitted work keeps its branch and names why.
@@ -3765,7 +3761,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   was resubmitted, GitHub closed the child's pull request. `stack submit`
   refused it and pointed at `ccx vcs stack drop --repair`, which refused in
   turn because the landed parent was gone from the remote and pointed back at
-  `stack submit`. In Forge-AI/monorepo, #28192 sat in that loop. A stack
+  `stack submit`. A pull request could sit in that loop. A stack
   rebase or submit now puts the deleted base back, reopens the pull request,
   retargets it onto the branch's new parent, deletes the base again, and only
   then pushes, since GitHub will not reopen a pull request whose head was
@@ -3775,7 +3771,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`ccx vcs stack rebase` and `stack restack` stay in this lane.** A run
   planned every branch stacked on the bottom of each branch it named, so a
   `--parent` onto another lane's branch, or a lane cut from a shared ancestor,
-  pulled every sibling lane into the plan. In Forge-AI/monorepo, a
+  pulled every sibling lane into the plan. In acme/app, a
   `--parent` onto one lane's branch planned to move five other lanes. A run
   now plans the branch checked out here, the branches below it down to trunk,
   and those stacked above it, plus the same for each branch `--parent`,
@@ -3819,9 +3815,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`ccx vcs stack rebase` batches pull request reads over GraphQL.**
   `stack submit`, `stack restack`, `stack continue`, and
   `ccx vcs ship --tip-only` use the same read on the Graphite lane. On
-  2026-09-30, parallel lanes in Forge-AI/monorepo exhausted their shared
+  2026-09-30, parallel lanes in acme/app exhausted their shared
   token's REST budget. `ship --tip-only` and `stack rebase` failed with
-  `API rate limit exceeded for user ID 709645` (HTTP `403`), while GraphQL
+  `API rate limit exceeded for user ID 123456` (HTTP `403`), while GraphQL
   had 4999/5000 points left.
 
   Queries of up to 40 branches now replace the REST reads per branch,
@@ -4237,7 +4233,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`repo find` bounds the walk behind its ignore disclosure.** The footer
   naming how many ignored files a glob also matched came from a second walk of
-  the whole tree with the ignore chain switched off. On a monorepo carrying
+  the whole tree with the ignore chain switched off. On a large repository carrying
   nested checkouts and `node_modules`, that one number cost 67-73 s of CPU,
   56 s of it in the kernel. The walk now stops after 50,000 files, and the line
   reports a floor — `3+ ignored files hidden (scan capped)` — rather than a
@@ -4249,7 +4245,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A warm semantic index no longer rewrites its whole cache.** `index.Load`
   stored unconditionally. A fully warm hit re-marshalled the chunk corpus and
-  the vector matrix and reinstalled them — 295 MB on a large monorepo — to
+  the vector matrix and reinstalled them — 295 MB on a large repository — to
   write bytes identical to the ones already on disk. It now stores only when
   the build differs from the manifest it read.
 
@@ -4750,7 +4746,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
   The resident index cache is now a two-entry LRU that drops an index unused for
   fifteen minutes and returns the pages to the OS, so an abandoned session stops
-  holding a monorepo index.
+  holding a large repository index.
 
   Search results are byte-identical, verified query by query against the
   previous release and by the existing parity and determinism suites. The BM25
@@ -4882,7 +4878,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - **Ship runs the repository's hooks only where the commit lands straight on
   trunk.** It ran prek before every commit, on a branch bound for a pull request
-  as readily as on trunk, so a monorepo's suite — formatters, linters, pipeline
+  as readily as on trunk, so a large repository's suite — formatters, linters, pipeline
   codegen, minutes of it cold — was paid twice for one verdict: once locally, and
   again in the CI that grades the pull request. Ship now reads the decision it
   already made about where the commit goes. A commit appended to trunk is the one
@@ -4996,7 +4992,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   after the commit rather than a refusal before it.)
 - **`ccx vcs ship` ran the repo's pre-commit hooks in total silence.** The first
   prek pass was spawned with a nil writer, which routes the child to
-  `/dev/null`, so a hook suite that takes minutes — a monorepo's formatters,
+  `/dev/null`, so a hook suite that takes minutes — a large repository's formatters,
   linters, and pipeline codegen — reported nothing at all while it ran, and
   `--no-watch` did not shorten it, since it drops only the CI watch at the very
   end. That pass now streams to stderr on a terminal, with a lead-in line

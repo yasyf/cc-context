@@ -1,6 +1,6 @@
 ---
 name: ccx
-description: Token-bounded code, diff, and web reads. Use on "read this file", "where is X", "find the Y function", "search the code for", "show me the diff", "fetch this page", any command that emits JSON, and before Read, cat, sed, grep, git diff, find, or WebFetch.
+description: Token-bounded code, diff, and web reads. Use on "read this file", "where is X", "find the Y function", "search the code for", "show me the diff", "fetch this page", any command that emits JSON, and before cat, sed, grep, git diff, find, or curl page dumps.
 ---
 
 # ccx — compact codebase context
@@ -21,8 +21,8 @@ the distilled result — and whenever you need web content: reading or fetching
 a web page or docs URL, or asking a question of a page. Also triggers on "how
 does Z work", "what calls this", "change line N", "replace this span", "filter
 this output", "for each file", "combine results from", "read these docs", and
-"what does the page say about X". Reach for ccx before Read, cat, sed, grep,
-git diff, ls -R, find, WebFetch, or a curl page dump, since the guard hooks
+"what does the page say about X". Reach for ccx before cat, sed, grep,
+git diff, ls -R, find, or a curl page dump, since the guard hooks
 rewrite or flag those on anything token-heavy.
 
 **Boundary for complete sets:** bounded views optimize for precision, not
@@ -85,7 +85,7 @@ or when output reports withheld content, read [reference/read-edit.md](reference
   distilled value; `ccx format -- <cmd>` (or pipe) emits the leanest accurate
   encoding for JSON/NDJSON. Full reference: [reference/exec.md](reference/exec.md).
 - **Session documents:** `ccx session docs [<session-id>] [--json]` (MCP:
-  `list_created_documents`) lists every markdown file a Claude session wrote,
+  `list_created_documents`) lists every markdown file the session wrote,
   newest first, from captain-hook session state.
 
 ## Reader subagents

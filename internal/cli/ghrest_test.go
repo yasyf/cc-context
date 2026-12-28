@@ -97,7 +97,7 @@ func TestStackQueryPRsReadsOverRESTWhenGraphQLCannotAnswer(t *testing.T) {
 				ghRoute{argv: ghNewestPullArgv(openBranch), stdout: loadGHGolden(t, "rest-pulls-head-open").stdout},
 				ghRoute{argv: []string{"api", "repos/{owner}/{repo}/pulls/13982"}, stdout: loadGHGolden(t, "rest-pull-open").stdout},
 			)
-			branches := []string{"fix-ship-help-graphite-demote", "yasyf/transcript-ccx-issues", "stack-rebase-per-root", "no-such-branch", openBranch}
+			branches := []string{"fix-ship-help-graphite-demote", "feat/transcript-ccx-issues", "stack-rebase-per-root", "no-such-branch", openBranch}
 			prs, err := stackQueryPRs(f.Context(), render.Dir(f.Dir), "main", branches)
 			if err != nil {
 				t.Fatalf("stackQueryPRs: %v", err)
@@ -110,7 +110,7 @@ func TestStackQueryPRsReadsOverRESTWhenGraphQLCannotAnswer(t *testing.T) {
 			}
 			for branch, w := range map[string]want{
 				"fix-ship-help-graphite-demote": {3, "MERGED", statusUnknown, true},
-				"yasyf/transcript-ccx-issues":   {2, "MERGED", statusUnknown, true},
+				"feat/transcript-ccx-issues":    {2, "MERGED", statusUnknown, true},
 				"stack-rebase-per-root":         {64, "CLOSED", statusUnknown, false},
 				openBranch:                      {13982, "OPEN", "CONFLICTING", false},
 			} {

@@ -197,8 +197,8 @@ func TestVcsStatusReadsAConflictFromRESTWhileGraphQLIsRateLimited(t *testing.T) 
 	f := infoGTRepo(t, downstackOne...)
 	writeExecutable(t, filepath.Join(f.ShimBin, "gh"), "#!/bin/sh\n"+vcstest.RecordArgv("gh")+`case "$*" in
   "api graphql"*) printf 'GraphQL: API rate limit already exceeded for user ID 1.\n' >&2; exit 1 ;;
-  *"/pulls?head="*) printf '[{"number":31511,"state":"open"}]' ;;
-  *"/pulls/31511") printf '{"number":31511,"html_url":"https://github.com/yasyf/cc-context/pull/31511","state":"open","draft":false,"body":"Context","changed_files":3,"merged_at":null,"mergeable":false,"mergeable_state":"dirty","base":{"ref":"main"},"head":{"sha":"7729a0ad0000000000000000000000000000000"},"labels":[]}' ;;
+  *"/pulls?head="*) printf '[{"number":711,"state":"open"}]' ;;
+  *"/pulls/711") printf '{"number":711,"html_url":"https://github.com/yasyf/cc-context/pull/711","state":"open","draft":false,"body":"Context","changed_files":3,"merged_at":null,"mergeable":false,"mergeable_state":"dirty","base":{"ref":"main"},"head":{"sha":"7729a0ad0000000000000000000000000000000"},"labels":[]}' ;;
   *) printf 'fake gh: unmatched argv: %s\n' "$*" >&2; exit 2 ;;
 esac
 `)
@@ -222,8 +222,8 @@ esac
 		t.Fatalf("branches = %+v, want the one branch carrying its pull request", got.Branches)
 	}
 	b := got.Branches[0]
-	if b.PR.Number != 31511 || b.PR.State != "OPEN" || b.PR.Mergeable != "CONFLICTING" || b.PR.MergeState != "DIRTY" || b.PR.Files != 3 {
-		t.Errorf("PR = %+v, want #31511 open, conflicting, dirty, 3 files", b.PR)
+	if b.PR.Number != 711 || b.PR.State != "OPEN" || b.PR.Mergeable != "CONFLICTING" || b.PR.MergeState != "DIRTY" || b.PR.Files != 3 {
+		t.Errorf("PR = %+v, want #711 open, conflicting, dirty, 3 files", b.PR)
 	}
 	if want := []string{"the branch conflicts with its base"}; !slices.Equal(b.Blockers, want) {
 		t.Errorf("Blockers = %q, want %q", b.Blockers, want)
@@ -347,8 +347,8 @@ func TestStatusMergeabilityBlockers(t *testing.T) {
 	}{
 		{"parent landed", statusPR{Mergeability: "NEEDS_RESTACK__BASE_BRANCH_MERGED"}, []string{"graphite needs a restack: the parent landed — run ccx vcs stack submit"}},
 		{"needs a restack", statusPR{Mergeability: "NEEDS_RESTACK"}, []string{"graphite needs a restack — run ccx vcs stack submit"}},
-		{"waiting on a reported pull request", statusPR{Mergeability: "WAITING_ON_DOWNSTACK", Downstack: 31124}, []string{"graphite is waiting on downstack #31124"}},
-		{"waiting on an unreported branch", statusPR{Mergeability: "WAITING_ON_DOWNSTACK", Base: "yasyf/s4"}, []string{"graphite is waiting on the downstack below yasyf/s4"}},
+		{"waiting on a reported pull request", statusPR{Mergeability: "WAITING_ON_DOWNSTACK", Downstack: 624}, []string{"graphite is waiting on downstack #624"}},
+		{"waiting on an unreported branch", statusPR{Mergeability: "WAITING_ON_DOWNSTACK", Base: "alice/s4"}, []string{"graphite is waiting on the downstack below alice/s4"}},
 		{"ready as a stack", statusPR{Mergeability: "READY_TO_MERGE_AS_STACK"}, nil},
 		{"untracked", statusPR{}, nil},
 	}
@@ -364,11 +364,11 @@ func TestStatusMergeabilityBlockers(t *testing.T) {
 
 func TestStatusFillMergeabilityNamesTheDownstackPullRequest(t *testing.T) {
 	t.Parallel()
-	_, client := stubGraphiteMergeability(t, map[int]string{31124: "NEEDS_RESTACK__BASE_BRANCH_MERGED", 31126: "WAITING_ON_DOWNSTACK"})
-	st := vcsStatus{Repo: "Forge-AI/monorepo", Branches: []statusBranch{
-		{Name: "s3", PR: &statusPR{Number: 31100, State: "MERGED", Base: "dev"}},
-		{Name: "s4", PR: &statusPR{Number: 31124, State: "OPEN", Base: "dev"}},
-		{Name: "s5", PR: &statusPR{Number: 31126, State: "OPEN", Base: "s4"}},
+	_, client := stubGraphiteMergeability(t, map[int]string{624: "NEEDS_RESTACK__BASE_BRANCH_MERGED", 626: "WAITING_ON_DOWNSTACK"})
+	st := vcsStatus{Repo: "acme/app", Branches: []statusBranch{
+		{Name: "s3", PR: &statusPR{Number: 600, State: "MERGED", Base: "dev"}},
+		{Name: "s4", PR: &statusPR{Number: 624, State: "OPEN", Base: "dev"}},
+		{Name: "s5", PR: &statusPR{Number: 626, State: "OPEN", Base: "s4"}},
 	}}
 	statusFillMergeability(withGTAPI(t.Context(), client), &st)
 	got := make([]statusPR, 0, len(st.Branches))
@@ -376,9 +376,9 @@ func TestStatusFillMergeabilityNamesTheDownstackPullRequest(t *testing.T) {
 		got = append(got, *b.PR)
 	}
 	want := []statusPR{
-		{Number: 31100, State: "MERGED", Base: "dev"},
-		{Number: 31124, State: "OPEN", Base: "dev", Mergeability: "NEEDS_RESTACK__BASE_BRANCH_MERGED"},
-		{Number: 31126, State: "OPEN", Base: "s4", Mergeability: "WAITING_ON_DOWNSTACK", Downstack: 31124},
+		{Number: 600, State: "MERGED", Base: "dev"},
+		{Number: 624, State: "OPEN", Base: "dev", Mergeability: "NEEDS_RESTACK__BASE_BRANCH_MERGED"},
+		{Number: 626, State: "OPEN", Base: "s4", Mergeability: "WAITING_ON_DOWNSTACK", Downstack: 624},
 	}
 	if !reflect.DeepEqual(got, want) || st.GTError != "" {
 		t.Errorf("pull requests = %+v (graphite error %q), want %+v", got, st.GTError, want)
@@ -480,7 +480,7 @@ func TestStatusRequiredMatchesTheBase(t *testing.T) {
 	}{
 		{"dev", []string{"buildkite/tests"}},
 		{"release/1.2", []string{"buildkite/release"}},
-		{"yasyf/some-stacked-branch", nil},
+		{"alice/some-stacked-branch", nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.base, func(t *testing.T) {
@@ -511,8 +511,8 @@ func TestStatusBlockersNamesEveryHold(t *testing.T) {
 				{Name: "ai-review", State: "FAILURE"},
 			},
 			Reviews: []statusReview{
-				{Author: "forge-pr-reviewer", Bot: true, State: "APPROVED", Commit: "434c1117a", Stale: true},
-				{Author: "yasyf", State: "APPROVED", Commit: "8259d97ba"},
+				{Author: "review-bot", Bot: true, State: "APPROVED", Commit: "434c1117a", Stale: true},
+				{Author: "alice", State: "APPROVED", Commit: "8259d97ba"},
 			},
 			Queue: &statusQueue{
 				Phase:   mqPhaseQueued,
@@ -525,7 +525,7 @@ func TestStatusBlockersNamesEveryHold(t *testing.T) {
 		"sits off its parent — run ccx vcs stack restack",
 		"the merge queue is holding 861f15e6, so 1 commit would not land",
 		"required check buildkite/tests is failure",
-		"forge-pr-reviewer's approval is stale — it was cast on 434c1117",
+		"review-bot's approval is stale — it was cast on 434c1117",
 	}
 	if got := statusBlockers(branch); !slices.Equal(got, want) {
 		t.Errorf("statusBlockers() = %q, want %q", got, want)

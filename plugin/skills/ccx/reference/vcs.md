@@ -152,8 +152,8 @@ ccx vcs ship -m "fix: x" --budget 0                            # uncapped failur
   - Summary line + `workflow · conclusion · duration · url` /
     `context · state · url` + failing jobs and `--budget`-capped `--log-failed`
     excerpt with `full log:` pointer.
-  - `CI failure`: run or check went red (hand off to `cc-context:ci-triage` if
-    the excerpt isn't enough).
+  - `CI failure`: run or check went red (inspect the full log, or delegate to
+    `cc-context:ci-triage` on hosts that load reader subagents).
   - `CI unconfirmed`: Buildkite passed as a redundant skip with no full run on
     a PR above holding the head.
   - `CI error`: watch infra failed after a successful push (resume using the

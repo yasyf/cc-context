@@ -16,7 +16,7 @@ func stackChildOfDeletedParent(t *testing.T, base string) (*vcstest.Fixture, str
 	shipGTStack(t, f, "gone", "child")
 	mustRun(t, f.Env(), f.Dir, "git", "push", "-q", "origin", "gone", "child")
 	mustRun(t, f.Env(), f.Dir, "git", "push", "-q", "origin", "--delete", "gone")
-	stubStackPRs(t, f, map[string]*stackPR{"child": {Number: 42803, Title: "child", State: "OPEN", Base: base}})
+	stubStackPRs(t, f, map[string]*stackPR{"child": {Number: 803, Title: "child", State: "OPEN", Base: base}})
 	commonDir, err := gtCommonDir(t.Context(), render.Dir(f.Dir), "test")
 	if err != nil {
 		t.Fatal(err)

@@ -122,15 +122,15 @@ class TestRenderSource:
         assert RenderSource().check(make_evt(p, None)) is True
 
     def test_cc_skills_guides_warns(self) -> None:
-        root = Path("/Users/y/Code/cc-skills")
+        root = Path("/tmp/work/cc-skills")
         assert RenderSource().check(make_evt(root / "guides" / "go-style.md", root)) is True
 
     def test_guides_outside_cc_skills_allows(self) -> None:
-        root = Path("/Users/y/Code/cc-squash")
+        root = Path("/tmp/work/cc-squash")
         assert RenderSource().check(make_evt(root / "guides" / "go-style.md", root)) is False
 
     def test_cc_skills_non_guides_allows(self) -> None:
-        root = Path("/Users/y/Code/cc-skills")
+        root = Path("/tmp/work/cc-skills")
         assert RenderSource().check(make_evt(root / "README.md", root)) is False
 
     def test_unmanaged_source_allows(self, tmp_path: Path) -> None:
@@ -147,7 +147,7 @@ class TestCiRendered:
         repo = tmp_path / "cc-slack"
         guides_workflow(repo, "jobs:\n  guides:\n    uses: yasyf/cc-guides/.github/workflows/guides.yml@main\n")
         fragment = repo / ".claude" / "fragments" / "AGENTS.md" / "part-1.fragment.md"
-        assert CiRendered().check(make_evt(fragment, tmp_path / "monorepo")) is True
+        assert CiRendered().check(make_evt(fragment, tmp_path / "repo")) is True
 
     def test_artifact_reads_the_repo_root(self, tmp_path: Path) -> None:
         guides_workflow(tmp_path, "jobs:\n  pr-check:\n    steps:\n      - run: cc-guides pr-check origin/main\n")

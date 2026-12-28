@@ -328,7 +328,7 @@ func TestShipTracksABranchCutFromAnotherLanesPublishedHead(t *testing.T) {
 
 // TestShipDeepensAShallowCloneToShipOnABaseOnlyOriginHolds is a depth-1 clone
 // of main checked out on mine, whose open pull request bases it on theirs,
-// another lane's branch the clone never fetched: a cc-remote Sprite's checkout.
+// another lane's branch the clone never fetched, as in a remote worker checkout.
 // The dry run refused theirs as no local branch, and with theirs fetched by
 // hand found no common commit in the shallow clone; the ship cut theirs, then
 // replayed mine from the parent of its shallow boundary, which the clone lacks.
@@ -534,36 +534,36 @@ func shipNativeRestackedElsewhere(t *testing.T) *vcstest.Fixture {
 	recorded := shipHead(t, f)
 	writeShipFile(t, f.Dir, "plumbing.txt", "plumbing, rewritten elsewhere\n")
 	mustRun(t, f.Env(), f.Dir, "git", "commit", "-q", "-a", "--amend", "-m", "plumbing", "-m", "why plumbing")
-	shipGTUntracked(t, f, "sand")
-	shipGTUntracked(t, f, "anti-bot")
-	mustRun(t, f.Env(), f.Dir, "git", "push", "-q", "origin", "images", "plumbing", "sand", "anti-bot")
+	shipGTUntracked(t, f, "core")
+	shipGTUntracked(t, f, "edge")
+	mustRun(t, f.Env(), f.Dir, "git", "push", "-q", "origin", "images", "plumbing", "core", "edge")
 	common := filepath.Join(f.Dir, ".git")
 	if err := nativemeta.Init(f.Context(), common, "main"); err != nil {
 		t.Fatal(err)
 	}
 	api := stubGTAPI(t)
-	api.openPRs("images", "plumbing", "sand", "anti-bot")
+	api.openPRs("images", "plumbing", "core", "edge")
 	prs := map[string]*stackPR{}
-	for _, link := range []struct{ branch, parent string }{{"images", "main"}, {"plumbing", "images"}, {"sand", "plumbing"}, {"anti-bot", "sand"}} {
+	for _, link := range []struct{ branch, parent string }{{"images", "main"}, {"plumbing", "images"}, {"core", "plumbing"}, {"edge", "core"}} {
 		head := gitAt(t, f.Env(), f.Dir, "rev-parse", link.branch)
 		base := gitAt(t, f.Env(), f.Dir, "rev-parse", link.parent)
 		switch link.branch {
 		case "images":
 			base = trunk
-		case "sand":
+		case "core":
 			base = recorded
 		}
 		if err := nativemeta.AdoptRoot(f.Context(), common, link.branch, link.parent, base, head); err != nil {
 			t.Fatal(err)
 		}
-		api.bases[link.branch], api.stacks[link.branch] = link.parent, 53276
+		api.bases[link.branch], api.stacks[link.branch] = link.parent, 3276
 		prs[link.branch] = &stackPR{Number: api.prs[link.branch], Title: link.branch, State: "OPEN", Base: link.parent, Head: head, Mergeable: "MERGEABLE"}
 	}
 	f.Decorate(api.ctx)
 	stubStackPRs(t, f, prs)
 	stackAdvanceTrunk(t, f, "upstream.txt", "upstream\n")
-	mustRun(t, f.Env(), f.Dir, "git", "switch", "-q", "sand")
-	mustRun(t, f.Env(), f.Dir, "git", "worktree", "add", "-q", f.WorktreePath("anti-bot"), "anti-bot")
+	mustRun(t, f.Env(), f.Dir, "git", "switch", "-q", "core")
+	mustRun(t, f.Env(), f.Dir, "git", "worktree", "add", "-q", f.WorktreePath("edge"), "edge")
 	return f
 }
 
@@ -580,7 +580,7 @@ func TestShipPlansOnlyTheMidStackBranchAnotherCheckoutRestacked(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			f := shipNativeRestackedElsewhere(t)
 			published := map[string]string{}
-			for _, branch := range []string{"images", "plumbing", "sand", "anti-bot"} {
+			for _, branch := range []string{"images", "plumbing", "core", "edge"} {
 				published[branch] = gitAt(t, f.Env(), f.RemoteDir, "rev-parse", branch)
 			}
 			shipGTReady(t, f)
@@ -589,13 +589,13 @@ func TestShipPlansOnlyTheMidStackBranchAnotherCheckoutRestacked(t *testing.T) {
 			report := dryRunReport(t, f, args...)
 			for _, label := range []string{"rewrites", "refuses"} {
 				if got := dryRunValues(report, label); len(got) != 0 {
-					t.Errorf("%s = %q, want none: sand sits on plumbing's head and images stays where its pull request merges\n%s", label, got, report)
+					t.Errorf("%s = %q, want none: core sits on plumbing's head and images stays where its pull request merges\n%s", label, got, report)
 				}
 			}
 			carried := !slices.Contains(tt.flags, "--tip-only")
 			var want []string
 			if carried {
-				want = []string{"anti-bot"}
+				want = []string{"edge"}
 			}
 			if got := dryRunBranches(report, "restack"); !slices.Equal(got, want) {
 				t.Errorf("restack = %q, want %q\n%s", got, want, report)
@@ -606,21 +606,21 @@ func TestShipPlansOnlyTheMidStackBranchAnotherCheckoutRestacked(t *testing.T) {
 			}
 			for _, branch := range []string{"images", "plumbing"} {
 				if got := gitAt(t, f.Env(), f.RemoteDir, "rev-parse", branch); got != published[branch] {
-					t.Errorf("origin %s moved from %s to %s, want sand pushed alone", branch, published[branch], got)
+					t.Errorf("origin %s moved from %s to %s, want core pushed alone", branch, published[branch], got)
 				}
 			}
-			if carried != stackOnto(t, f, "sand", "anti-bot") {
-				t.Errorf("anti-bot on the shipped sand = %t, want %t", !carried, carried)
+			if carried != stackOnto(t, f, "core", "edge") {
+				t.Errorf("edge on the shipped core = %t, want %t", !carried, carried)
 			}
-			if got, want := gitAt(t, f.Env(), f.WorktreePath("anti-bot"), "rev-parse", "HEAD"), gitAt(t, f.Env(), f.Dir, "rev-parse", "anti-bot"); got != want {
-				t.Errorf("the working copy holding anti-bot is at %s, want anti-bot's %s", got, want)
+			if got, want := gitAt(t, f.Env(), f.WorktreePath("edge"), "rev-parse", "HEAD"), gitAt(t, f.Env(), f.Dir, "rev-parse", "edge"); got != want {
+				t.Errorf("the working copy holding edge is at %s, want edge's %s", got, want)
 			}
-			below := published["sand"]
+			below := published["core"]
 			if tt.amend {
 				below = published["plumbing"]
 			}
-			if got := gitAt(t, f.Env(), f.RemoteDir, "rev-parse", "sand^"); got != below {
-				t.Errorf("origin sand^ = %s, want %s: sand's own commit kept where it was, not replayed", got, below)
+			if got := gitAt(t, f.Env(), f.RemoteDir, "rev-parse", "core^"); got != below {
+				t.Errorf("origin core^ = %s, want %s: core's own commit kept where it was, not replayed", got, below)
 			}
 		})
 	}

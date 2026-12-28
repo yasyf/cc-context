@@ -459,13 +459,13 @@ func TestShipGateUnansweredProbeKeepsTheLane(t *testing.T) {
 
 // miseRefusal is what mise's gt shim printed, exit 1, when asked to run gt auth
 // in a thin store whose mise.toml it did not trust.
-const miseRefusal = "mise ERROR error parsing config file: ~/.claude/stores/3c2012728a12/monorepo/mise.toml\n" +
-	"mise ERROR Config files in ~/.claude/stores/3c2012728a12/monorepo/mise.toml are not trusted.\n" +
+const miseRefusal = "mise ERROR error parsing config file: ~/.claude/stores/3c2012728a12/app/mise.toml\n" +
+	"mise ERROR Config files in ~/.claude/stores/3c2012728a12/app/mise.toml are not trusted.\n" +
 	"Trust them with `mise trust`. See https://mise.jdx.dev/cli/trust.html for more information.\n" +
 	"mise ERROR Version: 2026.9.15 macos-arm64 (2026-09-27)\n" +
 	"mise ERROR Run with --verbose or MISE_VERBOSE=1 for more information\n"
 
-const miseRefusalNote = "gt could not start here: mise ERROR error parsing config file: ~/.claude/stores/3c2012728a12/monorepo/mise.toml"
+const miseRefusalNote = "gt could not start here: mise ERROR error parsing config file: ~/.claude/stores/3c2012728a12/app/mise.toml"
 
 func miseRefusalScript(t *testing.T) string {
 	t.Helper()

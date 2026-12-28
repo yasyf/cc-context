@@ -267,8 +267,8 @@ func TestVcsPushServerRestackWithNoRemoteHead(t *testing.T) {
 	}
 }
 
-// vcsPushQueueReplay is #31266: parent squash-landed as "test: 🧪 parent
-// (#7)", the merge queue then replayed parent's own commit onto the new trunk
+// vcsPushQueueReplay covers a parent squash-landed as "test: 🧪 parent
+// (#7)", where the merge queue then replayed parent's own commit onto the new trunk
 // beneath feat's, and feat itself already sits on that trunk without it. It
 // returns the queue's head and feat's.
 func vcsPushQueueReplay(t *testing.T, f *vcstest.Fixture, landed string) (string, string) {
@@ -569,10 +569,10 @@ func TestVcsPushKeepsAParentGraphiteRestackedOnTheRemote(t *testing.T) {
 	}
 }
 
-// TestVcsPushKeepsAParentReplayedPastItsStaleTrackingRef is #44843 in
-// Forge-AI/monorepo: Graphite replayed the parent on the remote, the branch was
-// pushed onto that head, and this clone's tracking ref for the parent still held
-// the old one, so push re-tracked the branch off its live parent.
+// TestVcsPushKeepsAParentReplayedPastItsStaleTrackingRef covers Graphite
+// replaying the parent on the remote, the branch being pushed onto that head,
+// and this clone's tracking ref for the parent still holding the old one, so
+// push used to re-track the branch off its live parent.
 func TestVcsPushKeepsAParentReplayedPastItsStaleTrackingRef(t *testing.T) {
 	f := shipGTRepo(t)
 	shipGTStack(t, f, "a", "b", "c")
@@ -659,17 +659,17 @@ func TestVcsPushRefusesAChildOffItsParentsPushedHead(t *testing.T) {
 	}
 }
 
-// TestPushAndShipRefuseARebaseStoppedOnItsBase is Forge-AI/monorepo#50894: a
-// rebase of a branch with an open pull request stopped on a conflict in its first
-// commit, HEAD sat on the base, and a force push from there set the pull
-// request's head to its base, which GitHub closed.
+// TestPushAndShipRefuseARebaseStoppedOnItsBase covers a rebase of a branch
+// with an open pull request stopping on a conflict in its first commit, leaving
+// HEAD on the base, where a force push from there would set the pull request's
+// head to its base and cause GitHub to close it.
 func TestPushAndShipRefuseARebaseStoppedOnItsBase(t *testing.T) {
 	f := shipRepo(t, vcstest.Remote())
 	writeShipGH(t, f)
 	mustRun(t, f.Env(), f.Dir, "git", "switch", "-qc", "feature")
 	published := pushCommit(t, f, "f.txt", "feature\n", "test: 🧪 feature")
 	mustRun(t, f.Env(), f.Dir, "git", "push", "-q", "origin", "feature")
-	t.Setenv("GH_PULLS_JSON", ghOpenPullAt(t, 50894, published, "main"))
+	t.Setenv("GH_PULLS_JSON", ghOpenPullAt(t, 894, published, "main"))
 	shipDivergeRemote(t, f, "main", "f.txt", "upstream\n")
 	mustRun(t, f.Env(), f.Dir, "git", "fetch", "-q", "origin")
 	base := gitAt(t, f.Env(), f.Dir, "rev-parse", "refs/remotes/origin/main")
@@ -702,9 +702,9 @@ func TestPushAndShipRefuseARebaseStoppedOnItsBase(t *testing.T) {
 	}
 }
 
-// TestPushRefusesAHeadThePullRequestsBaseHolds is Forge-AI/monorepo#50896: the
-// first push of a branch reset to dev's tip gave its open pull request no
-// commits over its base, and GitHub closed it.
+// TestPushRefusesAHeadThePullRequestsBaseHolds covers the first push of a
+// branch reset to its base's tip giving its open pull request no commits over
+// its base, which causes GitHub to close it.
 func TestPushRefusesAHeadThePullRequestsBaseHolds(t *testing.T) {
 	for _, tt := range []struct {
 		name  string
@@ -732,11 +732,11 @@ func TestPushRefusesAHeadThePullRequestsBaseHolds(t *testing.T) {
 			f, base := tt.build(t)
 			writeShipGH(t, f)
 			published := shipRemoteTip(t, f, "origin", "feature")
-			t.Setenv("GH_PULLS_JSON", ghOpenPullAt(t, 50896, published, base))
+			t.Setenv("GH_PULLS_JSON", ghOpenPullAt(t, 896, published, base))
 			shipResetLog(t, f)
 
 			_, err := runVcsPushCmd(f.Context(), t)
-			want := fmt.Sprintf("push: origin/%s already holds the head this push would give feature, so pull request #50896 https://github.com/yasyf/cc-context/pull/50896 would carry no commits over its base %s", base, base)
+			want := fmt.Sprintf("push: origin/%s already holds the head this push would give feature, so pull request #896 https://github.com/yasyf/cc-context/pull/896 would carry no commits over its base %s", base, base)
 			if err == nil || !strings.Contains(err.Error(), want) {
 				t.Fatalf("push = %v, want %q", err, want)
 			}
