@@ -396,7 +396,7 @@ class TestPiToolAliases:
         assert hits[0][1].action is Action.warn
         assert hits[0][2] is not None
         assert "ccx format" in hits[0][2]["additional_context"]
-        assert len(hits[0][2]["additional_context"].encode("utf-8")) <= json_guards.JSON_NUDGE_MAX_BYTES
+        assert 0 < len(hits[0][2]["additional_context"].encode("utf-8")) <= 96
 
         dispatch_pi(
             json_guards,
@@ -438,7 +438,7 @@ class TestPiToolAliases:
         assert len(fresh_hits) == 1
         assert fresh_hits[0][1].action is Action.warn
         assert fresh_hits[0][2] is not None
-        assert len(fresh_hits[0][2]["additional_context"].encode("utf-8")) <= json_guards.JSON_NUDGE_MAX_BYTES
+        assert 0 < len(fresh_hits[0][2]["additional_context"].encode("utf-8")) <= 96
 
 
 class TestPiDaemonAndMcpTools:

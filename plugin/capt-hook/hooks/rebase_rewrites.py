@@ -18,10 +18,15 @@ from captain_hook import (
     rewrite_command_occurrences,
 )
 
-from .common import ccx_bin, ccx_supports, spells_argv
+from .common import ccx_bin, ccx_supports, first_sight, rewrote_text, spells_argv
 
 if TYPE_CHECKING:
     from cc_transcript.command import Occurrence
+
+REBASE_NOTE = rewrote_text(
+    "ccx vcs rebase -- <git rebase args>",
+    "same arguments and exit code, after it deepens this shallow clone to the merge base",
+)
 
 SHALLOW = {"git -C /usr rev-parse --is-shallow-repository": "true\n"}
 
@@ -50,7 +55,7 @@ def rebase_visit(evt: PreToolUseEvent, occ: Occurrence, ctx: WalkContext) -> Rew
         return None
     return Rewritten(
         " ".join([shlex.quote(ccx), "vcs", "rebase", "--", *(word.raw for word in command.words[2:])]),
-        note=None,
+        note=first_sight(evt, REBASE_NOTE),
     )
 
 

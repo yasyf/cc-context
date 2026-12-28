@@ -23,7 +23,7 @@ from captain_hook import (
     rewrite_command_occurrences,
 )
 
-from .common import LITERAL_SAFE, SHELL_TOOLS, ccx_supports
+from .common import LITERAL_SAFE, SHELL_TOOLS, ccx_supports, first_sight
 from .search_common import (
     CONTEXT_OPTIONS,
     DEP_STEER,
@@ -46,6 +46,7 @@ from .search_common import (
     resolve_operand,
     resolved_is_dir,
     scratch_tree,
+    search_note,
     targets_dependency,
     targets_transcript,
     unparsed,
@@ -389,7 +390,7 @@ def grep_visit(evt: PreToolUseEvent, occ: Occurrence, ctx: WalkContext) -> Rewri
         return None
     if (parsed := grep_parse(call)) is None or (text := build_ccx_grep(parsed)) is None or not ctx.spliceable:
         return None
-    return Rewritten(text, note=None)
+    return Rewritten(text, note=first_sight(evt, search_note(parsed)))
 
 
 @on(

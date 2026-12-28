@@ -38,7 +38,6 @@ from .common import (
     load_shapes,
     looks_like_json,
     record_shape,
-    rewrote_note,
     runs_ccx,
     spells_argv,
 )
@@ -47,8 +46,6 @@ if TYPE_CHECKING:
     from cc_transcript.command import Occurrence
 
 JSON_NUDGE_KEY = "seen-emitting-json"
-JSON_NUDGE_MESSAGE = "This command emits JSON. Wrap it with `ccx format -- <cmd>` to save tokens."
-JSON_NUDGE_MAX_BYTES = 96
 
 
 def wraps(occ: Occurrence) -> bool:
@@ -73,7 +70,6 @@ def wrap_json(evt: BaseHookEvent, occ: Occurrence) -> str | None:
 rewrite_command_occurrences(
     skip_if=[Annotated("raw")],
     to=wrap_json,
-    note=rewrote_note("ccx format -- <cmd>", "same data, re-encoded to its leanest shape"),
     tests={
         Input(command="gh pr list --json number"): Rewrite(pattern="vcs gh -- pr list --json number"),
         Input(command="kubectl get pods -o json"): Rewrite(pattern="format -- kubectl get pods -o json"),
@@ -159,7 +155,7 @@ class SeenEmittingJson(CustomCommandLineCondition):
 
 
 nudge(
-    JSON_NUDGE_MESSAGE,
+    "This command emits JSON. Wrap it with `ccx format -- <cmd>` to save tokens.",
     only_if=[Tool(*SHELL_TOOLS), SeenEmittingJson()],
     events=Event.PreToolUse,
     max_fires=1,

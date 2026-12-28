@@ -80,8 +80,6 @@ MAIN_CONTEXT = "main"
 
 NOTE_SCOPE = "ccx-note"
 
-MAX_NOTE_BYTES = 180
-
 
 def context_key(evt: BaseHookEvent) -> str:
     return f"agent:{evt.agent_id}" if evt.is_subagent else MAIN_CONTEXT
@@ -100,7 +98,7 @@ def rewrote_text(dst: str, gain: str = "same output, token-bounded") -> str:
 
 
 def rewrote_note(dst: str, gain: str = "same output, token-bounded") -> Callable[..., str | None]:
-    return lambda *_: None
+    return once_note(rewrote_text(dst, gain))
 
 
 def call_of(evt: BaseHookEvent, occ: Occurrence) -> Call:

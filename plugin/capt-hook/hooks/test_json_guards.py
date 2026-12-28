@@ -39,7 +39,7 @@ from hooks.common import (
     load_shapes,
     record_shape,
 )
-from hooks.json_guards import JSON_NUDGE_MAX_BYTES, JSON_NUDGE_MESSAGE, SeenEmittingJson, record_json_shape, wraps
+from hooks.json_guards import SeenEmittingJson, record_json_shape, wraps
 
 
 @pytest.fixture(autouse=True)
@@ -396,7 +396,7 @@ class TestSeenEmittingJson:
         assert cond.check_command_line(first, first.cmd.line)
         assert not cond.check_command_line(second, second.cmd.line)
 
-    def test_distinct_recorded_shapes_and_subagents_fire_once_per_session(self, tmp_path: Path) -> None:
+    def test_distinct_shapes_and_subagent_share_session_cap(self, tmp_path: Path) -> None:
         record_shape(fake_evt(), shape("gh issue view 123"))
         record_shape(fake_evt(), shape("terraform output"))
         cond = SeenEmittingJson()
@@ -407,15 +407,6 @@ class TestSeenEmittingJson:
         assert cond.check_command_line(first, first.cmd.line)
         assert not cond.check_command_line(other, other.cmd.line)
         assert not cond.check_command_line(subagent, subagent.cmd.line)
-
-        fresh = tmp_path / "s2"
-        fresh_first = self.pre_event("terraform output", fresh)
-        fresh_repeat = self.pre_event("gh issue view 123", fresh)
-        assert cond.check_command_line(fresh_first, fresh_first.cmd.line)
-        assert not cond.check_command_line(fresh_repeat, fresh_repeat.cmd.line)
-
-    def test_nudge_message_respects_utf8_byte_bound(self) -> None:
-        assert 0 < len(JSON_NUDGE_MESSAGE.encode("utf-8")) <= JSON_NUDGE_MAX_BYTES
 
     def test_recorded_shape_fires_again_in_new_session(self, tmp_path: Path) -> None:
         record_shape(fake_evt(), shape("terraform output"))
