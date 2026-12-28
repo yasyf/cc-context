@@ -3,46 +3,46 @@
   "schema": 1,
   "name": "ccx",
   "kind": "release-binary",
-  "version": {"static": "0.96.74"},
+  "version": {"static": "0.96.75"},
   "platforms": {
     "macos-aarch64": {
-      "size": 19864681,
+      "size": 19864674,
       "hash": "sha256",
-      "digest": "21477d8f5fd52ef96d53ac2c8db0fa6cf5f02687a9bf5e5be274f1c4b813b1a1",
+      "digest": "758226ab674c27f3f8120e25915b8564e3dc601aa33a5089ae8beb86b9c8adaf",
       "format": "tar.gz",
       "path": "ccx",
       "providers": [
-        {"type": "github-release", "repo": "yasyf/cc-context", "tag": "v0.96.74", "name": "ccx_0.96.74_darwin_arm64.tar.gz"}
+        {"type": "github-release", "repo": "yasyf/cc-context", "tag": "v0.96.75", "name": "ccx_0.96.75_darwin_arm64.tar.gz"}
       ]
     },
     "macos-x86_64": {
-      "size": 21228266,
+      "size": 21228241,
       "hash": "sha256",
-      "digest": "97c1e9ee0220079182a6995dd0be64fe247453c47c68a672ffd72ba96bb52c4d",
+      "digest": "65bc65af3bb5a1962a1525bc9e690d973853d7fba8c06b14b982b543ba3c321f",
       "format": "tar.gz",
       "path": "ccx",
       "providers": [
-        {"type": "github-release", "repo": "yasyf/cc-context", "tag": "v0.96.74", "name": "ccx_0.96.74_darwin_amd64.tar.gz"}
+        {"type": "github-release", "repo": "yasyf/cc-context", "tag": "v0.96.75", "name": "ccx_0.96.75_darwin_amd64.tar.gz"}
       ]
     },
     "linux-x86_64": {
       "size": 20166263,
       "hash": "sha256",
-      "digest": "8f7828c0e38b2091ed93bdb2626b50023b6251947473e4ebd67e1693e3ad3707",
+      "digest": "f00ceb2f86ebaf9d3b240bef7fdd62cc068b7856bf25736ded39b6ea488040ac",
       "format": "tar.gz",
       "path": "ccx",
       "providers": [
-        {"type": "github-release", "repo": "yasyf/cc-context", "tag": "v0.96.74", "name": "ccx_0.96.74_linux_amd64.tar.gz"}
+        {"type": "github-release", "repo": "yasyf/cc-context", "tag": "v0.96.75", "name": "ccx_0.96.75_linux_amd64.tar.gz"}
       ]
     },
     "linux-aarch64": {
-      "size": 18853152,
+      "size": 18853158,
       "hash": "sha256",
-      "digest": "8d27bcee3b9d91bb589aa7ce8dc7a6e1d115dd53309a1da0ffa1f977f31ded66",
+      "digest": "46a98fc3fc0cf5c0eabf6ad2a8f81f8d7a18d6055616b0c6a2bfe5caef67e6fe",
       "format": "tar.gz",
       "path": "ccx",
       "providers": [
-        {"type": "github-release", "repo": "yasyf/cc-context", "tag": "v0.96.74", "name": "ccx_0.96.74_linux_arm64.tar.gz"}
+        {"type": "github-release", "repo": "yasyf/cc-context", "tag": "v0.96.75", "name": "ccx_0.96.75_linux_arm64.tar.gz"}
       ]
     }
   }
