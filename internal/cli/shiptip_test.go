@@ -231,7 +231,7 @@ func TestShipTipOnlyCommitsWithAncestorCheckedOut(t *testing.T) {
 func TestShipTipOnlyReadsAParentAnotherLaneRewroteLocally(t *testing.T) {
 	for _, tc := range []struct{ name, parent, tip string }{
 		{"one lane", "base", "feature"},
-		{"another lane's parent", "yasyf/chat-move-r4", "chat-move-r4c"},
+		{"another lane's parent", "alice/lane-a", "lane-a-child"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := shipGTRepo(t)
@@ -441,8 +441,8 @@ func TestShipBranchTipOnlyPushesTheParkedBaseWithTheBranch(t *testing.T) {
 	}
 }
 
-// TestShipKeepsAnApprovedParentOnlyRestackedLocally is ci-go's #25915: the parent
-// #25742 was restacked locally onto newer trunk without a push, GitHub had not
+// TestShipKeepsAnApprovedParentOnlyRestackedLocally covers a parent that was
+// restacked locally onto newer trunk without a push, where GitHub had not
 // computed its mergeability, and each ship from the child force-pushed the
 // parent and reset its approvals.
 func TestShipKeepsAnApprovedParentOnlyRestackedLocally(t *testing.T) {
@@ -462,7 +462,7 @@ func TestShipKeepsAnApprovedParentOnlyRestackedLocally(t *testing.T) {
 	stackAssertBaseKept(t, f, base)
 }
 
-// TestShipTipOnlyLeavesTheUpstackWhereItIs is release-5m's refusal: a
+// TestShipTipOnlyLeavesTheUpstackWhereItIs covers a refusal where a
 // --tip-only ship from the bottom of a stack replayed the branch above it onto
 // the new commit, and refused on that branch's conflict.
 func TestShipTipOnlyLeavesTheUpstackWhereItIs(t *testing.T) {
@@ -484,14 +484,14 @@ func TestShipTipOnlyLeavesTheUpstackWhereItIs(t *testing.T) {
 	}
 }
 
-// TestShipTipOnlyShipsOverADivergedGrandparent is platy-smarter's refusal: a
+// TestShipTipOnlyShipsOverADivergedGrandparent covers a refusal where a
 // --tip-only ship refused because a grandparent another lane owns had local
 // and published heads that diverged, though the dry run promised to push no
 // ancestor.
 func TestShipTipOnlyShipsOverADivergedGrandparent(t *testing.T) {
 	for _, tc := range []struct{ name, grandparent, parent, tip string }{
 		{"one lane", "since", "target", "refusals"},
-		{"ancestors of another lane", "yasyf/rth-since", "yasyf/rth-target", "platy-refusals"},
+		{"ancestors of another lane", "alice/base-a", "alice/mid-a", "tip-a"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := shipGTRepo(t)

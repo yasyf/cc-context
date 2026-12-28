@@ -1063,10 +1063,9 @@ func TestCarryReleaseTrailers(t *testing.T) {
 }
 
 // TestShipPRGTWritesTheNewestPR proves a branch resubmitted after its first
-// pull request merged has its body written onto the live one. Verified against
-// github.com/yasyf/cc-context, whose yasyf/transcript-ccx-issues head carries
-// PRs #1 and #2: overwriting the predecessor would leave the pull request under
-// review bodyless.
+// pull request merged has its body written onto the live one. When a reused
+// branch head carries PRs #1 and #2, overwriting the predecessor would leave
+// the pull request under review bodyless.
 func TestShipPRGTWritesTheNewestPR(t *testing.T) {
 	log, gt := setupShipGT(t, true)
 	gt.prs["feature"] = 9
@@ -1295,7 +1294,7 @@ func TestShipPRGTBackfill(t *testing.T) {
 	})
 }
 
-// TestShipPRGTOpensWithThePreparedBody is monorepo #33230: a ship that opened
+// TestShipPRGTOpensWithThePreparedBody covers a ship that opened
 // a pull request posted the commit message as its body and left the prepared
 // body to a restate after the submit, which a ship blocked past the submit
 // never reached. Each pull request the submit opens now carries the stated
@@ -1527,7 +1526,7 @@ func TestShipPRRestateRetryCarriesLiveReleaseTrailers(t *testing.T) {
 	})
 }
 
-// TestShipPRRestateFallsBackToGraphQL is the restate of acme/app#29086:
+// TestShipPRRestateFallsBackToGraphQL covers a restate where
 // a secondary rate limit refused the REST write while the GraphQL budget stood
 // open, so ship finishes it with updatePullRequest instead of failing.
 func TestShipPRRestateFallsBackToGraphQL(t *testing.T) {
