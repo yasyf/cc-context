@@ -1,48 +1,33 @@
-"""Tests for created-document recording, backfill, Jev picking, and post-compaction delivery."""
+"""Tests for created-document recording, backfill, and post-compaction summary."""
 
 from __future__ import annotations
 
-import json
 import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
-from captain_hook import Action, Event, Input
+from captain_hook import Action
 from captain_hook.app import _state
 from captain_hook.conditions import matches_conditions
 from captain_hook.context import HookContext
-from captain_hook.events import PostToolUseEvent, PreCompactEvent, SessionStartEvent, UserPromptSubmitEvent
+from captain_hook.events import PostToolUseEvent, SessionStartEvent
 from captain_hook.session import SessionStore
-from captain_hook.testing.helpers import fixture_file, input_to_event, stubbed_commands
-from spawnllm import Binary, BinaryAnswer, Decision
+from captain_hook.testing.helpers import fixture_file
 
 from hooks.documents import (
-    COMPACT_DECIDE_TIMEOUT,
-    DOCUMENT_PICK_CAP,
-    FALLBACK_DOCUMENT_CAP,
     CreatedDocument,
     CreatedDocuments,
-    DocumentPick,
     NeedsDocumentsBackfill,
-    PendingDocumentPick,
     backfill_documents,
     deliver_documents_on_compact,
-    deliver_documents_on_post_tool,
-    deliver_documents_on_prompt,
     extract_title,
-    mark_pending_document_pick,
     record_documents,
-    select_compact_documents,
 )
 
 SESSION_ID = "bb6d16c8-1111-4222-8333-444455556666"
-
-
-@pytest.fixture(autouse=True)
-def non_headless_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("CLAUDE_CODE_ENTRYPOINT", raising=False)
+SUMMARY_BYTE_BOUND = 200
 
 
 def make_ctx(session_dir: Path) -> HookContext:
@@ -83,31 +68,6 @@ def session_start_event(
     return SessionStartEvent(_raw=raw, ctx=make_ctx(session_dir))
 
 
-def prompt_event(
-    session_dir: Path,
-    *,
-    prompt: str = "continue",
-    agent_id: str | None = None,
-    session_id: str = SESSION_ID,
-) -> UserPromptSubmitEvent:
-    raw: dict[str, Any] = {"prompt": prompt, "session_id": session_id}
-    if agent_id is not None:
-        raw["agent_id"] = agent_id
-    return UserPromptSubmitEvent(_raw=raw, ctx=make_ctx(session_dir))
-
-
-def precompact_event(
-    session_dir: Path,
-    *,
-    agent_id: str | None = None,
-    session_id: str = SESSION_ID,
-) -> PreCompactEvent:
-    raw: dict[str, Any] = {"trigger": "auto", "session_id": session_id}
-    if agent_id is not None:
-        raw["agent_id"] = agent_id
-    return PreCompactEvent(_raw=raw, ctx=make_ctx(session_dir))
-
-
 def sample_doc(path: str, *, offset_minutes: int = 0, title: str = "Doc", recorded: bool = True) -> CreatedDocument:
     base = datetime(2026, 12, 9, 18, 0, tzinfo=UTC)
     return CreatedDocument(
@@ -116,13 +76,6 @@ def sample_doc(path: str, *, offset_minutes: int = 0, title: str = "Doc", record
         title=title,
         recorded=recorded,
     )
-
-
-def ledger_commands(rows: list[dict[str, Any]], *, ledger_id: str = "led-1") -> dict[str, str]:
-    return {
-        "cc-notes ledger list": json.dumps([{"id": ledger_id}]),
-        "cc-notes ledger show": json.dumps({"rows": rows}),
-    }
 
 
 def hook_spec(name: str):
@@ -319,347 +272,78 @@ class TestBackfill:
         assert by_path[str(shell_var)].recorded is False
 
 
-class TestJevPick:
-    def test_empty_documents_saves_nothing(self, tmp_path: Path) -> None:
-        inp = Input(
-            state=[CreatedDocuments()],
-            decide={"error": AssertionError("empty docs must not call decide")},
-        )
-        evt = input_to_event(Event.PreCompact, inp)
-        select_compact_documents(evt)
-        pick = evt.ctx.s.load(DocumentPick)
-        assert pick.done is False
-        assert pick.outcome is None
-
-    def test_picked_outcome_and_closed_commitments_excluded(self) -> None:
-        docs = [
-            sample_doc("/tmp/briefs/auth.md", offset_minutes=10, title="Auth rollout"),
-            sample_doc("/tmp/briefs/misc.md", offset_minutes=20, title="Scratch notes"),
-        ]
-        inp = Input(
-            state=[CreatedDocuments(documents=docs)],
-            decide={
-                "d0": BinaryAnswer(p_yes=0.85, confidence=0.9),
-                "d1": BinaryAnswer(p_yes=0.69, confidence=0.9),
-            },
-        )
-        evt = input_to_event(Event.PreCompact, inp)
-        cmds = ledger_commands(
-            [
-                {"key": "zeta", "fields": {"status": "open"}},
-                {"key": "alpha", "fields": {"status": ""}},
-                {"key": "closed-done", "fields": {"status": "done"}},
-                {"key": "closed-dropped", "fields": {"status": "dropped"}},
-            ]
-        )
-        with stubbed_commands(cmds):
-            select_compact_documents(evt)
-
-        pick = evt.ctx.s.load(DocumentPick)
-        assert pick.done is True
-        assert pick.delivered is False
-        assert pick.outcome == "picked"
-        assert pick.total == 2
-        assert pick.picks == ["/tmp/briefs/auth.md"]
-
-    def test_none_outcome_distinct_from_no_answer(self) -> None:
-        docs = [sample_doc("/tmp/briefs/misc.md", title="Scratch")]
-        inp = Input(
-            state=[CreatedDocuments(documents=docs)],
-            decide={"d0": BinaryAnswer(p_yes=0.2, confidence=0.95)},
-        )
-        evt = input_to_event(Event.PreCompact, inp)
-        with stubbed_commands(ledger_commands([{"key": "ship", "fields": {"status": "open"}}])):
-            select_compact_documents(evt)
-
-        pick = evt.ctx.s.load(DocumentPick)
-        assert pick.done is True
-        assert pick.outcome == "none"
-        assert pick.picks == []
-        assert pick.total == 1
-
-    def test_no_answer_outcome_on_decide_timeout(self) -> None:
-        docs = [sample_doc("/tmp/briefs/auth.md", title="Auth")]
-        inp = Input(
-            state=[CreatedDocuments(documents=docs)],
-            decide={"error": TimeoutError("jev timeout")},
-        )
-        evt = input_to_event(Event.PreCompact, inp)
-        with stubbed_commands(ledger_commands([{"key": "auth", "fields": {"status": "open"}}])):
-            select_compact_documents(evt)
-
-        pick = evt.ctx.s.load(DocumentPick)
-        assert pick.done is True
-        assert pick.outcome == "no_answer"
-        assert pick.picks == []
-        assert pick.total == 1
-
+class TestDelivery:
     @pytest.mark.parametrize(
-        "cmds",
+        ("count", "expected_noun"),
         [
-            pytest.param({"cc-notes ledger list": "[]"}, id="no_ledgers"),
-            pytest.param(
-                ledger_commands(
-                    [
-                        {"key": "done-one", "fields": {"status": "done"}},
-                        {"key": "dropped-one", "fields": {"status": "dropped"}},
-                    ]
-                ),
-                id="all_closed",
-            ),
+            pytest.param(1, "markdown document", id="one_document"),
+            pytest.param(1000, "markdown documents", id="thousand_documents"),
         ],
     )
-    def test_no_commitments_skips_jev(self, cmds: dict[str, str]) -> None:
-        docs = [sample_doc("/tmp/briefs/auth.md", title="Auth")]
-        inp = Input(
-            state=[CreatedDocuments(documents=docs)],
-            decide={"error": AssertionError("no_commitments must not call decide")},
-        )
-        evt = input_to_event(Event.PreCompact, inp)
-        with stubbed_commands(cmds):
-            select_compact_documents(evt)
-
-        pick = evt.ctx.s.load(DocumentPick)
-        assert pick.done is True
-        assert pick.outcome == "no_commitments"
-        assert pick.picks == []
-
-    def test_unreadable_commitments_skips_jev(self) -> None:
-        docs = [sample_doc("/tmp/briefs/auth.md", title="Auth")]
-        inp = Input(
-            state=[CreatedDocuments(documents=docs)],
-            decide={"error": AssertionError("unreadable must not call decide")},
-        )
-        evt = input_to_event(Event.PreCompact, inp)
-        with stubbed_commands({"cc-notes ledger list": (1, "cc-notes failed")}):
-            select_compact_documents(evt)
-
-        pick = evt.ctx.s.load(DocumentPick)
-        assert pick.done is True
-        assert pick.outcome == "unreadable"
-        assert pick.picks == []
-
-    def test_cap_at_12_highest_scoring_documents(self) -> None:
-        docs = [sample_doc(f"/tmp/briefs/doc-{i:02d}.md", offset_minutes=i, title=f"Doc {i}") for i in range(15)]
-        scores = {f"d{i}": BinaryAnswer(p_yes=0.70 + i * 0.02, confidence=0.9) for i in range(15)}
-        inp = Input(state=[CreatedDocuments(documents=docs)], decide=scores)
-        evt = input_to_event(Event.PreCompact, inp)
-        with stubbed_commands(ledger_commands([{"key": "all", "fields": {"status": "open"}}])):
-            select_compact_documents(evt)
-
-        pick = evt.ctx.s.load(DocumentPick)
-        assert pick.outcome == "picked"
-        assert len(pick.picks) == DOCUMENT_PICK_CAP
-        expected_top = [f"/tmp/briefs/doc-{i:02d}.md" for i in range(14, 2, -1)]
-        assert pick.picks == expected_top
-
-    def test_request_shape_and_telemetry(self) -> None:
-        docs = [
-            sample_doc("/tmp/lanes/auth.md", title="Auth architecture"),
-            sample_doc("/tmp/notes/rollout.md", title="Rollout steps"),
-        ]
-        evt = input_to_event(Event.PreCompact, Input(state=[CreatedDocuments(documents=docs)]))
-        captured: dict[str, Any] = {}
-
-        def fake_decide(state: Any, questions: Any, **kwargs: Any) -> Decision:
-            captured["state"] = state
-            captured["questions"] = questions
-            captured["kwargs"] = kwargs
-            return Decision(
-                answers={
-                    "d0": BinaryAnswer(p_yes=0.91, confidence=0.95),
-                    "d1": BinaryAnswer(p_yes=0.20, confidence=0.95),
-                },
-                model="jev-fast",
-                input_tokens=7628,
-                latency_ms=151.0,
-            )
-
-        evt.ctx.decide = fake_decide
-        cmds = ledger_commands(
-            [
-                {"key": "zeta", "fields": {"status": "open", "words": "owner secret text"}},
-                {"key": "alpha", "fields": {"status": "open"}},
-                {"key": "finished", "fields": {"status": "done"}},
-            ]
-        )
-        with stubbed_commands(cmds):
-            select_compact_documents(evt)
-
-        assert captured["state"] == {"open_commitments": ["alpha", "zeta"]}
-        assert captured["kwargs"]["timeout"] == COMPACT_DECIDE_TIMEOUT
-        questions = captured["questions"]
-        assert list(questions) == ["d0", "d1"]
-        assert isinstance(questions["d0"], Binary)
-        assert questions["d0"].instructions == (
-            'Is the document `lanes/auth.md`, "Auth architecture", about one of the open commitments?'
-        )
-        assert questions["d0"].yes is None and questions["d0"].no is None
-        assert isinstance(questions["d1"], Binary)
-        assert questions["d1"].instructions == (
-            'Is the document `notes/rollout.md`, "Rollout steps", about one of the open commitments?'
-        )
-        assert questions["d1"].yes is None and questions["d1"].no is None
-
-        pick = evt.ctx.s.load(DocumentPick)
-        assert pick.latency_ms == 151.0
-        assert pick.input_tokens == 7628
-        assert pick.picks == ["/tmp/lanes/auth.md"]
-
-    def test_headless_and_subagent_skip_pick(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        docs = [sample_doc("/tmp/briefs/auth.md", title="Auth")]
-        monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", "sdk-cli")
-        evt = input_to_event(
-            Event.PreCompact,
-            Input(state=[CreatedDocuments(documents=docs)], decide={"error": AssertionError("headless reached decide")}),
-        )
-        mark_pending_document_pick(evt)
-        select_compact_documents(evt)
-        assert evt.ctx.s.load(DocumentPick).done is False
-
-    def test_stale_generation_not_overwritten(self, tmp_path: Path) -> None:
+    def test_compact_summary_eval_one_line_and_bounded(
+        self,
+        tmp_path: Path,
+        count: int,
+        expected_noun: str,
+    ) -> None:
         sd = tmp_path / "s"
-        store = SessionStore(sd)
-        store[CreatedDocuments].set(CreatedDocuments(documents=[sample_doc("/tmp/briefs/auth.md", title="Auth")]))
-        mark_pending_document_pick(precompact_event(sd))
-        assert store.load(DocumentPick).generation == 1
-
-        evt = precompact_event(sd)
-
-        def bumping_decide(*_args: Any, **_kwargs: Any) -> Decision:
-            mark_pending_document_pick(precompact_event(sd))
-            return Decision(
-                answers={"d0": BinaryAnswer(p_yes=0.95, confidence=0.95)},
-                model="jev-fast",
-                input_tokens=100,
-                latency_ms=50.0,
-            )
-
-        evt.ctx.decide = bumping_decide
-        with stubbed_commands(ledger_commands([{"key": "auth", "fields": {"status": "open"}}])):
-            select_compact_documents(evt)
-
-        pick = store.load(DocumentPick)
-        assert pick.generation == 2
-        assert pick.done is False
-
-
-class TestDelivery:
-    def test_session_start_delivers_once_and_blocks_double_delivery(self, tmp_path: Path) -> None:
-        sd = tmp_path / "s"
-        store = SessionStore(sd)
         docs = [
-            sample_doc("/tmp/briefs/older.md", offset_minutes=1, title="Older brief"),
-            sample_doc("/tmp/briefs/newer.md", offset_minutes=10, title="Newer brief"),
-            sample_doc("/tmp/other/unpicked.md", offset_minutes=20, title="Unpicked"),
-        ]
-        store[CreatedDocuments].set(CreatedDocuments(documents=docs))
-        store[DocumentPick].set(
-            DocumentPick(
-                generation=1,
-                done=True,
-                delivered=False,
-                total=3,
-                picks=["/tmp/briefs/older.md", "/tmp/briefs/newer.md"],
-                outcome="picked",
+            sample_doc(
+                f"/tmp/briefs/dir-{i % 10}/doc-{i:04d}.md",
+                offset_minutes=i,
+                title=f"Detailed design document number {i} covering architecture",
             )
-        )
+            for i in range(count)
+        ]
+        SessionStore(sd)[CreatedDocuments].set(CreatedDocuments(documents=docs))
 
         result = deliver_documents_on_compact(session_start_event(sd, source="compact"))
         assert result is not None
         assert result.action is Action.warn
         msg = result.message
+        assert "\n" not in msg
+        assert "\r" not in msg
+        assert len(msg.splitlines()) == 1
+        assert "```" not in msg
+        assert len(msg.encode("utf-8")) <= SUMMARY_BYTE_BOUND
         assert (
-            f"Markdown files this session wrote that Jev tied to open commitments (2 of 3), newest first; "
-            f"reopen any that holds pending work. `list_created_documents` (ccx MCP, session {SESSION_ID}) "
-            f"or `ccx session docs {SESSION_ID}` lists all 3."
-        ) in msg
-        assert msg.index("newer.md") < msg.index("older.md")
-        assert "unpicked.md" not in msg
-        assert store.load(DocumentPick).delivered is True
-
-        assert deliver_documents_on_compact(session_start_event(sd, source="compact")) is None
-        assert PendingDocumentPick().check(post_event("Read", {"file_path": "a.py"}, sd)) is False
-        assert PendingDocumentPick().check(prompt_event(sd)) is False
-        assert deliver_documents_on_post_tool(post_event("Read", {"file_path": "a.py"}, sd)) is None
-        assert deliver_documents_on_prompt(prompt_event(sd)) is None
-
-    def test_deferred_delivery_via_post_tool_use(self, tmp_path: Path) -> None:
-        sd = tmp_path / "s"
-        store = SessionStore(sd)
-        store[CreatedDocuments].set(CreatedDocuments(documents=[sample_doc("/tmp/briefs/a.md", title="Alpha")]))
-        store[DocumentPick].set(DocumentPick(generation=1, done=False, delivered=False, total=1))
-
-        assert deliver_documents_on_compact(session_start_event(sd, source="compact")) is None
-        assert PendingDocumentPick().check(post_event("Read", {"file_path": "x.py"}, sd)) is False
-
-        store[DocumentPick].set(
-            DocumentPick(generation=1, done=True, delivered=False, total=1, picks=["/tmp/briefs/a.md"], outcome="picked")
+            msg
+            == f"{count} {expected_noun} written this session: `ccx session docs {SESSION_ID}` or `list_created_documents`."
         )
-        post = post_event("Read", {"file_path": "x.py"}, sd)
-        assert PendingDocumentPick().check(post) is True
+        assert "doc-0000.md" not in msg
+        assert "Detailed design document" not in msg
 
-        result = deliver_documents_on_post_tool(post)
-        assert result is not None
-        assert "Alpha" in result.message
-        assert PendingDocumentPick().check(post) is False
-        assert deliver_documents_on_prompt(prompt_event(sd)) is None
+    def test_empty_documents_emits_nothing(self, tmp_path: Path) -> None:
+        sd = tmp_path / "s"
+        assert deliver_documents_on_compact(session_start_event(sd, source="compact")) is None
+        SessionStore(sd)[CreatedDocuments].set(CreatedDocuments())
+        assert deliver_documents_on_compact(session_start_event(sd, source="compact")) is None
 
-    def test_deferred_delivery_via_user_prompt_submit(self, tmp_path: Path) -> None:
+    def test_compact_resume_gating_and_repeated_compaction(self, tmp_path: Path) -> None:
         sd = tmp_path / "s"
         store = SessionStore(sd)
-        store[CreatedDocuments].set(CreatedDocuments(documents=[sample_doc("/tmp/briefs/a.md", title="Alpha")]))
-        store[DocumentPick].set(DocumentPick(generation=1, done=True, delivered=False, total=1, outcome="none"))
+        doc1 = sample_doc("/tmp/briefs/first.md", offset_minutes=1, title="First")
+        store[CreatedDocuments].set(CreatedDocuments(documents=[doc1]))
 
-        evt = prompt_event(sd)
-        assert PendingDocumentPick().check(evt) is True
-        result = deliver_documents_on_prompt(evt)
-        assert result is not None
-        assert (
-            f"Jev tied none of the 1 markdown files this session wrote to an open commitment; "
-            f"`list_created_documents` (ccx MCP, session {SESSION_ID}) or `ccx session docs {SESSION_ID}` lists them."
-        ) in result.message
-        assert "/tmp/briefs/" not in result.message
-        assert PendingDocumentPick().check(evt) is False
-        assert deliver_documents_on_post_tool(post_event("Read", {"file_path": "x.py"}, sd)) is None
+        spec = hook_spec("deliver_documents_on_compact")
+        assert matches_conditions(spec, session_start_event(sd, source="startup")) is False
+        assert matches_conditions(spec, session_start_event(sd, source="resume")) is False
 
-    @pytest.mark.parametrize(
-        ("outcome", "expected_prefix"),
-        [
-            pytest.param(
-                "no_answer",
-                "Jev gave no answer, so these are the newest 8 of 10 markdown files this session wrote;",
-                id="no_answer",
-            ),
-            pytest.param(
-                "no_commitments",
-                "This session has no open commitments to judge against, so these are the newest 8 of 10 markdown files it wrote;",
-                id="no_commitments",
-            ),
-            pytest.param(
-                "unreadable",
-                "The session's commitments could not be read, so these are the newest 8 of 10 markdown files it wrote;",
-                id="unreadable",
-            ),
-        ],
-    )
-    def test_fallback_outcomes_show_newest_8(self, tmp_path: Path, outcome: str, expected_prefix: str) -> None:
-        sd = tmp_path / "s"
-        store = SessionStore(sd)
-        docs = [sample_doc(f"/tmp/briefs/doc-{i:02d}.md", offset_minutes=i, title=f"Doc {i}") for i in range(10)]
-        store[CreatedDocuments].set(CreatedDocuments(documents=docs))
-        store[DocumentPick].set(DocumentPick(generation=1, done=True, delivered=False, total=10, outcome=outcome))
+        sub = session_start_event(sd, source="compact", agent_id="lane-1")
+        assert matches_conditions(spec, sub) is False
+        assert deliver_documents_on_compact(sub) is None
 
-        result = deliver_documents_on_compact(session_start_event(sd, source="compact"))
-        assert result is not None
-        msg = result.message
-        assert expected_prefix in msg
-        assert f"`list_created_documents` (ccx MCP, session {SESSION_ID}) or `ccx session docs {SESSION_ID}` lists all 10." in msg
-        for i in range(2, 10):
-            assert f"doc-{i:02d}.md" in msg
-        assert "doc-00.md" not in msg
-        assert "doc-01.md" not in msg
-        assert len([ln for ln in msg.splitlines() if ln.startswith("  doc-")]) == FALLBACK_DOCUMENT_CAP
+        compact = session_start_event(sd, source="compact")
+        assert matches_conditions(spec, compact) is True
+        first = deliver_documents_on_compact(compact)
+        assert first is not None
+        assert first.message.startswith("1 markdown document written this session:")
+
+        doc2 = sample_doc("/tmp/briefs/second.md", offset_minutes=2, title="Second")
+        store[CreatedDocuments].set(CreatedDocuments(documents=[doc1, doc2]))
+        second = deliver_documents_on_compact(session_start_event(sd, source="compact"))
+        assert second is not None
+        assert second.message.startswith("2 markdown documents written this session:")
 
     def test_delivery_makes_no_file_or_cli_reads(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         sd = tmp_path / "s"
@@ -668,19 +352,8 @@ class TestDelivery:
         disk_file = docs_dir / "auth.md"
         disk_file.write_text("# Disk Title Must Not Be Read\n")
 
-        store = SessionStore(sd)
-        store[CreatedDocuments].set(
+        SessionStore(sd)[CreatedDocuments].set(
             CreatedDocuments(documents=[sample_doc(str(disk_file), title="Saved Title Only")])
-        )
-        store[DocumentPick].set(
-            DocumentPick(
-                generation=1,
-                done=True,
-                delivered=False,
-                total=1,
-                picks=[str(disk_file)],
-                outcome="picked",
-            )
         )
 
         sd_prefix = os.path.realpath(sd) + os.sep
@@ -717,5 +390,8 @@ class TestDelivery:
 
         result = deliver_documents_on_compact(session_start_event(sd, source="compact"))
         assert result is not None
-        assert "Saved Title Only" in result.message
+        assert (
+            result.message
+            == f"1 markdown document written this session: `ccx session docs {SESSION_ID}` or `list_created_documents`."
+        )
         assert "Disk Title Must Not Be Read" not in result.message

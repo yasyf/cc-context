@@ -18,10 +18,9 @@ from captain_hook.harness.pi import PiAdapter
 from captain_hook.harness.registry import V1FrontendCall, use_dispatch
 from captain_hook.protocol.v1 import format_v1_response, resolve_v1_event, v1_request_to_dsl_raw
 from captain_hook.session import SessionStore
-from captain_hook.testing.helpers import StubbedContext, stubbed_commands, validate_pi_envelope
+from captain_hook.testing.helpers import validate_pi_envelope
 from captain_hook.types import RegisteredHook
 from captain_hook.util import reqenv
-from spawnllm import BinaryAnswer
 
 from hooks import (
     approval_guards,
@@ -72,7 +71,6 @@ def dispatch_pi(
     state_dir: Path,
     cwd: Path,
     env: dict[str, str] | None = None,
-    decide: dict[str, Any] | None = None,
     hook_name: str | None = None,
 ) -> tuple[V1FrontendCall, BaseHookEvent, list[tuple[RegisteredHook, HookResult | None, dict[str, Any] | None]]]:
     adapter = PiAdapter()
@@ -90,13 +88,12 @@ def dispatch_pi(
         v1_event = resolve_v1_event(v1_call.request)
         canonical_raw = v1_request_to_dsl_raw(v1_call)
         normalized = v1_call.as_normalized(canonical_raw)
-        base_ctx = HookContext(
+        ctx = HookContext(
             session=SessionStore(session_dir),
             transcript=None,
             settings=None,
             project_root=cwd,
         )
-        ctx = StubbedContext.wrapping(base_ctx, decisions=decide) if decide is not None else base_ctx
         evt = v1_event.event_class(_raw=canonical_raw, ctx=ctx)
         entries = module_entries(module, v1_event, hook_name=hook_name)
         outcomes: list[tuple[RegisteredHook, HookResult | None, dict[str, Any] | None]] = []
@@ -527,7 +524,7 @@ class TestPiSessionIdAndDocuments:
         assert by_path[str(multi)].title == "Multi"
 
     @pytest.mark.parametrize("reason", ["resume", "fork", "reload"])
-    def test_compaction_and_resume_delivery_flow(self, tmp_path: Path, reason: str) -> None:
+    def test_resume_delivery_emits_one_line_summary(self, tmp_path: Path, reason: str) -> None:
         sd = tmp_path / "s"
         state_dir = tmp_path / "state"
         doc = tmp_path / "briefs" / "auth.md"
@@ -550,29 +547,6 @@ class TestPiSessionIdAndDocuments:
             hook_name="record_documents",
         )
 
-        cmds = {
-            f"cc-notes ledger list --label session:{PI_SESSION} --json": json.dumps([{"id": "led-pi"}]),
-            "cc-notes ledger show led-pi --json": json.dumps(
-                {"rows": [{"key": "auth", "fields": {"status": "open"}}]}
-            ),
-        }
-        with stubbed_commands(cmds):
-            dispatch_pi(
-                documents,
-                "session_before_compact",
-                {"reason": "auto"},
-                session_dir=sd,
-                state_dir=state_dir,
-                cwd=tmp_path,
-                env={"PI_SESSION_ID": PI_SESSION},
-                decide={"d0": BinaryAnswer(p_yes=0.92, confidence=0.95)},
-            )
-
-        pick = SessionStore(sd).load(documents.DocumentPick)
-        assert pick.done is True
-        assert pick.outcome == "picked"
-        assert pick.picks == [str(doc)]
-
         _, _, delivered = dispatch_pi(
             documents,
             "session_start",
@@ -586,80 +560,12 @@ class TestPiSessionIdAndDocuments:
         assert len(hits) == 1
         assert hits[0][1].action is Action.warn
         assert hits[0][2] is not None
-        assert PI_SESSION in hits[0][2]["additionalContext"]
-        assert "Auth Rollout" in hits[0][2]["additionalContext"]
-
-        _, _, second = dispatch_pi(
-            documents,
-            "session_start",
-            {"reason": reason},
-            session_dir=sd,
-            state_dir=state_dir,
-            cwd=tmp_path,
-            env={"PI_SESSION_ID": PI_SESSION},
-        )
-        assert fired(second) == []
-
-    def test_deferred_delivery_via_pi_input_and_tool_result(self, tmp_path: Path) -> None:
-        doc = tmp_path / "briefs" / "plan.md"
-        doc.parent.mkdir()
-        doc.write_text("# Plan\n")
-        now = datetime(2026, 12, 9, 18, 0, tzinfo=UTC)
-
-        sd1 = tmp_path / "s1"
-        store1 = SessionStore(sd1)
-        store1[documents.CreatedDocuments].set(
-            documents.CreatedDocuments(
-                documents=[documents.CreatedDocument(path=str(doc), modified=now, title="Plan", recorded=True)]
-            )
-        )
-        store1[documents.DocumentPick].set(
-            documents.DocumentPick(generation=1, done=True, delivered=False, total=1, picks=[str(doc)], outcome="picked")
-        )
-        _, _, prompt_out = dispatch_pi(
-            documents,
-            "input",
-            {"text": "continue", "source": "interactive"},
-            session_dir=sd1,
-            state_dir=tmp_path / "state1",
-            cwd=tmp_path,
-            env={"PI_SESSION_ID": PI_SESSION},
-        )
-        prompt_hits = fired(prompt_out)
-        assert len(prompt_hits) == 1
-        assert prompt_hits[0][2] is not None
-        assert "Plan" in prompt_hits[0][2]["additionalContext"]
-        assert PI_SESSION in prompt_hits[0][2]["additionalContext"]
-
-        sd2 = tmp_path / "s2"
-        store2 = SessionStore(sd2)
-        store2[documents.CreatedDocuments].set(
-            documents.CreatedDocuments(
-                documents=[documents.CreatedDocument(path=str(doc), modified=now, title="Plan", recorded=True)]
-            )
-        )
-        store2[documents.DocumentPick].set(
-            documents.DocumentPick(generation=1, done=True, delivered=False, total=1, picks=[str(doc)], outcome="picked")
-        )
-        _, _, tool_out = dispatch_pi(
-            documents,
-            "tool_result",
-            {
-                "toolName": "read",
-                "input": {"path": "x.py"},
-                "content": [{"type": "text", "text": "x"}],
-                "isError": False,
-            },
-            session_dir=sd2,
-            state_dir=tmp_path / "state2",
-            cwd=tmp_path,
-            env={"PI_SESSION_ID": PI_SESSION},
-            hook_name="deliver_documents_on_post_tool",
-        )
-        tool_hits = fired(tool_out)
-        assert len(tool_hits) == 1
-        assert tool_hits[0][2] is not None
-        assert "Plan" in tool_hits[0][2]["additionalContext"]
+        expected = f"1 markdown document written this session: `ccx session docs {PI_SESSION}` or `list_created_documents`."
+        assert hits[0][1].message == expected
+        assert "\n" not in hits[0][1].message
+        assert "```" not in hits[0][1].message
+        assert expected in hits[0][2]["additionalContext"]
+        assert "Auth Rollout" not in hits[0][2]["additionalContext"]
 
     def test_backfill_documents_scans_pi_v3_transcript(self, tmp_path: Path) -> None:
         sd = tmp_path / "s"
