@@ -26,9 +26,6 @@ HOME_PATH_RE = re.compile(r"/Users/[a-zA-Z0-9._-]+/")
 REAL_APP_CLIENT_ID_RE = re.compile(r"Iv23li(?!0{14}\b)[A-Za-z0-9]{14}\b")
 SCRUBBED_PATHS = (
     REPO_ROOT / "internal" / "cli" / "vcsauth.go",
-    REPO_ROOT / "scripts" / "headlabel_check.py",
-    REPO_ROOT / "scripts" / "test_headlabel_check.py",
-    REPO_ROOT / "scripts" / "testdata" / "headlabel-before.json",
     REPO_ROOT / "docs" / "stack-rebase.md",
     REPO_ROOT / "CHANGELOG.md",
 )

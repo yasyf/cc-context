@@ -237,46 +237,6 @@ jobs:
       - name: Rust format-core tests (Rust suite + corpus gate)
         if: (success() || failure()) && steps.rust-toolchain.outcome == 'success'
         run: cargo test --manifest-path format-core/Cargo.toml
-      - name: Resolve pinned Git cache
-        id: git
-        if: success() || failure()
-        run: |
-          version="$(sed -n 's/^version=//p' scripts/build-git.sh)"
-          {
-            echo "version=$version"
-            echo "prefix=$RUNNER_TOOL_CACHE/ccx-git/$version/$RUNNER_ARCH"
-            echo "toolchain=$({ echo "${ImageOS:-}"; cc --version | sed -n 1p; } | shasum -a 256 | cut -c1-16)"
-          } >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v5
-        id: git-cache
-        if: (success() || failure()) && steps.git.outcome == 'success'
-        with:
-          path: ${{ steps.git.outputs.prefix }}
-          key: git-${{ steps.git.outputs.version }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.git.outputs.toolchain }}-${{ hashFiles('scripts/build-git.sh') }}
-      - name: Build pinned Git
-        id: build-git
-        if: (success() || failure()) && steps.git-cache.outcome == 'success' && steps.git-cache.outputs.cache-hit != 'true'
-        env:
-          PREFIX: ${{ steps.git.outputs.prefix }}
-        run: bash scripts/build-git.sh "$PREFIX"
-      - name: Select pinned Git
-        id: select-git
-        if: (success() || failure()) && steps.git-cache.outcome == 'success' && (steps.git-cache.outputs.cache-hit == 'true' || steps.build-git.outcome == 'success')
-        env:
-          PREFIX: ${{ steps.git.outputs.prefix }}
-        run: echo "$PREFIX/bin" >> "$GITHUB_PATH"
-      - name: Native headlabel availability, record and cursor contracts
-        id: headlabel
-        if: (success() || failure()) && steps.select-git.outcome == 'success'
-        run: |
-          set -euo pipefail
-          python3 -I -B scripts/test_headlabel_check.py 2>&1 | tee "$RUNNER_TEMP/headlabel-caller.log"
-      - uses: actions/upload-artifact@v7
-        if: (success() || failure()) && steps.headlabel.outcome != 'skipped'
-        with:
-          name: headlabel-caller
-          path: ${{ runner.temp }}/headlabel-caller.log
-          retention-days: 3
 
   compile:
     needs: plan
