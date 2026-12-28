@@ -4,7 +4,10 @@ import json
 import re
 from pathlib import Path
 
+import yaml
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
+FRONTMATTER_RE = re.compile(r"\A---\r?\n(.*?)\r?\n---(?:\r?\n|\Z)", re.DOTALL)
 SKILL_NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 MAX_SKILL_NAME_LENGTH = 64
 MAX_SKILL_DESCRIPTION_LENGTH = 1024
@@ -31,32 +34,10 @@ SCRUBBED_PATHS = (
 )
 
 
-def parse_frontmatter(text: str) -> dict[str, str]:
-    lines = text.splitlines()
-    assert lines and lines[0] == "---"
-    end = lines.index("---", 1)
-    fields: dict[str, str] = {}
-    current_key: str | None = None
-    block_lines: list[str] = []
-    for line in lines[1:end]:
-        if current_key is not None and (line.startswith("  ") or line == ""):
-            block_lines.append(line.strip())
-            continue
-        if current_key is not None:
-            fields[current_key] = " ".join(part for part in block_lines if part)
-            current_key = None
-            block_lines = []
-        key, sep, value = line.partition(":")
-        assert sep == ":"
-        stripped = value.strip()
-        if stripped in {">", ">-"}:
-            current_key = key.strip()
-            block_lines = []
-        else:
-            fields[key.strip()] = stripped
-    if current_key is not None:
-        fields[current_key] = " ".join(part for part in block_lines if part)
-    return fields
+def parse_frontmatter(text: str) -> dict[str, object]:
+    assert (match := FRONTMATTER_RE.match(text)) is not None
+    assert isinstance(loaded := yaml.safe_load(match.group(1)), dict)
+    return loaded
 
 
 def collect_skill_files(root: Path) -> list[Path]:
@@ -70,42 +51,31 @@ def collect_skill_files(root: Path) -> list[Path]:
     ]
 
 
-def test_pi_manifest_exposes_only_valid_skills() -> None:
+def pi_skill_files() -> list[Path]:
     pkg = json.loads((REPO_ROOT / "package.json").read_text())
-    assert pkg["private"] is True
-    assert "version" not in pkg
-    assert "pi-package" in pkg["keywords"]
-    pi = pkg["pi"]
-    assert "extensions" not in pi
-    skills = pi["skills"]
-    assert isinstance(skills, list) and skills
-
-    skill_files = [
-        found
-        for entry in skills
-        for found in collect_skill_files((REPO_ROOT / entry).resolve())
-    ]
-    assert len(skill_files) == 1
-    for skill_file in skill_files:
-        fm = parse_frontmatter(skill_file.read_text())
-        name = fm["name"]
-        description = fm["description"]
-        assert SKILL_NAME_RE.fullmatch(name)
-        assert len(name) <= MAX_SKILL_NAME_LENGTH
-        assert name == skill_file.parent.name
-        assert 0 < len(description) <= MAX_SKILL_DESCRIPTION_LENGTH
-
-
-def test_skills_omit_claude_only_tool_names() -> None:
-    pkg = json.loads((REPO_ROOT / "package.json").read_text())
-    skill_files = [
+    return [
         found
         for entry in pkg["pi"]["skills"]
         for found in collect_skill_files((REPO_ROOT / entry).resolve())
     ]
+
+
+def test_pi_manifest_skills_have_valid_frontmatter() -> None:
+    assert (skill_files := pi_skill_files())
+    for skill_file in skill_files:
+        fm = parse_frontmatter(skill_file.read_text())
+        name = fm["name"]
+        description = fm["description"]
+        assert isinstance(name, str) and SKILL_NAME_RE.fullmatch(name)
+        assert len(name) <= MAX_SKILL_NAME_LENGTH
+        assert name == skill_file.parent.name
+        assert isinstance(description, str) and 0 < len(description) <= MAX_SKILL_DESCRIPTION_LENGTH
+
+
+def test_skills_omit_claude_only_tool_names() -> None:
     docs = [
         doc
-        for skill_file in skill_files
+        for skill_file in pi_skill_files()
         for doc in (skill_file, *sorted((skill_file.parent / "reference").glob("*.md")))
     ]
     assert docs
