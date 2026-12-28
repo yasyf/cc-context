@@ -30,6 +30,7 @@ SCRUBBED_PATHS = (
     REPO_ROOT / "scripts" / "test_headlabel_check.py",
     REPO_ROOT / "scripts" / "testdata" / "headlabel-before.json",
     REPO_ROOT / "docs" / "stack-rebase.md",
+    REPO_ROOT / "CHANGELOG.md",
 )
 
 
