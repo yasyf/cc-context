@@ -87,7 +87,7 @@ func TestResolveBranchPlan(t *testing.T) {
 		{
 			name: "--branch naming trunk of an org repo refuses", lane: gitLane, repo: orgRepo,
 			o: shipOpts{message: msg, branch: "main"}, current: "feature", trunk: "main",
-			wantErr: "ship: --branch main names trunk of anthropics/claude-code, which you do not own — pass --allow-trunk to advance it deliberately, or --new-branch to stack a branch instead",
+			wantErr: "ship: --branch main names trunk of acme/app, which you do not own — pass --allow-trunk to advance it deliberately, or --new-branch to stack a branch instead",
 		},
 		{
 			name: "--branch naming trunk of an org repo with --allow-trunk creates it here", lane: gitLane, repo: orgRepo,

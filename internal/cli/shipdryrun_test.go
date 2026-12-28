@@ -284,8 +284,8 @@ func TestShipDryRunNamesTheMovingPRHeads(t *testing.T) {
 	stub := stubGTAPI(t)
 	f.Decorate(stub.ctx)
 	stub.prs["a"] = 201
-	stub.prs["b"] = 285
-	stub.prs["c"] = 277
+	stub.prs["b"] = 277
+	stub.prs["c"] = 285
 
 	report := dryRunReport(t, f, "-m", "fix: frobnicate")
 
@@ -295,8 +295,8 @@ func TestShipDryRunNamesTheMovingPRHeads(t *testing.T) {
 	}
 	for i, want := range []string{
 		"#201" + shipSep + "a" + shipSep,
-		"#285" + shipSep + "b" + shipSep,
-		"#277" + shipSep + "c" + shipSep,
+		"#277" + shipSep + "b" + shipSep,
+		"#285" + shipSep + "c" + shipSep,
 	} {
 		if !strings.HasPrefix(heads[i], want) {
 			t.Errorf("pr head %d = %q, want it to lead with %q", i, heads[i], want)
