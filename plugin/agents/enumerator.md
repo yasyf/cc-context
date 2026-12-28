@@ -1,6 +1,6 @@
 ---
 name: enumerator
-description: Complete-set verifier for one exhaustive code question — "every subclass of X", "all callers of Y", "each place Z is configured". The agent gathers candidates through batched independent lanes (LSP references, `ccx code symbol --callers/--callees`, textual grep), verifies each candidate by reading it, and returns the proven set with `path:line#hash` cites, what was ruled out, and whatever its 30-call budget left unverified. Spawn it whenever the deliverable is a complete set — bounded views locate well but under-enumerate, so membership has to be proven by reading. Brief it with the membership question only; analysis of each member (call order, which process reaches it, what a change would break) is the caller's work on the returned set.
+description: Complete-set verifier for one exhaustive code question — "every subclass of X", "all callers of Y", "each place Z is configured". Spawn it whenever the deliverable is a complete set — bounded views locate well but under-enumerate, so membership has to be proven by reading. See ../docs/agents.md.
 tools: LSP, Bash, Read, Grep, Glob
 model: sonnet
 effort: high

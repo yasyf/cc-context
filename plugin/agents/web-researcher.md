@@ -1,6 +1,6 @@
 ---
 name: web-researcher
-description: Multi-page web reader that returns conclusions, never raw pages. Pass a research question plus any seed URLs. The agent discovers pages with WebSearch, walks them via token-bounded `ccx web` views, and returns synthesized findings with a `<url> §ref` cite per claim. Spawn it for research spanning several pages or sites — the cross-page lane the ccx guard messages point at. One question about one page is cc-context:web-fetch's lane.
+description: Multi-page web reader that returns conclusions, never raw pages. Spawn it for research spanning several pages or sites — the cross-page lane the ccx guard messages point at. One question about one page is cc-context:web-fetch's lane. See ../docs/agents.md.
 tools: Bash, WebFetch, WebSearch
 model: sonnet
 effort: medium

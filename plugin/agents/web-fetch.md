@@ -1,6 +1,6 @@
 ---
 name: web-fetch
-description: WebFetch drop-in that keeps whole pages out of the caller's context. Pass one URL plus the question or extraction prompt a WebFetch call would carry. The agent reads the page through token-bounded `ccx web` views in its own context and returns only the answer, with `<url> §ref` cites. Spawn it when the ccx guard flags a whole-page WebFetch, or as the default way to ask one question of one page. Research across several pages is cc-context:web-researcher's lane.
+description: WebFetch drop-in that keeps whole pages out of the caller's context. Spawn it when the ccx guard flags a whole-page WebFetch, or as the default way to ask one question of one page. Research across several pages is cc-context:web-researcher's lane. See ../docs/agents.md.
 tools: Bash, WebFetch
 model: sonnet
 effort: low

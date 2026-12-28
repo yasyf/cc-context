@@ -1,6 +1,6 @@
 ---
 name: ci-triage
-description: Red CI-run triage that keeps unbounded logs out of the caller's context. Pass a GitHub Actions run id or URL (plus the repo when it's ambiguous). The agent pulls the failing jobs' logs with `gh run view --log-failed` in its own context and returns the root cause, the minimal excerpt proving it, and a concrete next step. Spawn it when `ccx vcs ship` reports a red run and its budget-capped excerpt isn't enough, or whenever a CI failure needs diagnosis without flooding the caller with logs.
+description: Red CI-run triage that keeps unbounded logs out of the caller's context. Spawn it when `ccx vcs ship` reports a red run and its budget-capped excerpt isn't enough, or whenever a CI failure needs diagnosis without flooding the caller with logs. See ../docs/agents.md.
 tools: Bash, Read, Grep
 model: sonnet
 effort: medium

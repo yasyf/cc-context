@@ -286,9 +286,17 @@ func TestHandshakeCarriesDeferredToolLoading(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = cs.Close() })
 
+	got := cs.InitializeResult().Instructions
 	want := "Where the client defers ccx tools behind ToolSearch, load them all in one call: query `ccx`, max_results 20."
-	if got := cs.InitializeResult().Instructions; !strings.Contains(got, want) {
+	if !strings.Contains(got, want) {
 		t.Errorf("initialize instructions = %q, want them to carry %q", got, want)
+	}
+	if !strings.Contains(got, "`ccx` skill") {
+		t.Errorf("initialize instructions = %q, want pointer to ccx skill", got)
+	}
+	const maxInstructionsBytes = 600
+	if len(got) > maxInstructionsBytes {
+		t.Errorf("initialize instructions = %d UTF-8 bytes, want <= %d", len(got), maxInstructionsBytes)
 	}
 }
 

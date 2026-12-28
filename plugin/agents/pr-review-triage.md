@@ -1,6 +1,6 @@
 ---
 name: pr-review-triage
-description: PR review-comment triage that keeps unbounded threads out of the caller's context. Pass a PR number (plus a review or comment id when one event is the trigger, and the repo when it's ambiguous). The agent pulls the review threads and the PR diff with `gh` in its own context, reads the cited code locally, and returns per comment a verdict, the concrete change, and a draft reply, plus the `gh api` recipe to post it. Spawn it when `ccx vcs reviews` (or `ship --reviews`) streams a changes_requested review, or whenever review feedback needs triage without flooding the caller with thread content.
+description: PR review-comment triage that keeps unbounded threads out of the caller's context. Spawn it when `ccx vcs reviews` (or `ship --reviews`) streams a changes_requested review, or whenever review feedback needs triage without flooding the caller with thread content. See ../docs/agents.md.
 tools: Bash, Read, Grep
 model: sonnet
 effort: medium
