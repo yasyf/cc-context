@@ -86,7 +86,7 @@ def context_key(evt: BaseHookEvent) -> str:
 
 
 def first_sight(evt: BaseHookEvent, note: str) -> str | None:
-    return note if evt.ctx.s.once(note, scope=f"{NOTE_SCOPE}:{context_key(evt)}") else None
+    return note if evt.ctx.s.once(note, scope=NOTE_SCOPE) else None
 
 
 def once_note(note: str) -> Callable[..., str | None]:

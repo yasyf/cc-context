@@ -38,13 +38,14 @@ from .common import (
     load_shapes,
     looks_like_json,
     record_shape,
-    rewrote_note,
     runs_ccx,
     spells_argv,
 )
 
 if TYPE_CHECKING:
     from cc_transcript.command import Occurrence
+
+JSON_NUDGE_KEY = "seen-emitting-json"
 
 
 def wraps(occ: Occurrence) -> bool:
@@ -69,7 +70,6 @@ def wrap_json(evt: BaseHookEvent, occ: Occurrence) -> str | None:
 rewrite_command_occurrences(
     skip_if=[Annotated("raw")],
     to=wrap_json,
-    note=rewrote_note("ccx format -- <cmd>", "same data, re-encoded to its leanest shape"),
     tests={
         Input(command="gh pr list --json number"): Rewrite(pattern="vcs gh -- pr list --json number"),
         Input(command="kubectl get pods -o json"): Rewrite(pattern="format -- kubectl get pods -o json"),
@@ -146,24 +146,22 @@ def record_json_shape(evt: BaseHookEvent) -> None:
 
 
 class SeenEmittingJson(CustomCommandLineCondition):
-    """Matches a single command whose shape was learned emitting JSON, once per shape per session."""
+    """Matches a single command whose shape was learned emitting JSON, once per session."""
 
     def check_command_line(self, evt: BaseHookEvent, cl: CommandLine) -> bool:
         if not is_single_command(cl) or is_ccx_command(cl):
             return False
-        shape = command_shape(cl)
-        return shape in load_shapes(evt) and evt.ctx.s.once(shape, scope="ccx-format")
+        return command_shape(cl) in load_shapes(evt) and evt.ctx.s.once(JSON_NUDGE_KEY, scope="ccx-format")
 
 
 nudge(
-    "This command was seen emitting JSON before — wrap it to save tokens: `ccx format -- <cmd>` "
-    "re-encodes JSON stdout to its leanest shape.",
+    "This command emits JSON. Wrap it with `ccx format -- <cmd>` to save tokens.",
     only_if=[Tool(*SHELL_TOOLS), SeenEmittingJson()],
     events=Event.PreToolUse,
-    max_fires=None,
+    max_fires=1,
     tests={
         Input(command="terraform output"): Warn(pattern="ccx format"),
-        Input(command="terraform output", seen={"ccx-format": ["terraform output"]}): Allow(),
+        Input(command="terraform output", seen={"ccx-format": [JSON_NUDGE_KEY]}): Allow(),
         Input(command="ls"): Allow(),
     },
 )

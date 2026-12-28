@@ -396,6 +396,49 @@ class TestPiToolAliases:
         assert hits[0][1].action is Action.warn
         assert hits[0][2] is not None
         assert "ccx format" in hits[0][2]["additional_context"]
+        assert 0 < len(hits[0][2]["additional_context"].encode("utf-8")) <= 96
+
+        dispatch_pi(
+            json_guards,
+            "tool_result",
+            {
+                "toolName": "bash",
+                "input": {"command": "gh issue view 123"},
+                "content": [{"type": "text", "text": '{"number": 123}'}],
+                "isError": False,
+                "sessionId": PI_SESSION,
+            },
+            session_dir=sd,
+            state_dir=state_dir,
+            cwd=tmp_path,
+        )
+        _, _, repeat_out = dispatch_pi(
+            json_guards,
+            "tool_call",
+            {"toolName": "bash", "input": {"command": "gh issue view 123"}, "sessionId": PI_SESSION},
+            session_dir=sd,
+            state_dir=state_dir,
+            cwd=tmp_path,
+        )
+        assert fired(repeat_out) == []
+
+        _, _, fresh_out = dispatch_pi(
+            json_guards,
+            "tool_call",
+            {
+                "toolName": "bash",
+                "input": {"command": "gh issue view 123"},
+                "sessionId": "pi-sess-fresh-0000-0000-0000-000000000001",
+            },
+            session_dir=tmp_path / "s-fresh",
+            state_dir=state_dir,
+            cwd=tmp_path,
+        )
+        fresh_hits = fired(fresh_out)
+        assert len(fresh_hits) == 1
+        assert fresh_hits[0][1].action is Action.warn
+        assert fresh_hits[0][2] is not None
+        assert 0 < len(fresh_hits[0][2]["additional_context"].encode("utf-8")) <= 96
 
 
 class TestPiDaemonAndMcpTools:
