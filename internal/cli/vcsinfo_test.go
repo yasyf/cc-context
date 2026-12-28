@@ -266,7 +266,7 @@ func assertNoInvocation(t *testing.T, invocations [][]string, want ...string) {
 // are GitHub's answers to the query ccx builds here.
 var (
 	downstackOne   = []string{"fix-ship-help-graphite-demote"}
-	downstackThree = []string{"fix-ship-help-graphite-demote", "yasyf/transcript-ccx-issues", "no-such-branch"}
+	downstackThree = []string{"fix-ship-help-graphite-demote", "feat/transcript-ccx-issues", "no-such-branch"}
 )
 
 // TestVcsInfoDownstackArgvIsTheRecordedOne pins the batched query production
@@ -653,7 +653,7 @@ func TestVcsInfoDownstackBodies(t *testing.T) {
 		t.Fatalf("info error = %v", err)
 	}
 	want := "fix-ship-help-graphite-demote → PR #3 (body, merged, checks success) · " +
-		"yasyf/transcript-ccx-issues → PR #2 (body, merged, checks success) · no-such-branch"
+		"feat/transcript-ccx-issues → PR #2 (body, merged, checks success) · no-such-branch"
 	if got := infoLine(t, out, "downstack"); got != want {
 		t.Errorf("downstack = %q, want %q", got, want)
 	}

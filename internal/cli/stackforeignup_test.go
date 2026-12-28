@@ -5,10 +5,10 @@ import (
 	"testing"
 )
 
-// TestStackRebaseLeavesARefusedBranchAboveItAlone is release-picture's refusal:
-// gt recorded another lane's release-notes-fallback on #25907's branch, its
-// pull request #25944 had landed with commits since, and restacking #25907
-// refused on that branch instead of leaving it to its lane.
+// TestStackRebaseLeavesARefusedBranchAboveItAlone covers gt recording another
+// lane's child branch on a parent branch when that child's pull request had
+// landed with commits since, where restacking the parent refused on that child
+// instead of leaving it to its lane.
 func TestStackRebaseLeavesARefusedBranchAboveItAlone(t *testing.T) {
 	f := stackRebaseRepo(t, "llm", "fallback")
 	landedAt := gitAt(t, f.Env(), f.Dir, "rev-parse", "fallback")

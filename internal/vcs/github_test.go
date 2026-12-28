@@ -295,7 +295,7 @@ func TestViewerAffiliation(t *testing.T) {
 	}{
 		{name: "the viewer itself", golden: "viewer-graphql-own", asked: "yasyf", owner: "yasyf", affiliated: true, mine: true, personal: true},
 		{name: "the viewer in another case", golden: "viewer-graphql-own", asked: "yasyf", owner: "YASYF", affiliated: true, mine: true, personal: true},
-		{name: "an organization the viewer belongs to", golden: "viewer-graphql-member", asked: "PostPushr", owner: "PostPushr", affiliated: true, mine: true},
+		{name: "an organization the viewer belongs to", golden: "viewer-graphql-member", asked: "example-org", owner: "example-org", affiliated: true, mine: true},
 		{name: "an owner the viewer has nothing to do with", golden: "viewer-graphql-foreign", asked: "cli", owner: "cli"},
 	}
 	for _, tt := range tests {

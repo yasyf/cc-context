@@ -17,7 +17,7 @@ import (
 )
 
 var (
-	stackGoldenOwnBranches     = []string{"fix-ship-help-graphite-demote", "yasyf/transcript-ccx-issues", "stack-rebase-per-root", "no-such-branch"}
+	stackGoldenOwnBranches     = []string{"fix-ship-help-graphite-demote", "feat/transcript-ccx-issues", "stack-rebase-per-root", "no-such-branch"}
 	stackGoldenForeignBranches = []string{"o1/add-latest-pre-release-and-pin-flags-to-gh-extension-upgrade/nysoxynolqlo", "williammartin-clean-git-test-seams"}
 )
 
@@ -95,7 +95,7 @@ func TestStackQueryPRsReadsOverGraphQL(t *testing.T) {
 	}{
 		{"stack-graphql-own", laneSeed{}, stackGoldenOwnBranches, map[string]want{
 			"fix-ship-help-graphite-demote": {3, "MERGED", statusUnknown, true, 0},
-			"yasyf/transcript-ccx-issues":   {2, "MERGED", statusUnknown, true, 0},
+			"feat/transcript-ccx-issues":    {2, "MERGED", statusUnknown, true, 0},
 			"stack-rebase-per-root":         {64, "CLOSED", "CONFLICTING", false, 0},
 		}},
 		{"stack-graphql-foreign", laneSeed{nameWithOwner: "cli/cli", owner: "cli", public: true}, stackGoldenForeignBranches, map[string]want{
@@ -164,9 +164,9 @@ func TestStackQueryPRsReadsABranchCrowdedOutByForksOverREST(t *testing.T) {
 	}
 }
 
-// TestStackQueryPRsLandsAnOpenPullRequestTheQueueSquashed is #31976 and #31979:
-// the queue squashed both onto dev while GitHub answered 500s, so neither was
-// ever closed, and a stack submit from their child replayed both onto dev. A
+// TestStackQueryPRsLandsAnOpenPullRequestTheQueueSquashed covers the queue
+// squashing two pull requests onto trunk while GitHub answered 500s, so neither
+// was closed, and a stack submit from their child replayed both onto trunk. A
 // head committed after its squash is work pushed since, so it has not landed.
 func TestStackQueryPRsLandsAnOpenPullRequestTheQueueSquashed(t *testing.T) {
 	f := shipRepo(t, vcstest.Remote())
@@ -264,7 +264,7 @@ func TestStackQueryPRsLeavesOutAnEarlierBranchsPullRequest(t *testing.T) {
 			f := shipRepo(t, vcstest.Remote())
 			mustRun(t, f.Env(), f.Dir, "git", "switch", "-qc", "feature")
 			head := tt.head(t, f)
-			serveGitHubStatus(t, http.StatusOK, fmt.Sprintf(`{"data":{"repository":{"p0":{"totalCount":1,"nodes":[{"number":30312,"state":%q,"isCrossRepository":false,"baseRefName":"main","headRefOid":%q,"timelineItems":{"nodes":[]}}]}}}}`, tt.state, head))
+			serveGitHubStatus(t, http.StatusOK, fmt.Sprintf(`{"data":{"repository":{"p0":{"totalCount":1,"nodes":[{"number":312,"state":%q,"isCrossRepository":false,"baseRefName":"main","headRefOid":%q,"timelineItems":{"nodes":[]}}]}}}}`, tt.state, head))
 
 			prs, err := stackQueryPRs(f.Context(), render.Dir(f.Dir), "main", []string{"feature"})
 			if err != nil {
@@ -272,9 +272,9 @@ func TestStackQueryPRsLeavesOutAnEarlierBranchsPullRequest(t *testing.T) {
 			}
 			switch pr := prs["feature"]; {
 			case !tt.bound && pr != nil:
-				t.Errorf("feature = %+v, want no pull request: #30312 is an earlier branch's", pr)
-			case tt.bound && (pr == nil || pr.Number != 30312 || !pr.Landed):
-				t.Errorf("feature = %+v, want #30312 landed", pr)
+				t.Errorf("feature = %+v, want no pull request: #312 is an earlier branch's", pr)
+			case tt.bound && (pr == nil || pr.Number != 312 || !pr.Landed):
+				t.Errorf("feature = %+v, want #312 landed", pr)
 			}
 		})
 	}

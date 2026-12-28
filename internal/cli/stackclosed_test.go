@@ -89,8 +89,8 @@ func TestStackRebaseDropsAClosedPullRequestThatConflictsWithTrunk(t *testing.T) 
 	}
 }
 
-// TestShipRefusesToDropItsOwnClosedPullRequest is #31933: a --tip-only ship
-// of a branch whose pull request the owner closed dropped that branch.
+// TestShipRefusesToDropItsOwnClosedPullRequest covers a --tip-only ship of a
+// branch whose pull request the owner closed dropping that branch.
 func TestShipRefusesToDropItsOwnClosedPullRequest(t *testing.T) {
 	body := filepath.Join(t.TempDir(), "body.md")
 	if err := os.WriteFile(body, []byte("Body\n"), 0o600); err != nil {
@@ -333,11 +333,11 @@ func stackReopensOnto(t *testing.T, verb string) {
 	}
 }
 
-// TestStackSubmitReopensAPullRequestClosedWhileGraphiteRecreatedItsBase is
-// #30441: the merge queue deleted and recreated the child's graphite-base
-// branch as the parent landed, GitHub closed the child for the deletion, and
-// submit dropped it as abandoned because its base was back by the time it
-// looked. Submit reopens it onto trunk and leaves Graphite's branch alone.
+// TestStackSubmitReopensAPullRequestClosedWhileGraphiteRecreatedItsBase covers
+// the merge queue deleting and recreating the child's graphite-base branch as
+// the parent landed, GitHub closing the child for the deletion, and submit
+// dropping it as abandoned because its base was back by the time it looked.
+// Submit reopens it onto trunk and leaves Graphite's branch alone.
 func TestStackSubmitReopensAPullRequestClosedWhileGraphiteRecreatedItsBase(t *testing.T) {
 	f := shipGTRepo(t)
 	api := stubGTAPI(t)

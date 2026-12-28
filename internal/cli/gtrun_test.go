@@ -396,9 +396,9 @@ exit 0
 // gtDivergedStderr is gt 1.8.6's divergence reminder as it reached a terminal
 // in a repo with seven diverged branches, captured off gt state's stderr.
 const gtDivergedStderr = "WARNING: The following branches have diverged from Graphite's tracking:\n" +
-	"WARNING: ▸ nixci-s3-publish (and 1 descendant)\n" +
-	"WARNING: ▸ sand-journal-read-only-open-no-flock\n" +
-	"WARNING: ▸ dev/db-dev-docs\n" +
+	"WARNING: ▸ feat-publish (and 1 descendant)\n" +
+	"WARNING: ▸ feat-journal-read-only\n" +
+	"WARNING: ▸ feat/db-docs\n" +
 	"WARNING: This can happen when a Git command run outside of Graphite changes the commit history of a branch.\n" +
 	"WARNING: You can use gt track <branch> to remediate a diverged branch.\n" +
 	"WARNING: To silence reminders about a diverged branch, untrack it with gt untrack <branch>.\n"

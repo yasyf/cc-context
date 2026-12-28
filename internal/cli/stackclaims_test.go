@@ -91,16 +91,16 @@ func TestStackRebaseDiscardsAnExitedRunWhoseBranchesAreGone(t *testing.T) {
 		local  bool
 		want   string
 	}{
-		{name: "landed", landed: true, local: true, want: "since every branch it writes is gone (shipped landed as #31026)"},
+		{name: "landed", landed: true, local: true, want: "since every branch it writes is gone (shipped landed as #226)"},
 		{name: "deleted", want: "since every branch it writes is gone (shipped deleted)"},
 		{name: "open", local: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			f := shipGTRepo(t, vcstest.GTStack("base", "feature"))
-			prs := map[string]*stackPR{"shipped": {Number: 31026, State: "OPEN"}}
+			prs := map[string]*stackPR{"shipped": {Number: 226, State: "OPEN"}}
 			if tc.landed {
-				prs["shipped"] = &stackPR{Number: 31026, State: "MERGED", Landed: true}
+				prs["shipped"] = &stackPR{Number: 226, State: "MERGED", Landed: true}
 			}
 			stubOpenPRs(t, f, prs, "base", "feature")
 			if tc.local {

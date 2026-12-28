@@ -44,9 +44,9 @@ func TestStackRebaseFromAChildKeepsAParentAnotherWorktreeHolds(t *testing.T) {
 	}
 }
 
-// TestStackSubmitWarnsOfAChildOfAHeldParentThatConflictsWithTrunk is acme/app
-// #42038, where submit called the child mergeable while the queue ejected it,
-// and #42767, whose lane could not restack under a held parent it does not own.
+// TestStackSubmitWarnsOfAChildOfAHeldParentThatConflictsWithTrunk covers both
+// a submit calling a child mergeable while the queue ejected it and a lane
+// unable to restack under a held parent it does not own.
 func TestStackSubmitWarnsOfAChildOfAHeldParentThatConflictsWithTrunk(t *testing.T) {
 	for _, args := range [][]string{{"submit"}, {"submit", "--restack"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {

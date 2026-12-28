@@ -84,14 +84,14 @@ func TestPullRequestInfoNamesOnlyTheOpenPullRequestsAboveInTheStack(t *testing.T
 
 func TestPullRequestInfoLeavesOutANumberGitHubCannotResolveAndReadsTheRest(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		if _, err := fmt.Fprint(w, `{"data":{"repository":{"p0":{"number":3,"state":"OPEN","headRefName":"feature"},"p1":null}},"errors":[{"type":"NOT_FOUND","path":["repository","p1"],"message":"Could not resolve to a PullRequest with the number of 45976."}]}`); err != nil {
+		if _, err := fmt.Fprint(w, `{"data":{"repository":{"p0":{"number":3,"state":"OPEN","headRefName":"feature"},"p1":null}},"errors":[{"type":"NOT_FOUND","path":["repository","p1"],"message":"Could not resolve to a PullRequest with the number of 976."}]}`); err != nil {
 			t.Errorf("write fixture response: %v", err)
 		}
 	}))
 	defer srv.Close()
-	infos, err := NewWithToken(srv.URL, "key").PullRequestInfo(context.Background(), PullRequestInfoRequest{RepoOwner: "org", RepoName: "repo", PRNumbers: []int{3, 45976}})
+	infos, err := NewWithToken(srv.URL, "key").PullRequestInfo(context.Background(), PullRequestInfoRequest{RepoOwner: "org", RepoName: "repo", PRNumbers: []int{3, 976}})
 	if err != nil || len(infos) != 1 || infos[0].PRNumber != 3 {
-		t.Fatalf("infos=%+v err=%v, want #3 read and #45976 left out", infos, err)
+		t.Fatalf("infos=%+v err=%v, want #3 read and #976 left out", infos, err)
 	}
 }
 
@@ -1498,7 +1498,7 @@ func TestBranchHistoryReadsOriginPresenceAndPullRequestHeads(t *testing.T) {
 func TestARateLimitNamingAShortWaitOrNoneIsWaitedOutAndALongResetOrAPermissionRefusalIsNot(t *testing.T) {
 	secondaryLimitWaits = []time.Duration{time.Millisecond, time.Millisecond}
 	t.Cleanup(func() { secondaryLimitWaits = []time.Duration{time.Minute, 2 * time.Minute} })
-	limitedMessage := "API rate limit exceeded for user ID 709645. If you reach out to GitHub Support for help, please include the request ID E0F4:127C7B:253205:2798AC:6AECE65F and timestamp 2026-11-05 20:26:07 UTC."
+	limitedMessage := "API rate limit exceeded for user ID 10001. If you reach out to GitHub Support for help, please include the request ID E0F4:127C7B:253205:2798AC:6AECE65F and timestamp 2026-11-05 20:26:07 UTC."
 	cases := []struct {
 		name      string
 		remaining string
@@ -1527,7 +1527,7 @@ func TestARateLimitNamingAShortWaitOrNoneIsWaitedOutAndALongResetOrAPermissionRe
 					return
 				}
 				w.WriteHeader(http.StatusCreated)
-				_, _ = w.Write([]byte(`{"number":46512}`))
+				_, _ = w.Write([]byte(`{"number":512}`))
 			}))
 			defer srv.Close()
 			var notice strings.Builder
@@ -1570,10 +1570,10 @@ func TestAServerErrorIsRetriedOnAnIdempotentRequestAndNeverOnAPostOrAClientError
 					http.Error(w, `{"message":"boom"}`, tc.status)
 					return
 				}
-				_, _ = w.Write([]byte(`{"number":46512}`))
+				_, _ = w.Write([]byte(`{"number":512}`))
 			}))
 			defer srv.Close()
-			_, err := NewWithToken(srv.URL, "github-key").send(context.Background(), tc.method, "/repos/org/repo/pulls/46512", map[string]any{"base": "main"})
+			_, err := NewWithToken(srv.URL, "github-key").send(context.Background(), tc.method, "/repos/org/repo/pulls/512", map[string]any{"base": "main"})
 			if calls != tc.calls {
 				t.Fatalf("calls = %d, want %d (err = %v)", calls, tc.calls, err)
 			}

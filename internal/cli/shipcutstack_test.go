@@ -6,10 +6,10 @@ import (
 	"testing"
 )
 
-// TestShipTipOnlyTracksABranchCutFromAStackOntoItWhenLocalTrunkMovedOn is
-// tenant-parity-retro-2's #30378: a branch cut from a tracked stack branch was
-// tracked onto dev, its four downstack commits replayed into its pull request,
-// because local dev had moved past the commit the stack was cut from.
+// TestShipTipOnlyTracksABranchCutFromAStackOntoItWhenLocalTrunkMovedOn covers
+// a branch cut from a tracked stack branch being tracked onto trunk, its four
+// downstack commits replayed into its pull request, because local trunk had
+// moved past the commit the stack was cut from.
 func TestShipTipOnlyTracksABranchCutFromAStackOntoItWhenLocalTrunkMovedOn(t *testing.T) {
 	f := shipGTRepo(t)
 	api := stubGTAPI(t)

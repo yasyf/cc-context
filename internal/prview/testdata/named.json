@@ -11,7 +11,7 @@
         "deletions": 3,
         "changedFiles": 1,
         "baseRefName": "main",
-        "headRefName": "yasyf/fix",
+        "headRefName": "alice/fix",
         "headRefOid": "daf60673e5d8a362d8057f1a1bb1188861f6fcd3",
         "createdAt": "2026-12-10T15:00:00Z",
         "updatedAt": "2026-12-13T14:00:00Z",
@@ -45,7 +45,7 @@
         "mergeable": "UNKNOWN",
         "reviewDecision": "CHANGES_REQUESTED",
         "baseRefName": "main",
-        "headRefName": "yasyf/closed",
+        "headRefName": "alice/closed",
         "headRefOid": "abcdef123456",
         "createdAt": "2026-12-13T14:59:45Z",
         "updatedAt": "2026-12-13T14:59:45Z"

@@ -615,7 +615,7 @@ func setupReviewsLane(t *testing.T, gt bool) (*vcstest.Fixture, *reviewsServer) 
 // one — the bot's login carrying the "[bot]" suffix GraphQL leaves off.
 const reviewsQueueMergedComment = `[{
 	"id":301,
-	"body":"### Merge activity\n\n* **Sep 15, 5:40 PM UTC**: ` + "`yasyf`" + ` added this pull request to the [Graphite merge queue](https://app.graphite.com/merges).\n* **Sep 15, 5:44 PM UTC**: Merged by the [Graphite merge queue](https://app.graphite.com/merges) via draft PR: [#20499](https://app.graphite.com).",
+	"body":"### Merge activity\n\n* **Sep 15, 5:40 PM UTC**: ` + "`alice`" + ` added this pull request to the [Graphite merge queue](https://app.graphite.com/merges).\n* **Sep 15, 5:44 PM UTC**: Merged by the [Graphite merge queue](https://app.graphite.com/merges) via draft PR: [#499](https://app.graphite.com).",
 	"user":{"login":"graphite-app[bot]"},
 	"html_url":"https://example/301",
 	"created_at":"2026-09-15T17:40:00Z",
@@ -871,7 +871,7 @@ func TestReviewsResolution(t *testing.T) {
 
 // TestReviewsBranchResolvesNewestPR proves a branch resubmitted after its first
 // pull request merged watches the live one, not the corpse. Verified against
-// github.com/yasyf/cc-context, whose yasyf/transcript-ccx-issues head carries
+// github.com/yasyf/cc-context, whose feat/transcript-ccx-issues head carries
 // PRs #1 and #2: gh pr view resolves #2, the newest, which is the answer this
 // resolution must reproduce.
 func TestReviewsBranchResolvesNewestPR(t *testing.T) {

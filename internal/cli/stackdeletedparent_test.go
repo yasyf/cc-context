@@ -10,9 +10,9 @@ import (
 	"github.com/yasyf/cc-context/internal/vcstest"
 )
 
-// TestShipReparentsOntoTrunkPastADeletedLandedParent is sand-artifacts-speed:
-// deleting a parent branch after it landed left the next branch down with no
-// parent in gt state, and a ship above it refused "gt state has no parent for …".
+// TestShipReparentsOntoTrunkPastADeletedLandedParent covers deleting a parent
+// branch after it landed leaving the next branch down with no parent in gt
+// state, where a ship above it used to refuse "gt state has no parent for …".
 func TestShipReparentsOntoTrunkPastADeletedLandedParent(t *testing.T) {
 	f := shipGTRepo(t, vcstest.GTStack("a", "b", "c"))
 	restackSquashRemote(t, f, "main", "a (#41)", "a")

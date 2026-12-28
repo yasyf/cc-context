@@ -391,8 +391,8 @@ func TestALedgerCountsEachCallersPathsFoldedAcrossPullRequests(t *testing.T) {
 func TestFoldPathFoldsRefsSoAPathIsOneRow(t *testing.T) {
 	t.Parallel()
 	for target, want := range map[string]string{
-		"/repos/o/r/compare/dev...yasyf/feature": "repos/o/r/compare/:refs",
-		"repos/o/r/branches/yasyf/feature":       "repos/o/r/branches/:ref",
+		"/repos/o/r/compare/dev...alice/feature": "repos/o/r/compare/:refs",
+		"repos/o/r/branches/alice/feature":       "repos/o/r/branches/:ref",
 		"graphql":                                "graphql",
 	} {
 		if got := FoldPath(target); got != want {

@@ -39,10 +39,10 @@ func TestGitPushRemote(t *testing.T) {
 func TestRemotesOwnedBy(t *testing.T) {
 	f := vcstest.Repo(t, vcstest.Remote())
 	runGit(t, f, f.Dir, "remote", "add", "upstream", "https://github.com/maximhq/bifrost.git")
-	runGit(t, f, f.Dir, "remote", "add", "fork", "git@github.com:Yasyf/bifrost.git")
-	runGit(t, f, f.Dir, "remote", "add", "mirror", "https://github.com/yasyf/bifrost-mirror")
+	runGit(t, f, f.Dir, "remote", "add", "fork", "git@github.com:Alice/bifrost.git")
+	runGit(t, f, f.Dir, "remote", "add", "mirror", "https://github.com/alice/bifrost-mirror")
 
-	got, err := RemotesOwnedBy(f.Context(), render.Dir(f.Dir), "yasyf")
+	got, err := RemotesOwnedBy(f.Context(), render.Dir(f.Dir), "alice")
 	if err != nil {
 		t.Fatalf("RemotesOwnedBy: %v", err)
 	}

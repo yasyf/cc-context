@@ -8,6 +8,6 @@
     "[.clone_url, .ssh_url] | @tsv"
   ],
   "exit": 0,
-  "stdout": "https://github.com/yasyf/bifrost.git\tgit@github.com:yasyf/bifrost.git\n",
+  "stdout": "https://github.com/alice/bifrost.git\tgit@github.com:alice/bifrost.git\n",
   "stderr": ""
 }

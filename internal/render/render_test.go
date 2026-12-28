@@ -750,7 +750,7 @@ func TestGHChildNamesOriginsRepository(t *testing.T) {
 	}{
 		{name: "gh in a fork's clone names origin", dir: fork, bin: "gh", want: "acme/litestream"},
 		{name: "the context's GH_REPO outranks origin", ctx: WithEnv(context.Background(), "GH_REPO=benbjohnson/litestream"), dir: fork, bin: "gh", want: "benbjohnson/litestream"},
-		{name: "the call's GH_REPO outranks origin", dir: fork, bin: "gh", extraEnv: []string{"GH_REPO=yasyf/litestream"}, want: "yasyf/litestream"},
+		{name: "the call's GH_REPO outranks origin", dir: fork, bin: "gh", extraEnv: []string{"GH_REPO=alice/litestream"}, want: "alice/litestream"},
 		{name: "an origin on disk names none", dir: forkClone(t, t.TempDir()), bin: "gh"},
 		{name: "git is not pinned", dir: fork, bin: "git"},
 		{name: "an ambient gh keeps the process's", dir: Ambient, bin: "gh", want: "wrong/repo"},

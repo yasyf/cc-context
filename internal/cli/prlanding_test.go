@@ -67,16 +67,16 @@ func TestPRLandingVerdict(t *testing.T) {
 }
 
 // TestQueueMergedLine pins the bullet that separates the queue's landing from
-// its drop, both of which close the pull request under the same account. The
-// merged body is acme/app#20486's activity comment; the dropped one is
-// #20260, closed when its base branch was deleted and never landed.
+// its drop, both of which close the pull request under the same account: a
+// merged activity comment vs. one dropped when its base branch was deleted and
+// never landed.
 func TestQueueMergedLine(t *testing.T) {
 	t.Parallel()
-	const merged = "### Merge activity\n\n* **Sep 15, 5:40 PM UTC**: `yasyf` added this pull request to the " +
+	const merged = "### Merge activity\n\n* **Sep 15, 5:40 PM UTC**: `alice` added this pull request to the " +
 		"[Graphite merge queue](https://app.graphite.com/merges?org=acme&repo=app).\n" +
 		"* **Sep 15, 5:44 PM UTC**: Merged by the [Graphite merge queue]" +
-		"(https://app.graphite.com/merges?org=acme&repo=app) via draft PR: [#20499](https://app.graphite.com)."
-	const dropped = "### Merge activity\n\n* **Sep 15, 1:40 PM UTC**: `yasyf` added this pull request to the " +
+		"(https://app.graphite.com/merges?org=acme&repo=app) via draft PR: [#499](https://app.graphite.com)."
+	const dropped = "### Merge activity\n\n* **Sep 15, 1:40 PM UTC**: `alice` added this pull request to the " +
 		"[Graphite merge queue](https://app.graphite.com/merges?org=acme&repo=app).\n" +
 		"* **Sep 15, 1:43 PM UTC**: Removed this pull request from the Graphite merge queue."
 	tests := []struct {
@@ -102,22 +102,22 @@ func TestQueueMergedLine(t *testing.T) {
 // longer pull request number and a cross-reference in another commit's message.
 func TestPRSquashSubject(t *testing.T) {
 	t.Parallel()
-	pattern := prSquashSubject(20486)
+	pattern := prSquashSubject(486)
 	subjects := map[string]bool{
-		"ci: 🔧 keep the bake pinned (#20486)":  true,
-		"ci: 🔧 keep the bake pinned (#204861)": false,
-		"ci: 🔧 revert of (#20486) on a branch": false,
-		"ci: 🔧 nothing to do with it (#20438)": false,
+		"ci: 🔧 keep the bake pinned (#486)":  true,
+		"ci: 🔧 keep the bake pinned (#4861)": false,
+		"ci: 🔧 revert of (#486) on a branch": false,
+		"ci: 🔧 nothing to do with it (#438)": false,
 	}
 	for subject, want := range subjects {
 		if got := pattern.MatchString(subject); got != want {
-			t.Errorf("prSquashSubject(20486) on %q = %t, want %t", subject, got, want)
+			t.Errorf("prSquashSubject(486) on %q = %t, want %t", subject, got, want)
 		}
 	}
 }
 
 // TestPRSquashesOnBaseWalksOnlyTheCandidateWindow is the stack submit that spent
-// a core walking the monorepo's whole dev history for squashes it never carried:
+// a core walking a large repository's whole dev history for squashes it never carried:
 // the window bounds the commits read, not the matches, so a squash older than it
 // is left unfound and widens only with the numbers asked about.
 func TestPRSquashesOnBaseWalksOnlyTheCandidateWindow(t *testing.T) {

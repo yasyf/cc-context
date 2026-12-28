@@ -90,13 +90,13 @@ func TestViewOpenList(t *testing.T) {
 
 	want := strings.Join([]string{
 		"yasyf/cc-unichat#190  daemon: resume followers after empty reconnect",
-		"  ready · conflicting (dirty) · ci red: test (3.13) job 150123052436, test (3.14) job 150123052702 · no review · +410 -72 in 2 files · head 6f945f47c on yasyf/some-branch → main · opened 2d ago · updated 3h ago",
+		"  ready · conflicting (dirty) · ci red: test (3.13) job 150123052436, test (3.14) job 150123052702 · no review · +410 -72 in 2 files · head 6f945f47c on alice/some-branch → main · opened 2d ago · updated 3h ago",
 		"  files (2):",
 		"    src/a.py +10 -2",
 		"    src/b.py +400 -70",
 		"",
 		"yasyf/cc-unichat#189  reduce: forward-only writing advice",
-		"  draft · mergeable (clean) · ci pending: 2 running · review required · +12 -4 in 1 file · head 9d0064821 on yasyf/advice → main · opened 1d ago · updated 20m ago",
+		"  draft · mergeable (clean) · ci pending: 2 running · review required · +12 -4 in 1 file · head 9d0064821 on alice/advice → main · opened 1d ago · updated 20m ago",
 		"  files (1):",
 		"    src/reduce.py +12 -4",
 		"",
@@ -135,7 +135,7 @@ func TestViewNamedBodyAndComments(t *testing.T) {
 
 	want := strings.Join([]string{
 		"yasyf/cc-unichat#175  fix: close race",
-		"  merged · ci green · approved · +5 -3 in 1 file · head daf60673e on yasyf/fix → main · opened 3d ago · updated 1h ago",
+		"  merged · ci green · approved · +5 -3 in 1 file · head daf60673e on alice/fix → main · opened 3d ago · updated 1h ago",
 		"  files (1):",
 		"    pkg/a.go +5 -3",
 		"  body:",
@@ -153,7 +153,7 @@ func TestViewNamedBodyAndComments(t *testing.T) {
 		"      Old path note.",
 		"",
 		"yasyf/cc-unichat#166  old experiment",
-		"  closed · ci none · changes requested · +0 -0 in 0 files · head abcdef123 on yasyf/closed → main · opened moments ago · updated moments ago",
+		"  closed · ci none · changes requested · +0 -0 in 0 files · head abcdef123 on alice/closed → main · opened moments ago · updated moments ago",
 		"  body: (empty)",
 		"  comments: none",
 		"",

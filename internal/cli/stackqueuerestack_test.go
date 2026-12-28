@@ -23,11 +23,11 @@ func stackQueueRestack(t *testing.T, f *vcstest.Fixture, branch, file string) st
 	return gitAt(t, f.Env(), f.Dir, "rev-parse", "origin/"+branch)
 }
 
-// TestStackRebaseTakesTheQueuesRestackOfItsLastSubmission is #30411's refusal:
-// the merge queue restacked the parent's last submission onto a newer trunk
-// and resolved a conflict, so the patch differs while the commit keeps its
-// author, date and message. Local still holds exactly what was submitted, so
-// the rebase builds on the queue's restack instead of refusing.
+// TestStackRebaseTakesTheQueuesRestackOfItsLastSubmission covers the merge
+// queue restacking the parent's last submission onto a newer trunk and
+// resolving a conflict, so the patch differs while the commit keeps its author,
+// date and message. Local still holds exactly what was submitted, so the rebase
+// builds on the queue's restack instead of refusing.
 func TestStackRebaseTakesTheQueuesRestackOfItsLastSubmission(t *testing.T) {
 	t.Parallel()
 	f := stackRebaseRepo(t, "base", "feature")

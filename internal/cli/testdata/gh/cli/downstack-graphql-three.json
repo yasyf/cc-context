@@ -9,7 +9,7 @@
     "-f",
     "b0=fix-ship-help-graphite-demote",
     "-f",
-    "b1=yasyf/transcript-ccx-issues",
+    "b1=feat/transcript-ccx-issues",
     "-f",
     "b2=no-such-branch",
     "-f",

@@ -41,7 +41,7 @@ const (
 	// AppTokenFileEnv names a file holding a PushedToken another machine
 	// minted. When set, ccx reads through that token instead of minting one, and
 	// GH_TOKEN or GITHUB_TOKEN no longer pins reads to the user's token: the
-	// launcher that set both, such as cc-remote's worker terminal, set GH_TOKEN
+	// launcher that set both, such as a remote worker terminal, set GH_TOKEN
 	// for writes.
 	AppTokenFileEnv = "CCX_GITHUB_APP_TOKEN_FILE" //nolint:gosec // G101 false positive: the name of the variable that holds a file path, not a credential
 

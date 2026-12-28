@@ -36,7 +36,7 @@ func TestGitTrunkBranchFromGitHubDefault(t *testing.T) {
 }
 
 func TestShipForkRemote(t *testing.T) {
-	repo := vcs.Repo{NameWithOwner: "maximhq/bifrost", ViewerLogin: "yasyf", ViewerPermission: "READ"}
+	repo := vcs.Repo{NameWithOwner: "maximhq/bifrost", ViewerLogin: "alice", ViewerPermission: "READ"}
 	for _, tt := range []struct {
 		name       string
 		remotes    map[string]string
@@ -49,31 +49,31 @@ func TestShipForkRemote(t *testing.T) {
 	}{
 		{
 			name:       "the one remote of the viewer's",
-			remotes:    map[string]string{"upstream": "https://github.com/maximhq/bifrost.git", "fork": "git@github.com:yasyf/bifrost.git"},
+			remotes:    map[string]string{"upstream": "https://github.com/maximhq/bifrost.git", "fork": "git@github.com:alice/bifrost.git"},
 			wantRemote: "fork",
-			wantOwner:  "yasyf",
+			wantOwner:  "alice",
 		},
 		{
 			name:       "push default wins over the scan",
-			remotes:    map[string]string{"fork": "git@github.com:yasyf/bifrost.git", "mine": "git@github.com:yasyf/other.git"},
+			remotes:    map[string]string{"fork": "git@github.com:alice/bifrost.git", "mine": "git@github.com:alice/other.git"},
 			config:     [][]string{{"remote.pushDefault", "mine"}},
 			wantRemote: "mine",
-			wantOwner:  "yasyf",
+			wantOwner:  "alice",
 		},
 		{
 			name:       "branch push remote wins over push default",
-			remotes:    map[string]string{"fork": "git@github.com:yasyf/bifrost.git", "mine": "git@github.com:yasyf/other.git"},
+			remotes:    map[string]string{"fork": "git@github.com:alice/bifrost.git", "mine": "git@github.com:alice/other.git"},
 			config:     [][]string{{"remote.pushDefault", "mine"}, {"branch.feature.pushRemote", "fork"}},
 			wantRemote: "fork",
-			wantOwner:  "yasyf",
+			wantOwner:  "alice",
 		},
 		{
 			name:       "no fork remote adds one over ssh",
 			remotes:    map[string]string{"upstream": "https://github.com/maximhq/bifrost.git"},
 			fork:       "rest-fork-existing",
 			wantRemote: "fork",
-			wantOwner:  "yasyf",
-			wantURL:    "git@github.com:yasyf/bifrost.git",
+			wantOwner:  "alice",
+			wantURL:    "git@github.com:alice/bifrost.git",
 		},
 		{
 			name:       "no fork remote adds one over the upstream's https",
@@ -81,8 +81,8 @@ func TestShipForkRemote(t *testing.T) {
 			config:     [][]string{{"branch.feature.remote", "upstream"}},
 			fork:       "rest-fork-existing",
 			wantRemote: "fork",
-			wantOwner:  "yasyf",
-			wantURL:    "https://github.com/yasyf/bifrost.git",
+			wantOwner:  "alice",
+			wantURL:    "https://github.com/alice/bifrost.git",
 		},
 		{
 			name:    "fork answer names no clone URLs",
@@ -92,7 +92,7 @@ func TestShipForkRemote(t *testing.T) {
 		},
 		{
 			name:    "several forks",
-			remotes: map[string]string{"a": "git@github.com:yasyf/bifrost.git", "b": "git@github.com:yasyf/other.git"},
+			remotes: map[string]string{"a": "git@github.com:alice/bifrost.git", "b": "git@github.com:alice/other.git"},
 			wantErr: "remote.pushDefault",
 		},
 		{

@@ -564,7 +564,7 @@ func dropChainWith(state gtState, chain []string, carriers map[string]string) ([
 
 // dropContaining names the tracked branches other than branch whose heads
 // carry commit, in one walk: an ancestry check per tracked branch costs a
-// process each, about twenty minutes across a monorepo's 2,700 rows.
+// process each, about twenty minutes across a large repository's 2,700 rows.
 func dropContaining(ctx context.Context, dir render.Dir, state gtState, branch, commit string) ([]string, error) {
 	var candidates []string
 	for _, name := range slices.Sorted(maps.Keys(state)) {

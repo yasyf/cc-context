@@ -199,7 +199,7 @@ func TestShipPushesAPullRequestStatusReadsAsNotQueuedWhenTrunkHasNoRecordOfIt(t 
 		refusal     string
 	}{
 		{"no record", `{"data":[],"hasMore":false,"nextCursor":null}`, http.StatusOK, ""},
-		{"unreadable", `{"message":"forbidden"}`, http.StatusForbidden, "read the trunk queue state of #41009"},
+		{"unreadable", `{"message":"forbidden"}`, http.StatusForbidden, "read the trunk queue state of #409"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -215,13 +215,13 @@ func TestShipPushesAPullRequestStatusReadsAsNotQueuedWhenTrunkHasNoRecordOfIt(t 
 			}))
 			defer server.Close()
 			client := gtapi.NewNativeWithToken(server.URL, "stub").WithQueueProvider("trunk")
-			info := gtapi.PullRequestInfo{PRNumber: 41009, HeadRefName: "dev/dom-extract", BaseRefName: "dev", State: gtapi.PROpen, Versions: []gtapi.PRVersion{{HeadSha: "published"}}}
-			states, readErr := prstate.QueueStates(context.Background(), client, "acme", "app", []gtapi.PullRequestInfo{info}, []int{41009}, io.Discard)
+			info := gtapi.PullRequestInfo{PRNumber: 409, HeadRefName: "feat/dom-extract", BaseRefName: "dev", State: gtapi.PROpen, Versions: []gtapi.PRVersion{{HeadSha: "published"}}}
+			states, readErr := prstate.QueueStates(context.Background(), client, "acme", "app", []gtapi.PullRequestInfo{info}, []int{409}, io.Discard)
 			plan := []gtSubmitBranch{{name: info.HeadRefName, head: "new-head", base: "dev"}}
 			err := nativeRefuseQueuedChanges(context.Background(), client, "acme", "app", "ship", plan, map[string]gtapi.PullRequestInfo{info.HeadRefName: info})
 			if tt.refusal == "" {
-				if readErr != nil || prQueueOf(info, prstate.PR{Mergeability: states[41009]}, "").Queue != prQueueNotQueued {
-					t.Fatalf("status read states=%v err=%v, want #41009 not queued", states, readErr)
+				if readErr != nil || prQueueOf(info, prstate.PR{Mergeability: states[409]}, "").Queue != prQueueNotQueued {
+					t.Fatalf("status read states=%v err=%v, want #409 not queued", states, readErr)
 				}
 				if err != nil {
 					t.Fatalf("ship refused a pull request status reads as not queued: %v", err)

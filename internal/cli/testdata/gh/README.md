@@ -71,7 +71,7 @@ review comments, a draft pull request).
 
 | Scenario group | Consumed by | Source |
 |---|---|---|
-| `repo-api-*`, `user-api-*`, `viewer-graphql-*` | `internal/vcs.fetchRepo` / `fetchLogin` / `fetchViewer` | cc-context (own, ADMIN), cli/cli (foreign), a name that does not resolve, the PostPushr organization (a member); `viewer-graphql-repo-scope` against cli/cli with a classic token holding only the `repo` scope, passed as `GH_REPO_SCOPE_TOKEN` |
+| `repo-api-*`, `user-api-*`, `viewer-graphql-*` | `internal/vcs.fetchRepo` / `fetchLogin` / `fetchViewer` | cc-context (own, ADMIN), cli/cli (foreign), a name that does not resolve, the example-org organization (a member); `viewer-graphql-repo-scope` against cli/cli with a classic token holding only the `repo` scope, passed as `GH_REPO_SCOPE_TOKEN` |
 | `guidelines-*` | `internal/cli.fetchGuidelines` | cc-context (every field empty) and cli/cli (templates, code of conduct, `CONTRIBUTING.md`) |
 | `pr-list-*` | `internal/cli.lookupPR` | no pull request, an open one, a draft one |
 | `downstack-graphql-*` | `internal/cli.resolveDownstackPRs` | cc-context branches: one with a single pull request, one carrying two (the descending-order case), one with none |
@@ -97,7 +97,7 @@ noted.
   send. GitHub cannot be made to fail on demand, so `gh` posts ship's create, under
   ship's `GH_DEBUG=api`, to a local server that answers a 502 with an empty JSON
   body. That is the shape `gh` reports only as `unexpected end of JSON input`,
-  the error a real create to `yasyf/cc-remote` failed with. `gh` reaches the server
+  the error a real pull-request create failed with. `gh` reaches the server
   as `github.localhost` through `HTTP_PROXY`, with a placeholder token.
 
 ## Not yet recorded — 2026-08-02

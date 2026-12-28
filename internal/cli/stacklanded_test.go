@@ -11,8 +11,8 @@ import (
 	"github.com/yasyf/cc-context/internal/vcstest"
 )
 
-// stackOffLandedParent is #25813: a squash landed a, b was already moved onto
-// the newer trunk and pushed there, and gt still records b on a.
+// stackOffLandedParent sets up a squash-landed a where b was already moved onto
+// the newer trunk and pushed there, while gt still records b on a.
 func stackOffLandedParent(t *testing.T, f *vcstest.Fixture) {
 	t.Helper()
 	gtLandedStack(t, f)
@@ -77,7 +77,7 @@ func TestStackRebaseTakesTrunkAsTheParentOfABranchOffALandedParent(t *testing.T)
 	stackAssertOnTrunk(t, f, api, "b")
 }
 
-// stackQueueReplaysLandedParent is #31266: after a squash-landed, the merge
+// stackQueueReplaysLandedParent sets up a squash-landed a where the merge
 // queue restacked b by replaying a's own commit onto the new trunk beneath b's,
 // over the push that had already moved b onto that trunk without it.
 func stackQueueReplaysLandedParent(t *testing.T, f *vcstest.Fixture) {
@@ -121,7 +121,7 @@ func TestStackRebaseParentDropsTheQueuesReplayOfALandedParent(t *testing.T) {
 	stackAssertOnTrunk(t, f, api, "b")
 }
 
-// stackOnForeignLane is #25816: gt track --force --parent main took the most
+// stackOnForeignLane covers gt track --force --parent main taking the most
 // recent tracked ancestor instead: an empty ladder another lane had just cut on
 // feature's own trunk commit, newer than the stale local trunk. ladder then
 // gained a commit of its own.

@@ -274,9 +274,9 @@ func prCreates(t *testing.T, f *vcstest.Fixture) int {
 	return n
 }
 
-// TestShipPRCreateRefused is cc-remote's first pull request: gh reported
-// GitHub's empty-bodied 502 only as "unexpected end of JSON input", and ship
-// failed without saying the push had landed or how to finish.
+// TestShipPRCreateRefused covers gh reporting GitHub's empty-bodied 502 only
+// as "unexpected end of JSON input", where ship used to fail without saying
+// the push had landed or how to finish.
 func TestShipPRCreateRefused(t *testing.T) {
 	t.Run("no pull request", func(t *testing.T) {
 		f := shipPRFixture(t, vcstest.Branch("feature"))

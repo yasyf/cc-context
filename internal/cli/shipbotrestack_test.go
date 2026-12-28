@@ -22,10 +22,10 @@ func stackBotRestack(t *testing.T, f *vcstest.Fixture) {
 	restackRun(t, f, clone, "git", "push", "-qf", "origin", "base", "feature")
 }
 
-// TestShipTipOnlyFollowsABotRestackOfItsStack is acme/app #48253: Trunk
-// restacked its parent onto newer trunk twice after #48244 merged, and the lane
-// had committed onto the first restack of its own branch, which no ref or
-// reflog of the parent remembers.
+// TestShipTipOnlyFollowsABotRestackOfItsStack covers the case where Trunk
+// restacked a branch's parent onto newer trunk twice after a parent PR merged,
+// and the lane had committed onto the first restack of its own branch, which no
+// ref or reflog of the parent remembers.
 func TestShipTipOnlyFollowsABotRestackOfItsStack(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
