@@ -1,0 +1,14 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${GROK_PLUGIN_ROOT}/bin/ccx\" --version >/dev/null 2>&1"
+          }
+        ]
+      }
+    ]
+  }
+}
