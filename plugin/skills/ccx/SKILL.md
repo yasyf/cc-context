@@ -1,6 +1,6 @@
 ---
 name: ccx
-description: Token-bounded code, diff, and web reads. Use on "read this file", "where is X", "find the Y function", "search the code for", "show me the diff", "fetch this page", any command that emits JSON, and before cat, sed, grep, git diff, find, or curl page dumps.
+description: Use on "read this file", "where is X", "find the Y function", "search the code for", "show me the diff", "fetch this page", any command that emits JSON, and before cat, sed, grep, git diff, find, or curl page dumps. Token-bounded code/diff/web reads.
 ---
 
 # ccx — compact codebase context
