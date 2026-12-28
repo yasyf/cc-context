@@ -1346,11 +1346,11 @@ func TestRestackGTReportsDriftNoBranchLandsOn(t *testing.T) {
 // would follow is one Graphite refuses.
 func TestRestackMergedNamesTheBranch(t *testing.T) {
 	t.Parallel()
-	got := (&errRestackMerged{Branch: "dev/replica-chase-debug"}).Error()
+	got := (&errRestackMerged{Branch: "feat/stale-branch"}).Error()
 	if !strings.Contains(got, "already merged") || strings.Contains(got, "off its parent") {
 		t.Errorf("errRestackMerged = %q, want it to name the merge rather than the parent", got)
 	}
-	if !strings.Contains(got, "gt untrack dev/replica-chase-debug") {
+	if !strings.Contains(got, "gt untrack feat/stale-branch") {
 		t.Errorf("errRestackMerged = %q, want the step that clears it", got)
 	}
 }

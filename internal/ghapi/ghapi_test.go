@@ -328,7 +328,7 @@ func TestGraphQLQuotaRefusalIsRateLimited(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("X-RateLimit-Remaining", "0")
 		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10))
-		_, _ = fmt.Fprint(w, `{"errors":[{"type":"RATE_LIMIT","code":"graphql_rate_limit","message":"API rate limit already exceeded for user ID 709645."}]}`)
+		_, _ = fmt.Fprint(w, `{"errors":[{"type":"RATE_LIMIT","code":"graphql_rate_limit","message":"API rate limit already exceeded for user ID 12345."}]}`)
 	}))
 	t.Cleanup(ts.Close)
 
@@ -477,7 +477,7 @@ func TestRateLimitedTypesEachRefusal(t *testing.T) {
 		{name: "Retry-After past the in-call cap", err: statusError("GET", "u", http.StatusTooManyRequests, http.Header{"Retry-After": {"600"}}, nil, time.Now()), wait: 10 * time.Minute, limited: true},
 		{name: "permission 403", err: statusError("GET", "u", http.StatusForbidden, http.Header{}, []byte(`{"message":"Resource not accessible by integration"}`), time.Now())},
 		{name: "graphql RATE_LIMITED", err: &GraphQLError{Messages: []GraphQLMessage{{Type: "RATE_LIMITED", Message: "API rate limit exceeded"}}}, limited: true},
-		{name: "graphql RATE_LIMIT already exceeded", err: &GraphQLError{Messages: []GraphQLMessage{{Type: "RATE_LIMIT", Message: "API rate limit already exceeded for user ID 709645."}}}, limited: true},
+		{name: "graphql RATE_LIMIT already exceeded", err: &GraphQLError{Messages: []GraphQLMessage{{Type: "RATE_LIMIT", Message: "API rate limit already exceeded for user ID 12345."}}}, limited: true},
 		{name: "graphql spent quota", err: &GraphQLError{Messages: []GraphQLMessage{{Type: "FORBIDDEN"}}, Exhausted: true, RetryAfter: time.Minute}, wait: time.Minute, limited: true},
 		{name: "graphql NOT_FOUND", err: &GraphQLError{Messages: []GraphQLMessage{{Type: "NOT_FOUND"}}}},
 		{name: "transport failure", err: errors.New("dial tcp: refused")},

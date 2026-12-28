@@ -22,9 +22,9 @@ func TestARateLimitedReadWaitsForTheCoreReset(t *testing.T) {
 
 func TestOnlyARateLimitRefusalIsWaitedOut(t *testing.T) {
 	for message, want := range map[string]bool{
-		"HTTP 403: API rate limit exceeded for user ID 709645": true,
-		"You have exceeded a secondary rate limit":             true,
-		"HTTP 404: Not Found":                                  false,
+		"HTTP 403: API rate limit exceeded for user ID 12345": true,
+		"You have exceeded a secondary rate limit":            true,
+		"HTTP 404: Not Found":                                 false,
 	} {
 		if got := ghRateLimited(errors.New(message)); got != want {
 			t.Errorf("%q: %v, want %v", message, got, want)

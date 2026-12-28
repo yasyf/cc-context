@@ -153,8 +153,8 @@ rewrite_command_occurrences(
         Input(command="ccx code grep foo | head -5"): Rewrite(pattern="ccx code grep foo | cat"),
         Input(command="ccx code grep foo | tail -20"): Rewrite(pattern="ccx code grep foo | cat"),
         Input(command="ccx code grep foo | head -c 100"): Rewrite(pattern="ccx code grep foo | cat"),
-        Input(command="cd go/sand && ccx code grep 'OnLocalServer\\(' . 2>&1 | head"): Rewrite(
-            pattern="cd go/sand && ccx code grep 'OnLocalServer\\(' . 2>&1 | cat"
+        Input(command="cd go/app && ccx code grep 'OnLocalServer\\(' . 2>&1 | head"): Rewrite(
+            pattern="cd go/app && ccx code grep 'OnLocalServer\\(' . 2>&1 | cat"
         ),
         Input(command="ccx code grep a x 2>&1 | head -30; ccx code grep b . 2>&1 | head"): Rewrite(
             pattern="ccx code grep a x 2>&1 | cat; ccx code grep b . 2>&1 | cat"

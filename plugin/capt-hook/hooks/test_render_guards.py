@@ -122,15 +122,15 @@ class TestRenderSource:
         assert RenderSource().check(make_evt(p, None)) is True
 
     def test_cc_skills_guides_warns(self) -> None:
-        root = Path("/Users/y/Code/cc-skills")
+        root = Path("/tmp/work/cc-skills")
         assert RenderSource().check(make_evt(root / "guides" / "go-style.md", root)) is True
 
     def test_guides_outside_cc_skills_allows(self) -> None:
-        root = Path("/Users/y/Code/cc-squash")
+        root = Path("/tmp/work/cc-squash")
         assert RenderSource().check(make_evt(root / "guides" / "go-style.md", root)) is False
 
     def test_cc_skills_non_guides_allows(self) -> None:
-        root = Path("/Users/y/Code/cc-skills")
+        root = Path("/tmp/work/cc-skills")
         assert RenderSource().check(make_evt(root / "README.md", root)) is False
 
     def test_unmanaged_source_allows(self, tmp_path: Path) -> None:

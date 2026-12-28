@@ -95,7 +95,7 @@ class TestTitleExtraction:
 
     def test_falls_back_to_first_heading_after_frontmatter(self, tmp_path: Path) -> None:
         doc = tmp_path / "plan.md"
-        doc.write_text("---\nauthor: yasyf\n---\n\n  ###   Real   Heading  \nbody\n")
+        doc.write_text("---\nauthor: alice\n---\n\n  ###   Real   Heading  \nbody\n")
         assert extract_title(doc) == "Real Heading"
 
     def test_clips_to_80_chars_with_ellipsis(self, tmp_path: Path) -> None:
