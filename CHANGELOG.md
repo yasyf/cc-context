@@ -53,6 +53,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Grok CLI now loads the plugin's `SessionStart` hook without a load error.
+  The plugin ships `.grok-plugin/plugin.json`, which Grok reads before
+  `.claude-plugin/plugin.json`, and points it at `hooks/grok-hooks.json`, a
+  copy of the Claude hook without the `async` field Grok rejects. Claude Code
+  still reads `hooks/hooks.json` and runs the hook async.
 - `ccx vcs gh` refuses a merge by naming `ccx vcs merge <pr>
   --match-head-commit <sha>`, which the merge hooks gate, and a refused
   `gh pr merge` also names a gh shim that sets `CCX_GH_RUN_GUARDED=1`. A
