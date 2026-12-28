@@ -211,6 +211,7 @@ jobs:
           python3 .github/scripts/test-native-release-gates.py
           python3 .github/scripts/test-go-hook-pins.py
           python3 .github/scripts/test-ci-plan.py
+          python3 .github/scripts/test-skill-sizes.py
       - name: Plugin manifest version equals the pinned binrun descriptor
         if: success() || failure()
         run: |

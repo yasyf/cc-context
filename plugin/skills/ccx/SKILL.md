@@ -1,22 +1,6 @@
 ---
 name: ccx
-description: >-
-  Read code, find symbols, search a codebase, review diffs, edit a span in place,
-  outline and search web pages, and compose multi-call pipelines with token-bounded
-  outputs instead of raw file reads or whole-page fetches. Use whenever you need
-  codebase context: reading a file, locating a symbol
-  or definition, searching code by intent or text, listing files, reviewing changes,
-  editing a line range you already have an anchor for, re-encoding a command's
-  JSON output, or chaining tool calls and keeping only the distilled result — and
-  whenever you need web content: reading or fetching a web page or docs URL, or
-  asking a question of a page. Triggers
-  on "read this file", "where is X", "find the Y function", "how does Z work",
-  "search the code for", "show me the diff", "what calls this", "change line N",
-  "replace this span", "filter this output", "for each file", "combine results
-  from", "fetch this page", "read these docs", "what does the page say about X",
-  or running any command that emits JSON.
-  Reach for ccx before Read, cat, sed, grep, git diff, ls -R, find, WebFetch, or a
-  curl page dump, since the guard hooks rewrite or flag those on anything token-heavy.
+description: Token-bounded code, diff, and web reads. Use on "read this file", "where is X", "find the Y function", "search the code for", "show me the diff", "fetch this page", any command that emits JSON, and before Read, cat, sed, grep, git diff, find, or WebFetch.
 ---
 
 # ccx — compact codebase context
@@ -28,6 +12,18 @@ truncating. The capt-hook guard pack rewrites mappable token-heavy primitives
 dumps) to `ccx` and warns once on raw fallbacks. Never pipe `ccx` output
 through `| head` or `| tail` — raise `--budget`, narrow with `--section`/`-g`,
 or compose in `ccx exec`.
+
+**When to use:** Use whenever you need codebase context: reading a file,
+locating a symbol or definition, searching code by intent or text, listing
+files, reviewing changes, editing a line range you already have an anchor for,
+re-encoding a command's JSON output, or chaining tool calls and keeping only
+the distilled result — and whenever you need web content: reading or fetching
+a web page or docs URL, or asking a question of a page. Also triggers on "how
+does Z work", "what calls this", "change line N", "replace this span", "filter
+this output", "for each file", "combine results from", "read these docs", and
+"what does the page say about X". Reach for ccx before Read, cat, sed, grep,
+git diff, ls -R, find, WebFetch, or a curl page dump, since the guard hooks
+rewrite or flag those on anything token-heavy.
 
 **Boundary for complete sets:** bounded views optimize for precision, not
 exhaustiveness. When the deliverable must be a complete set ("every subclass of
