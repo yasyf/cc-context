@@ -11,7 +11,7 @@ FRONTMATTER_RE = re.compile(r"\A---\r?\n(.*?)\r?\n---(?:\r?\n|\Z)", re.DOTALL)
 SKILL_NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 MAX_SKILL_NAME_LENGTH = 64
 MAX_SKILL_DESCRIPTION_LENGTH = 1024
-PI_PACKAGE_MAX_LINES = 757
+PI_PACKAGE_MAX_LINES = 735
 PI_PACKAGE_SOURCES = (
     REPO_ROOT / "package.json",
     REPO_ROOT / "plugin" / "skills" / "ccx" / "SKILL.md",

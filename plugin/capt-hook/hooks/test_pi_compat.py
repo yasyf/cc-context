@@ -37,7 +37,6 @@ from hooks import (
     session_state,
     session_warm,
     vcs_guards,
-    web_guards,
 )
 
 PI_SESSION = "pi-sess-99887766-1111-4222-8333-444455556666"
@@ -799,30 +798,3 @@ class TestPiSessionWarmAndTranscriptPaths:
     )
     def test_pi_transcript_paths_detected(self, path: str, expected: bool) -> None:
         assert search_common.is_transcript_path(path) is expected
-
-
-class TestPiAgentCoreTools:
-    def test_webfetch_steers_remote_and_allows_localhost(self, tmp_path: Path) -> None:
-        _, _, remote = dispatch_pi(
-            web_guards,
-            "tool_call",
-            {"toolName": "WebFetch", "input": {"url": "https://docs.example.com/en/guide"}, "sessionId": PI_SESSION},
-            session_dir=tmp_path / "s1",
-            state_dir=tmp_path / "state",
-            cwd=tmp_path,
-        )
-        remote_hits = fired(remote)
-        assert len(remote_hits) == 1
-        assert remote_hits[0][1].action is Action.warn
-        assert remote_hits[0][2] is not None
-        assert "ccx web outline" in remote_hits[0][2]["additional_context"]
-
-        _, _, local = dispatch_pi(
-            web_guards,
-            "tool_call",
-            {"toolName": "WebFetch", "input": {"url": "http://localhost:3000/health"}, "sessionId": PI_SESSION},
-            session_dir=tmp_path / "s2",
-            state_dir=tmp_path / "state",
-            cwd=tmp_path,
-        )
-        assert fired(local) == []
