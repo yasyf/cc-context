@@ -4,23 +4,22 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
-from captain_hook import Action, BaseHookEvent, Event, HookContext, HookResult
-from captain_hook.app import _state
+from captain_hook import Event, HookContext
+from captain_hook.app import State, _state
 from captain_hook.conditions import matches_conditions
-from captain_hook.dispatch import execute_hook
-from captain_hook.harness.pi_transcript import extract_pi_content_text, normalize_pi_tool
-from captain_hook.harness.registry import V1FrontendCall, use_dispatch
-from captain_hook.protocol.v1 import format_v1_response, resolve_v1_event, v1_request_to_dsl_raw
+from captain_hook.harness.pi_transcript import normalize_pi_tool
 from captain_hook.session import SessionStore
-from captain_hook.testing.helpers import dsl_event_to_v1_request
 from captain_hook.types import RegisteredHook
 from captain_hook.util import reqenv
+from captain_hook.worker.protocol import EventRequest
+from captain_hook.worker.runtime import ProductRuntime
 
 from hooks import (
     approval_guards,
@@ -43,22 +42,42 @@ PI_SESSION = "pi-sess-99887766-1111-4222-8333-444455556666"
 
 
 @pytest.fixture(autouse=True)
-def clear_claude_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
-    monkeypatch.delenv("CLAUDE_CODE_ENTRYPOINT", raising=False)
-    monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+def isolate_pi_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for key in (
+        "CLAUDECODE",
+        "CLAUDE_CODE_SESSION_ID",
+        "CLAUDE_CODE_ENTRYPOINT",
+        "CLAUDE_PROJECT_DIR",
+        "CAPT_HOOK_PROVIDER",
+        "AI_AGENT",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr("captain_hook.heartbeat.record_heartbeat", lambda *_, **__: None)
+    monkeypatch.setattr("captain_hook.dispatch.record_fire", lambda *_, **__: None)
+    monkeypatch.setattr("captain_hook.cli.dispatch_review", lambda *_, **__: None)
+    monkeypatch.setattr("captain_hook.cli._run_session_start_maintenance", lambda *_, **__: None)
+    monkeypatch.setattr("captain_hook.util.proc.agent_plugin_dirs", lambda: ())
 
 
-def module_entries(module: ModuleType, event: Event, *, hook_name: str | None = None) -> list[RegisteredHook]:
+def module_entries(
+    module: ModuleType,
+    *,
+    event: Event | None = None,
+    hook_name: str | None = None,
+) -> list[RegisteredHook]:
     assert module.__file__ is not None
     target = Path(module.__file__).resolve()
     return [
         entry
         for entry in _state.hooks
         if Path(entry.source_file).resolve() == target
-        and event in entry.spec.events
+        and (event is None or event in entry.spec.events)
         and (hook_name is None or entry.name == hook_name)
     ]
+
+
+def session_dir(state_dir: Path, session_id: str = PI_SESSION) -> Path:
+    return state_dir / "hooks" / "sessions" / session_id
 
 
 def dispatch_pi(
@@ -66,139 +85,86 @@ def dispatch_pi(
     pi_event: str,
     raw: dict[str, Any],
     *,
-    session_dir: Path,
     state_dir: Path,
     cwd: Path,
     env: dict[str, str] | None = None,
     hook_name: str | None = None,
-) -> tuple[V1FrontendCall, BaseHookEvent, list[tuple[RegisteredHook, HookResult | None, dict[str, Any] | None]]]:
-    pi_events = {
-        "tool_call": Event.PreToolUse,
-        "tool_result": Event.PostToolUse,
-        "session_start": Event.SessionStart,
-        "session_before_compact": Event.PreCompact,
-        "PermissionRequest": Event.PermissionRequest,
-    }
-    start_sources = {"startup": "startup", "new": "clear", "resume": "resume", "fork": "resume", "reload": "resume"}
+) -> dict[str, Any]:
     req_env = {"CAPTAIN_HOOK_STATE_DIR": str(state_dir)} | (
         env if env is not None else {"CAPT_HOOK_PROVIDER": "pi"}
     )
-    session_id = str(raw.get("sessionId") or PI_SESSION)
-    dsl_raw: dict[str, Any] = {"session_id": session_id, "cwd": str(cwd)}
-    if "toolName" in raw:
-        dsl_raw["tool_name"], dsl_raw["tool_input"] = normalize_pi_tool(raw["toolName"], raw["input"])
-        dsl_raw["native_tool_name"] = raw["toolName"]
-    if "content" in raw:
-        text = extract_pi_content_text(raw["content"])
-        dsl_raw["tool_response"] = (
-            {"stdout": text, "stderr": "", "interrupted": False} if dsl_raw["tool_name"] == "Bash" else text
+    session_id = str(raw.get("session_id") or raw.get("sessionId") or PI_SESSION)
+    payload = {"session_id": session_id, "cwd": str(cwd)} | raw
+    snapshot = SimpleNamespace(
+        state=State(hooks=module_entries(module, hook_name=hook_name)),
+        tools={},
+        discovery_stdout="",
+        discovery_stderr="",
+    )
+    registry = SimpleNamespace(get=lambda *, stale_after=None: snapshot)
+    runtime = ProductRuntime(registry_factory=lambda _: registry, install_writer=False)
+    try:
+        event_resp, bg = runtime.dispatch(
+            EventRequest(
+                id=1,
+                event=pi_event,
+                root=str(cwd),
+                cwd=str(cwd),
+                env=req_env,
+                payload_raw=json.dumps(payload),
+                client_pid=0,
+                client_ppid=0,
+                deadline_unix_ms=int(time.time() * 1000) + 30_000,
+            )
         )
-    if pi_event == "session_start":
-        dsl_raw["source"] = start_sources[raw["reason"]]
-    if pi_event == "session_before_compact":
-        dsl_raw["trigger"] = raw["reason"]
-    if "sessionFile" in raw:
-        dsl_raw["transcript_path"] = raw["sessionFile"]
-    overrides = reqenv.RequestOverrides(env=req_env, cwd=str(cwd), client_ppid=os.getpid(), session_id=session_id)
-    with reqenv.use_request(overrides):
-        v1_call = dsl_event_to_v1_request(pi_events[pi_event], dsl_raw, harness="pi")
-        v1_event = resolve_v1_event(v1_call.request)
-        canonical_raw = v1_request_to_dsl_raw(v1_call)
-        normalized = v1_call.as_normalized(canonical_raw)
-        ctx = HookContext(
-            session=SessionStore(session_dir),
-            transcript=None,
-            settings=None,
-            project_root=cwd,
-        )
-        evt = v1_event.event_class(_raw=canonical_raw, ctx=ctx)
-        entries = module_entries(module, v1_event, hook_name=hook_name)
-        outcomes: list[tuple[RegisteredHook, HookResult | None, dict[str, Any] | None]] = []
-        with use_dispatch(normalized):
-            for entry in entries:
-                result = (
-                    execute_hook(entry, evt, session_dir=session_dir)
-                    if matches_conditions(entry.spec, evt)
-                    else None
-                )
-                response = (
-                    format_v1_response(
-                        v1_call.request["type"],
-                        v1_call.request["id"],
-                        result,
-                        ask_capable=v1_call.ask_capable,
-                        session_env=v1_call.session_env,
-                    )
-                    if result is not None
-                    else None
-                )
-                outcomes.append((entry, result, response))
-        return v1_call, evt, outcomes
-
-
-def fired(
-    outcomes: list[tuple[RegisteredHook, HookResult | None, dict[str, Any] | None]],
-) -> list[tuple[RegisteredHook, HookResult, dict[str, Any] | None]]:
-    return [(entry, res, env) for entry, res, env in outcomes if res is not None]
+        if bg is not None:
+            bg()
+    finally:
+        runtime.close()
+    assert event_resp.status == "ok", event_resp.stderr
+    return json.loads(event_resp.stdout)
 
 
 class TestPiToolAliases:
-    def test_bash_head_rewrite_emits_v1_rewrite(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_bash_head_rewrite_emits_rewrite(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         target = tmp_path / "f.go"
         target.write_text("package main\n")
         monkeypatch.setattr(headtail_rewrites, "ccx_bin", lambda: "/usr/local/bin/ccx")
 
-        _, _, outcomes = dispatch_pi(
+        resp = dispatch_pi(
             headtail_rewrites,
             "tool_call",
             {"toolName": "bash", "input": {"command": f"head -n 20 {target}"}, "sessionId": PI_SESSION},
-            session_dir=tmp_path / "s",
             state_dir=tmp_path / "state",
             cwd=tmp_path,
         )
-        hits = fired(outcomes)
-        assert len(hits) == 1
-        _, res, env = hits[0]
-        assert res.action is Action.rewrite
-        assert env is not None
-        assert env["updated_input"] == {"command": f"/usr/local/bin/ccx code read {target} --section 1-20"}
+        assert resp["action"] == "rewrite"
+        assert resp["updated_input"] == {"command": f"/usr/local/bin/ccx code read {target} --section 1-20"}
 
     def test_bash_gh_polling_loop_blocked_with_monitor_guidance(self, tmp_path: Path) -> None:
-        _, _, outcomes = dispatch_pi(
+        resp = dispatch_pi(
             gh_guards,
             "tool_call",
             {"toolName": "bash", "input": {"command": "until gh pr view 1; do sleep 5; done"}, "sessionId": PI_SESSION},
-            session_dir=tmp_path / "s",
             state_dir=tmp_path / "state",
             cwd=tmp_path,
         )
-        hits = fired(outcomes)
-        assert len(hits) == 1
-        _, res, env = hits[0]
-        assert res.action is Action.block
-        assert env is not None
-        assert env["action"] == "block"
-        assert "Monitor" in env["reason"]
+        assert resp["action"] == "block"
+        assert "Monitor" in resp["reason"]
 
     def test_powershell_worktree_remove_blocked(self, tmp_path: Path) -> None:
-        _, _, outcomes = dispatch_pi(
+        resp = dispatch_pi(
             vcs_guards,
             "tool_call",
             {"toolName": "powershell", "input": {"command": "git worktree remove /tmp/wt"}, "sessionId": PI_SESSION},
-            session_dir=tmp_path / "s",
             state_dir=tmp_path / "state",
             cwd=tmp_path,
         )
-        hits = fired(outcomes)
-        assert len(hits) == 1
-        _, res, env = hits[0]
-        assert res.action is Action.block
-        assert env is not None
-        assert env["action"] == "block"
-        assert "ccx vcs worktree rm" in env["reason"]
+        assert resp["action"] == "block"
+        assert "ccx vcs worktree rm" in resp["reason"]
 
     def test_bash_rg_over_pi_transcript_steered(self, tmp_path: Path) -> None:
-        _, _, outcomes = dispatch_pi(
+        resp = dispatch_pi(
             rg_guards,
             "tool_call",
             {
@@ -206,51 +172,40 @@ class TestPiToolAliases:
                 "input": {"command": "rg needle ~/.pi/agent/sessions/proj/sess.jsonl"},
                 "sessionId": PI_SESSION,
             },
-            session_dir=tmp_path / "s",
             state_dir=tmp_path / "state",
             cwd=tmp_path,
             hook_name="steer_rg_transcript",
         )
-        hits = fired(outcomes)
-        assert len(hits) == 1
-        _, res, env = hits[0]
-        assert res.action is Action.warn
-        assert env is not None
-        assert "cc-transcript" in env["additional_context"]
+        assert resp["action"] == "allow"
+        assert "cc-transcript" in resp["additional_context"]
 
     def test_read_large_file_warns_and_windowed_allows(self, tmp_path: Path) -> None:
         big = tmp_path / "big.txt"
         big.write_text("line\n" * (common.LARGE_READ_BYTES // 5 + 1))
 
-        _, _, outcomes = dispatch_pi(
+        resp = dispatch_pi(
             read_guards,
             "tool_call",
             {"toolName": "read", "input": {"path": str(big)}, "sessionId": PI_SESSION},
-            session_dir=tmp_path / "s1",
-            state_dir=tmp_path / "state",
+            state_dir=tmp_path / "state1",
             cwd=tmp_path,
         )
-        hits = fired(outcomes)
-        assert len(hits) == 1
-        _, res, env = hits[0]
-        assert res.action is Action.warn
-        assert env is not None
-        assert "ccx code read <path> --section" in env["additional_context"]
+        assert resp["action"] == "allow"
+        assert "ccx code read <path> --section" in resp["additional_context"]
 
-        _, _, windowed = dispatch_pi(
+        windowed = dispatch_pi(
             read_guards,
             "tool_call",
             {"toolName": "read", "input": {"path": str(big), "offset": 1, "limit": 50}, "sessionId": PI_SESSION},
-            session_dir=tmp_path / "s2",
-            state_dir=tmp_path / "state",
+            state_dir=tmp_path / "state2",
             cwd=tmp_path,
         )
-        assert fired(windowed) == []
+        assert windowed["action"] == "allow"
+        assert "additional_context" not in windowed
 
     def test_session_state_reread_gate_and_compact_reset(self, tmp_path: Path) -> None:
         doc = tmp_path / "app.py"
         doc.write_text("x = 1\n")
-        sd = tmp_path / "s"
         state_dir = tmp_path / "state"
 
         dispatch_pi(
@@ -263,37 +218,31 @@ class TestPiToolAliases:
                 "isError": False,
                 "sessionId": PI_SESSION,
             },
-            session_dir=sd,
             state_dir=state_dir,
             cwd=tmp_path,
         )
-        _, _, reread = dispatch_pi(
+        reread = dispatch_pi(
             session_state,
             "tool_call",
             {"toolName": "read", "input": {"path": str(doc)}, "sessionId": PI_SESSION},
-            session_dir=sd,
             state_dir=state_dir,
             cwd=tmp_path,
         )
-        hits = fired(reread)
-        assert len(hits) == 1
-        assert hits[0][2] is not None
-        assert "You already read this file this session." in hits[0][2]["additional_context"]
+        assert reread["action"] == "allow"
+        assert "You already read this file this session." in reread["additional_context"]
 
         dispatch_pi(
             session_state,
             "session_before_compact",
             {"reason": "auto", "sessionId": PI_SESSION},
-            session_dir=sd,
             state_dir=state_dir,
             cwd=tmp_path,
         )
-        assert list(SessionStore(sd).load(session_state.FileAccessLog).accesses) == []
+        assert list(SessionStore(session_dir(state_dir)).load(session_state.FileAccessLog).accesses) == []
 
     def test_session_state_multiedit_reread_warns_edited(self, tmp_path: Path) -> None:
         doc = tmp_path / "app.py"
         doc.write_text("y = 2\n")
-        sd = tmp_path / "s"
         state_dir = tmp_path / "state"
 
         dispatch_pi(
@@ -309,29 +258,25 @@ class TestPiToolAliases:
                 "isError": False,
                 "sessionId": PI_SESSION,
             },
-            session_dir=sd,
             state_dir=state_dir,
             cwd=tmp_path,
         )
-        _, _, reread = dispatch_pi(
+        reread = dispatch_pi(
             session_state,
             "tool_call",
             {"toolName": "read", "input": {"path": str(doc)}, "sessionId": PI_SESSION},
-            session_dir=sd,
             state_dir=state_dir,
             cwd=tmp_path,
         )
-        hits = fired(reread)
-        assert len(hits) == 1
-        assert hits[0][2] is not None
-        assert "You just edited this file." in hits[0][2]["additional_context"]
+        assert reread["action"] == "allow"
+        assert "You just edited this file." in reread["additional_context"]
 
     def test_render_guards_match_pi_edit_and_write(self, tmp_path: Path) -> None:
         frag = tmp_path / ".claude" / "fragments" / "AGENTS.md" / "part.fragment.md"
         frag.parent.mkdir(parents=True)
         frag.write_text("hi\n")
 
-        _, _, edit_out = dispatch_pi(
+        edit_out = dispatch_pi(
             render_guards,
             "tool_call",
             {
@@ -342,30 +287,23 @@ class TestPiToolAliases:
                 },
                 "sessionId": PI_SESSION,
             },
-            session_dir=tmp_path / "s1",
-            state_dir=tmp_path / "state",
+            state_dir=tmp_path / "state1",
             cwd=tmp_path,
         )
-        edit_hits = fired(edit_out)
-        assert len(edit_hits) == 1
-        assert edit_hits[0][2] is not None
-        assert "cc-guides render" in edit_hits[0][2]["additional_context"]
+        assert edit_out["action"] == "allow"
+        assert "cc-guides render" in edit_out["additional_context"]
 
-        _, _, write_out = dispatch_pi(
+        write_out = dispatch_pi(
             render_guards,
             "tool_call",
             {"toolName": "write", "input": {"path": str(frag), "content": "hi\n"}, "sessionId": PI_SESSION},
-            session_dir=tmp_path / "s2",
-            state_dir=tmp_path / "state",
+            state_dir=tmp_path / "state2",
             cwd=tmp_path,
         )
-        write_hits = fired(write_out)
-        assert len(write_hits) == 1
-        assert write_hits[0][2] is not None
-        assert "cc-guides render" in write_hits[0][2]["additional_context"]
+        assert write_out["action"] == "allow"
+        assert "cc-guides render" in write_out["additional_context"]
 
     def test_json_guards_learns_from_pi_tool_result_content(self, tmp_path: Path) -> None:
-        sd = tmp_path / "s"
         state_dir = tmp_path / "state"
 
         dispatch_pi(
@@ -378,24 +316,19 @@ class TestPiToolAliases:
                 "isError": False,
                 "sessionId": PI_SESSION,
             },
-            session_dir=sd,
             state_dir=state_dir,
             cwd=tmp_path,
         )
-        _, _, nudge_out = dispatch_pi(
+        nudge_out = dispatch_pi(
             json_guards,
             "tool_call",
             {"toolName": "bash", "input": {"command": "terraform output"}, "sessionId": PI_SESSION},
-            session_dir=sd,
             state_dir=state_dir,
             cwd=tmp_path,
         )
-        hits = fired(nudge_out)
-        assert len(hits) == 1
-        assert hits[0][1].action is Action.warn
-        assert hits[0][2] is not None
-        assert "ccx format" in hits[0][2]["additional_context"]
-        assert 0 < len(hits[0][2]["additional_context"].encode("utf-8")) <= 96
+        assert nudge_out["action"] == "allow"
+        assert "ccx format" in nudge_out["additional_context"]
+        assert 0 < len(nudge_out["additional_context"].encode("utf-8")) <= 96
 
         dispatch_pi(
             json_guards,
@@ -407,21 +340,20 @@ class TestPiToolAliases:
                 "isError": False,
                 "sessionId": PI_SESSION,
             },
-            session_dir=sd,
             state_dir=state_dir,
             cwd=tmp_path,
         )
-        _, _, repeat_out = dispatch_pi(
+        repeat_out = dispatch_pi(
             json_guards,
             "tool_call",
             {"toolName": "bash", "input": {"command": "gh issue view 123"}, "sessionId": PI_SESSION},
-            session_dir=sd,
             state_dir=state_dir,
             cwd=tmp_path,
         )
-        assert fired(repeat_out) == []
+        assert repeat_out["action"] == "allow"
+        assert "additional_context" not in repeat_out
 
-        _, _, fresh_out = dispatch_pi(
+        fresh_out = dispatch_pi(
             json_guards,
             "tool_call",
             {
@@ -429,15 +361,11 @@ class TestPiToolAliases:
                 "input": {"command": "gh issue view 123"},
                 "sessionId": "pi-sess-fresh-0000-0000-0000-000000000001",
             },
-            session_dir=tmp_path / "s-fresh",
             state_dir=state_dir,
             cwd=tmp_path,
         )
-        fresh_hits = fired(fresh_out)
-        assert len(fresh_hits) == 1
-        assert fresh_hits[0][1].action is Action.warn
-        assert fresh_hits[0][2] is not None
-        assert 0 < len(fresh_hits[0][2]["additional_context"].encode("utf-8")) <= 96
+        assert fresh_out["action"] == "allow"
+        assert 0 < len(fresh_out["additional_context"].encode("utf-8")) <= 96
 
 
 class TestPiDaemonAndMcpTools:
@@ -475,22 +403,15 @@ class TestPiDaemonAndMcpTools:
         tool_input: dict[str, Any],
         want_allow: bool,
     ) -> None:
-        _, _, outcomes = dispatch_pi(
+        norm_name, norm_input = normalize_pi_tool(tool_name, tool_input)
+        resp = dispatch_pi(
             approval_guards,
             "PermissionRequest",
-            {"toolName": tool_name, "input": tool_input, "sessionId": PI_SESSION},
-            session_dir=tmp_path / "s",
+            {"tool_name": norm_name, "tool_input": norm_input, "session_id": PI_SESSION},
             state_dir=tmp_path / "state",
             cwd=tmp_path,
         )
-        hits = fired(outcomes)
-        if want_allow:
-            assert len(hits) == 1
-            assert hits[0][1].action is Action.allow
-            assert hits[0][2] is not None
-            assert hits[0][2]["action"] == "allow"
-        else:
-            assert hits == []
+        assert resp["action"] == ("allow" if want_allow else "fallthrough")
 
     @pytest.mark.parametrize(
         ("tool_name", "tool_input", "want_warn"),
@@ -507,40 +428,22 @@ class TestPiDaemonAndMcpTools:
         tool_input: dict[str, Any],
         want_warn: bool,
     ) -> None:
-        _, _, outcomes = dispatch_pi(
+        resp = dispatch_pi(
             repo_find_nudge,
             "tool_call",
             {"toolName": tool_name, "input": tool_input, "sessionId": PI_SESSION},
-            session_dir=tmp_path / "s",
             state_dir=tmp_path / "state",
             cwd=tmp_path,
         )
-        hits = fired(outcomes)
+        assert resp["action"] == "allow"
         if want_warn:
-            assert len(hits) == 1
-            assert hits[0][1].action is Action.warn
-            assert hits[0][2] is not None
-            assert "ccx repo overview" in hits[0][2]["additional_context"]
+            assert "ccx repo overview" in resp["additional_context"]
         else:
-            assert hits == []
+            assert "additional_context" not in resp
 
 
-class TestPiSessionIdAndDocuments:
-    def test_session_id_resolves_from_v1_context(self, tmp_path: Path) -> None:
-        pi_session = "pi-sess-from-context"
-        v1_call, evt, _ = dispatch_pi(
-            documents,
-            "session_start",
-            {"reason": "startup", "sessionId": pi_session},
-            session_dir=tmp_path / "s",
-            state_dir=tmp_path / "state",
-            cwd=tmp_path,
-        )
-        assert v1_call.request["context"]["session_id"] == pi_session
-        assert evt.session_id == pi_session
-
+class TestPiDocuments:
     def test_record_documents_covers_write_edit_multiedit_and_bash(self, tmp_path: Path) -> None:
-        sd = tmp_path / "s"
         state_dir = tmp_path / "state"
         written = tmp_path / "written.md"
         edited = tmp_path / "edited.md"
@@ -571,14 +474,13 @@ class TestPiSessionIdAndDocuments:
                 documents,
                 "tool_result",
                 payload | {"content": [{"type": "text", "text": "ok"}], "isError": False},
-                session_dir=sd,
                 state_dir=state_dir,
                 cwd=tmp_path,
                 env={"PI_SESSION_ID": PI_SESSION},
                 hook_name="record_documents",
             )
 
-        state = SessionStore(sd).load(documents.CreatedDocuments)
+        state = SessionStore(session_dir(state_dir)).load(documents.CreatedDocuments)
         by_path = {doc.path: doc for doc in state.documents}
         assert set(by_path) == {str(written), str(edited), str(multi), str(shelled)}
         assert all(doc.recorded for doc in by_path.values())
@@ -586,7 +488,6 @@ class TestPiSessionIdAndDocuments:
 
     @pytest.mark.parametrize("reason", ["resume", "fork", "reload"])
     def test_resume_delivery_emits_one_line_summary(self, tmp_path: Path, reason: str) -> None:
-        sd = tmp_path / "s"
         state_dir = tmp_path / "state"
         doc = tmp_path / "briefs" / "auth.md"
         doc.parent.mkdir()
@@ -601,35 +502,28 @@ class TestPiSessionIdAndDocuments:
                 "content": [{"type": "text", "text": "ok"}],
                 "isError": False,
             },
-            session_dir=sd,
             state_dir=state_dir,
             cwd=tmp_path,
             env={"PI_SESSION_ID": PI_SESSION},
             hook_name="record_documents",
         )
 
-        _, _, delivered = dispatch_pi(
+        delivered = dispatch_pi(
             documents,
             "session_start",
             {"reason": reason},
-            session_dir=sd,
             state_dir=state_dir,
             cwd=tmp_path,
             env={"PI_SESSION_ID": PI_SESSION},
         )
-        hits = fired(delivered)
-        assert len(hits) == 1
-        assert hits[0][1].action is Action.warn
-        assert hits[0][2] is not None
         expected = f"1 markdown document written this session: `ccx session docs {PI_SESSION}` or `list_created_documents`."
-        assert hits[0][1].message == expected
-        assert "\n" not in hits[0][1].message
-        assert "```" not in hits[0][1].message
-        assert expected in hits[0][2]["additional_context"]
-        assert "Auth Rollout" not in hits[0][2]["additional_context"]
+        assert delivered["additional_context"] == expected
+        assert "\n" not in delivered["additional_context"]
+        assert "```" not in delivered["additional_context"]
+        assert "Auth Rollout" not in delivered["additional_context"]
 
     def test_backfill_documents_scans_pi_v3_transcript(self, tmp_path: Path) -> None:
-        sd = tmp_path / "s"
+        state_dir = tmp_path / "state"
         docs_dir = tmp_path / "briefs"
         docs_dir.mkdir()
 
@@ -725,16 +619,15 @@ class TestPiSessionIdAndDocuments:
                 "input": {"path": "m.py"},
                 "content": [{"type": "text", "text": "x"}],
                 "isError": False,
-                "sessionFile": str(transcript),
+                "transcript_path": str(transcript),
             },
-            session_dir=sd,
-            state_dir=tmp_path / "state",
+            state_dir=state_dir,
             cwd=tmp_path,
             env={"PI_SESSION_ID": PI_SESSION},
             hook_name="backfill_documents",
         )
 
-        state = SessionStore(sd).load(documents.CreatedDocuments)
+        state = SessionStore(session_dir(state_dir)).load(documents.CreatedDocuments)
         assert state.backfilled is True
         assert state.started == t_early
         by_path = {doc.path: doc for doc in state.documents}
@@ -756,19 +649,18 @@ class TestPiSessionWarmAndTranscriptPaths:
 
         monkeypatch.setattr(HookContext, "call_cli", spy_call_cli)
 
-        _, _, outcomes = dispatch_pi(
+        resp = dispatch_pi(
             session_warm,
             "session_start",
             {"reason": "startup"},
-            session_dir=tmp_path / "s",
             state_dir=tmp_path / "state",
             cwd=tmp_path,
             env={"PI_SESSION_ID": PI_SESSION},
         )
-        assert fired(outcomes) == []
+        assert "additional_context" not in resp
         assert calls == [(["/fake/bin/ccx", "--version"], {"timeout": 10, "throw": False})]
 
-        entry = module_entries(session_warm, Event.SessionStart)[0]
+        entry = module_entries(session_warm, event=Event.SessionStart)[0]
         for provider in ("claude", "cursor"):
             overrides = reqenv.RequestOverrides(
                 env={"CAPTAIN_HOOK_STATE_DIR": str(tmp_path / "state"), "CAPT_HOOK_PROVIDER": provider},
