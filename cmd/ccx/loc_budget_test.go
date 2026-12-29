@@ -19,13 +19,18 @@ func TestSourceLineBudget(t *testing.T) {
 	}
 	total := 0
 	for _, dir := range dirs {
-		err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			t.Fatalf("OpenRoot(%s): %v", dir, err)
+		}
+		fsys := root.FS()
+		walkErr := fs.WalkDir(fsys, ".", func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err
 			}
 			if d.IsDir() {
-				if name := d.Name(); name == "testdata" || strings.HasPrefix(name, ".") {
-					return filepath.SkipDir
+				if name := d.Name(); path != "." && (name == "testdata" || strings.HasPrefix(name, ".")) {
+					return fs.SkipDir
 				}
 				return nil
 			}
@@ -33,7 +38,7 @@ func TestSourceLineBudget(t *testing.T) {
 			if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 				return nil
 			}
-			data, err := os.ReadFile(path)
+			data, err := fs.ReadFile(fsys, path)
 			if err != nil {
 				return err
 			}
@@ -44,8 +49,12 @@ func TestSourceLineBudget(t *testing.T) {
 			total += lines
 			return nil
 		})
-		if err != nil {
-			t.Fatalf("WalkDir(%s): %v", dir, err)
+		closeErr := root.Close()
+		if walkErr != nil {
+			t.Fatalf("WalkDir(%s): %v", dir, walkErr)
+		}
+		if closeErr != nil {
+			t.Fatalf("Close(%s): %v", dir, closeErr)
 		}
 	}
 	if total > maxGoSourceLines {
